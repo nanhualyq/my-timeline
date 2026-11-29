@@ -78,13 +78,35 @@ has to resolve it that way instead of assuming `<name>.avd`.
   real input pipeline matters (touch gestures, scrolling, hover).
 - Read coordinates from the DOM (`getBoundingClientRect()`) rather than from a
   screenshot; the viewport is in CSS pixels (411 x 914 on the default AVD).
-- A local fixture server is reachable from the emulator at `http://10.0.2.2:<port>`
-  (the host's loopback). Release APKs forbid cleartext, debug builds allow it.
 - The emulator has network access; a host-side `python -m http.server` is the
   deterministic source of a feed.
+- **`http://10.0.2.2:<port>` is not reliable here: prefer `adb reverse`.**
+  Verified against the default AVD on this machine (`android-37.0` x86_64): the
+  host had `python -m http.server 8899` bound to `0.0.0.0` and serving the
+  fixture (`curl` from the host returned it), `adb shell ip route` showed the
+  expected `10.0.2.0/24 dev eth0`, yet `add_feed` against
+  `http://10.0.2.2:8899/rss.xml` failed with
+  `error sending request ... operation timed out`. Instead, forward the
+  emulator's own loopback to the host and address it as `127.0.0.1`:
+
+  ```bash
+  cd <fixture-dir> && python -m http.server 8899 &
+  adb reverse tcp:8899 tcp:8899     # device:8899 -> host:8899
+  # then feed the app http://127.0.0.1:8899/rss.xml
+  ```
+
+  A debug build permits cleartext; release APKs forbid it, so verify before
+  relying on a local fixture in a release build. Note that a `fetch` from the
+  WebView to a bare `http.server` reports `TypeError: Failed to fetch` even when
+  the connection succeeded, because the server sends no CORS headers — the
+  application's own fetcher (an `invoke`) is the honest test of reachability.
 - `--target x86_64` on the build above yields a ~230 MB APK instead of the
   ~820 MB universal one, which is the difference between a tolerable and a
-  painful install loop.
+  painful install loop. Verified only in part on this machine: the flag does
+  restrict the Rust build to `x86_64-linux-android`, but tauri-cli 2.13 still
+  reported `Finished 1 APK at … /apk/universal/debug/app-universal-debug.apk`
+  (~433 MB). That installed over adb in ~25 s, so the loop is workable either
+  way; re-measure before quoting a size.
 
 **`npm run android:dev` hangs on this emulator — after the Gradle build, before
 `adb install`, printing nothing — unless `adb` is wrapped (workaround at the end
