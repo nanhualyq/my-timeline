@@ -50,7 +50,7 @@ function render(
       folders: [],
       selection: globalSelection,
       busy: false,
-      allCount: 6,
+      allBadgeCount: 6,
       starredCount: 0,
       unreadCount: 4,
       ...props,
@@ -59,6 +59,13 @@ function render(
 }
 
 type MenuTitle = "Feed actions" | "Folder actions" | "All entries actions";
+
+/** The "All entries" row's badge text, or null when the row has no badge. */
+function allBadge(wrapper: VueWrapper): string | null {
+  const row = wrapper.findAll(".feed-item.global")[0];
+  const badge = row.find(".unread-badge");
+  return badge.exists() ? badge.text() : null;
+}
 
 /** Open a row's menu and return its item labels. */
 async function menuItems(
@@ -99,6 +106,20 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe("All entries badge", () => {
+  it("shows the figure the app passes, not an unread count of its own", () => {
+    // The app derives the figure from the active filter; the sidebar must not
+    // second-guess it by preferring one of the numbers it also holds.
+    const wrapper = render({ allBadgeCount: 12, unreadCount: 80 });
+    expect(allBadge(wrapper)).toBe("12");
+  });
+
+  it("shows no badge when the filtered count is zero", () => {
+    const wrapper = render({ allBadgeCount: 0, unreadCount: 0 });
+    expect(allBadge(wrapper)).toBeNull();
+  });
 });
 
 describe("whole-subscription batch read", () => {

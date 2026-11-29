@@ -15,8 +15,10 @@ const props = defineProps<{
   folders: Folder[];
   selection: Selection;
   busy: boolean;
-  /** Total stored entries, for the "All entries" badge. */
-  allCount: number;
+  /** The count the "All entries" row badges: the entries its list shows under
+   *  the filter currently in effect — the library's unread entries, or every
+   *  stored entry. Not the library size unconditionally. */
+  allBadgeCount: number;
   /** Total starred entries, for the "Starred" badge. */
   starredCount: number;
   /** Unread entries across the whole library, for the global batch action. */
@@ -191,7 +193,7 @@ const items = computed<SidebarItem[]>(() => {
           @click="emit('select', { kind: 'all' })"
         >
           <span class="feed-title">All entries</span>
-          <span v-if="allCount > 0" class="unread-badge">{{ allCount }}</span>
+          <span v-if="allBadgeCount > 0" class="unread-badge">{{ allBadgeCount }}</span>
         </button>
         <!-- Only rendered when the library holds unread entries: the menu has
              nothing else to offer, so an empty one would be noise. -->

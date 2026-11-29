@@ -1292,9 +1292,10 @@ pub struct EntryCountsDto {
     pub all_entries: i64,
     /// Total starred entries, read and unread alike.
     pub starred_entries: i64,
-    /// Unread entries across the whole library, for the global batch action's
-    /// label. Returned by the same statement as the other two so the figure
-    /// can never disagree with the badges it sits beside.
+    /// Unread entries across the whole library: the "All entries" badge under
+    /// the unread filter, and the reach of the global batch action's label.
+    /// Returned by the same statement as the other two so the figure can never
+    /// disagree with the badges it sits beside.
     pub unread_entries: i64,
 }
 

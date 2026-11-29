@@ -329,6 +329,18 @@ function activeView(): EntryView {
 
 const displayView = computed<EntryView>(() => activeView());
 
+/** The figure the sidebar badges on "All entries": how many entries that row's
+ *  list holds under the filter it will open with. Derived from `view` rather
+ *  than `activeView()` on purpose — the Starred view keeps the filter `view`
+ *  holds without using it, and returning to "All entries" resumes that filter.
+ *  Both figures arrive in one `entry_counts` reply, so switching filters never
+ *  costs a round trip or leaves the badge disagreeing with the list's total. */
+const allBadgeCount = computed(() =>
+  view.value === "unread"
+    ? counts.value.unread_entries
+    : counts.value.all_entries,
+);
+
 /** Rows the reader has loaded so far. */
 const viewedCount = computed(() => entries.value.length);
 
@@ -1388,7 +1400,7 @@ onBeforeUnmount(() => {
       :folders="folders"
       :selection="selection"
       :busy="busy"
-      :all-count="counts.all_entries"
+      :all-badge-count="allBadgeCount"
       :starred-count="counts.starred_entries"
       :unread-count="counts.unread_entries"
       :narrow="narrow"

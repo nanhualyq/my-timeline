@@ -89,7 +89,8 @@ export type EntryView = "all" | "unread";
 export interface EntryCounts {
   all_entries: number;
   starred_entries: number;
-  /** Unread entries across the whole library, for the global batch action. */
+  /** Unread entries across the whole library: the "All entries" badge under
+   *  the unread filter, and the reach of the global batch action. */
   unread_entries: number;
 }
 

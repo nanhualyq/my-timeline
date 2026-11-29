@@ -677,6 +677,72 @@ describe("list filter", () => {
   });
 });
 
+describe("All entries badge", () => {
+  /** The "All entries" row's badge text, or null when the row has no badge. */
+  function badge(wrapper: VueWrapper): string | null {
+    const row = wrapper.findAll(".feed-item.global")[0];
+    const found = row.find(".unread-badge");
+    return found.exists() ? found.text() : null;
+  }
+
+  async function markAllRead(wrapper: VueWrapper): Promise<void> {
+    const trigger = wrapper
+      .findAll(".row-menu-trigger")
+      .find((b) => b.attributes("title") === "All entries actions");
+    if (!trigger) throw new Error("the All entries row has no menu");
+    await trigger.trigger("click");
+    const item = wrapper
+      .findAll(".row-menu-item")
+      .find((b) => b.text().startsWith("Mark all as read"));
+    await item!.trigger("click");
+    await flush();
+  }
+
+  it("reports the list's total under the filter in effect", async () => {
+    const wrapper = await mountApp({ entries: 120, feeds: 1 });
+    expect(list(wrapper).props("total"), "40 of 120 start read").toBe(80);
+    expect(badge(wrapper), "the badge matches the list it belongs to").toBe("80");
+
+    list(wrapper).vm.$emit("setView", "all");
+    await flush();
+
+    expect(list(wrapper).props("total")).toBe(120);
+    expect(badge(wrapper)).toBe("120");
+  });
+
+  it("drops its badge once nothing is left unread", async () => {
+    const wrapper = await mountApp({ entries: 6, feeds: 1 });
+    expect(badge(wrapper)).toBe("4");
+
+    await markAllRead(wrapper);
+
+    expect(badge(wrapper), "nothing is waiting").toBeNull();
+    expect(list(wrapper).props("total"), "the list is empty too").toBe(0);
+
+    list(wrapper).vm.$emit("setView", "all");
+    await flush();
+    expect(badge(wrapper), "the stored total is still reachable").toBe("6");
+  });
+
+  it("keeps the unread figure while the Starred view is selected", async () => {
+    const wrapper = await mountApp({ entries: 120, feeds: 1 });
+    backend.entries.forEach((e, i) => {
+      e.is_starred = i % 4 === 0;
+    });
+    expect(badge(wrapper)).toBe("80");
+
+    wrapper.findComponent(Sidebar).vm.$emit("select", { kind: "starred" });
+    await flush();
+    expect(list(wrapper).props("view"), "the shelf has no filter").toBe("all");
+    expect(badge(wrapper), "the row will resume the unread filter").toBe("80");
+
+    wrapper.findComponent(Sidebar).vm.$emit("select", { kind: "all" });
+    await flush();
+    expect(list(wrapper).props("view")).toBe("unread");
+    expect(badge(wrapper)).toBe("80");
+  });
+});
+
 describe("background sync", () => {
   it("sends no sync command when no connection is configured", async () => {
     await mountApp({ entries: 5 });
