@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import type { Entry, Feed } from "../api";
 import { useHorizontalDrag } from "../lib/gestures";
 
@@ -12,6 +12,14 @@ const props = defineProps<{
   /** True where the primary pointer is a finger: horizontal swipes switch
    *  entries and the controls are sized to be tapped. */
   touch?: boolean;
+  /** Unread entries left in the selection whose list this screen was opened
+   *  from, or null where the selection has no unread state (the Starred
+   *  shelf). Rendered in the header's first slot. */
+  unread?: number | null;
+  /** True where the platform offers a back action of its own — an Android back
+   *  button or gesture, which the application already unwinds — so a control
+   *  of ours would only duplicate it. */
+  hasSystemBack?: boolean;
   /** Whether a previous / next entry exists, so the screen can say so: a swipe
    *  is not something a reader can discover from an absence. */
   hasPrevious?: boolean;
@@ -31,6 +39,33 @@ const emit = defineEmits<{
 }>();
 
 const contentEl = ref<HTMLElement | null>(null);
+
+/** Whether the header's first slot carries the back control. Only where the
+ *  screen is a whole screen and the platform gives the reader no other way
+ *  back: everywhere else that slot holds the unread figure instead. */
+const showsBackControl = computed(
+  () => props.narrow === true && props.hasSystemBack !== true,
+);
+
+/** Whether there is anything left to report. Nothing unread is not "0 unread":
+ *  the figure disappears, as the sidebar's badges do. */
+const showsUnread = computed(
+  () =>
+    props.narrow === true &&
+    !showsBackControl.value &&
+    typeof props.unread === "number" &&
+    props.unread > 0,
+);
+
+/** The figure as a reader sees it, and as a screen reader hears it. The
+ *  visible form is the badge shape the sidebar uses (a number and its unit);
+ *  the accessible name says what the number counts, because "12 unread" alone
+ *  does not say which list. */
+const unreadText = computed(() => `${props.unread ?? 0} unread`);
+const unreadLabel = computed(() => {
+  const n = props.unread ?? 0;
+  return `${n} unread ${n === 1 ? "entry" : "entries"} in this list`;
+});
 
 /** Scroll the article by whole screens. The keys belong to the container, so
  *  this is a plain method it calls rather than a listener of our own. */
@@ -76,7 +111,7 @@ defineExpose({ scrollByScreens });
     <template v-if="entry">
       <header class="pane-header" :class="{ 'narrow-header': props.narrow }">
         <button
-          v-if="props.narrow"
+          v-if="showsBackControl"
           type="button"
           class="btn back touch-target"
           aria-label="Back to entry list"
@@ -84,6 +119,12 @@ defineExpose({ scrollByScreens });
         >
           <span aria-hidden="true">&#8592;</span>
         </button>
+        <!-- On a platform with its own back action the first slot is free, and
+             how much of the selection is still unread is worth more than a
+             second back button. Plain text, not a control. -->
+        <p v-else-if="showsUnread" class="pane-unread" :aria-label="unreadLabel">
+          {{ unreadText }}
+        </p>
         <!-- The visible form of what the swipe does, disabled at each end.
              The reading screen is the only place a touch reader can learn the
              swipe exists. -->
@@ -227,6 +268,22 @@ defineExpose({ scrollByScreens });
   /* A screen-level control on the narrow layout: it has to be tappable. */
   font-size: 1rem;
   line-height: 1;
+}
+.pane-unread {
+  /* Where the back control would be, on a platform that has its own: the
+     sidebar badge's shape, muted like the pane's subtitle, and deliberately
+     not sized for a fingertip because it does nothing when tapped. It does
+     take the step buttons' height, so its text sits on their centre line
+     instead of drifting down beside them. */
+  margin: 0;
+  flex-shrink: 0;
+  align-self: flex-start;
+  display: flex;
+  align-items: center;
+  min-height: 2.75rem;
+  white-space: nowrap;
+  font-size: 0.85rem;
+  color: #777;
 }
 @media (hover: hover) and (pointer: fine) {
   .btn:hover {

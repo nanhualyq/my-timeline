@@ -159,6 +159,8 @@ describe("touch layout controls", () => {
   });
 
   it("sizes the reading screen's back control for a fingertip", async () => {
+    // jsdom's user agent is a desktop one, so this narrow layout has no system
+    // back action and keeps the arrow.
     const wrapper = await mountApp();
     await wrapper.get(".entry").trigger("click");
     await flush();
@@ -166,6 +168,23 @@ describe("touch layout controls", () => {
     const back = pane(wrapper).get(".back");
     expect(back.classes()).toContain("touch-target");
     expect(back.attributes("aria-label")).toBe("Back to entry list");
+  });
+
+  it("does not offer a back control at all where the platform has one", async () => {
+    // Android unwinds the reading screen itself, so the header's first slot
+    // holds the unread figure — plain text, and therefore not a touch target.
+    vi.stubGlobal("navigator", {
+      userAgent:
+        "Mozilla/5.0 (Linux; Android 16; Medium_Phone_API_37.0) " +
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36",
+    });
+    const wrapper = await mountApp();
+    await wrapper.get(".entry").trigger("click");
+    await flush();
+
+    expect(pane(wrapper).find(".back").exists()).toBe(false);
+    const figure = pane(wrapper).get(".pane-unread");
+    expect(figure.classes()).not.toContain("touch-target");
   });
 
   it("keeps the wide layout's controls compact", async () => {

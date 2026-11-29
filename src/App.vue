@@ -60,6 +60,8 @@ import {
 } from "./lib/refresh";
 import { useViewport, useMediaQuery, HOVER_MEDIA_QUERY } from "./lib/viewport";
 import { createBackStack, type BackStack } from "./lib/back-stack";
+import { installBackHandler } from "./lib/android-back";
+import { isAndroid } from "./lib/platform";
 import type { MenuItem } from "./lib/menu";
 
 /** Entries per batch. A constant: the app has no settings persistence, and
@@ -113,6 +115,14 @@ const helpOpen = ref(false);
  *  the reader operates them. A tablet in landscape is wide and touch. */
 const viewport = useViewport();
 const narrow = computed(() => viewport.layout.value === "narrow");
+
+/** Whether the platform gives the reader its own way back. On Android it does,
+ *  and the reading screen therefore spends the slot on the unread figure
+ *  instead of a duplicate arrow. Desktop windows cannot reach the narrow layout
+ *  today (`minWidth: 900` in `tauri.conf.json` sits above the 800 px
+ *  breakpoint), so this is the branch the web build and any narrower window
+ *  would take — kept because there nothing else returns a pointer to the list. */
+const hasSystemBack = isAndroid();
 const touch = computed(() => viewport.input.value === "touch");
 
 /** False on a touch screen: nothing there can be hovered, and a reader holding
@@ -283,6 +293,8 @@ function closeTopLayer() {
 /** Created during setup so the first history entry can be pushed as soon as a
  *  layer opens; there is nothing to unwind before that. */
 let backStack: BackStack | null = null;
+/** Releases the handler the Android Activity calls for its back button. */
+let releaseBackHandler: (() => void) | null = null;
 watch(
   openLayers,
   (layers) => backStack?.sync(layers.length),
@@ -343,6 +355,31 @@ const allBadgeCount = computed(() =>
 
 /** Rows the reader has loaded so far. */
 const viewedCount = computed(() => entries.value.length);
+
+/**
+ * Unread entries left in the current selection, for the reading screen's
+ * header: what the list behind the screen still holds.
+ *
+ * Read from the same figures the sidebar badges use, so the number the reader
+ * saw before opening an entry is the number the screen reports — an entry that
+ * was just marked read is already gone from it, because every write of read
+ * state refreshes these counts. `null` where the selection has no unread
+ * concept (the Starred shelf, which never filters on read state) so the header
+ * shows nothing rather than a misleading zero.
+ */
+const selectionUnread = computed<number | null>(() => {
+  const sel = selection.value;
+  switch (sel.kind) {
+    case "all":
+      return counts.value.unread_entries;
+    case "feed":
+      return feeds.value.find((f) => f.id === sel.id)?.unread_count ?? 0;
+    case "folder":
+      return folders.value.find((f) => f.id === sel.id)?.unread_count ?? 0;
+    case "starred":
+      return null;
+  }
+});
 
 function scopeOf(sel: Selection): EntryScope {
   switch (sel.kind) {
@@ -1338,6 +1375,14 @@ let autoTimer: ReturnType<typeof setInterval> | null = null;
 onMounted(() => {
   backStack = createBackStack({ onBack: closeTopLayer });
   backStack.sync(openLayers.value.length);
+  // The Android Activity asks the page instead of the WebView's history, which
+  // does not record `pushState` entries as navigable (see lib/android-back.ts).
+  // Answering false is what lets the platform finish the app at the top level.
+  releaseBackHandler = installBackHandler(() => {
+    if (openLayers.value.length === 0) return false;
+    closeTopLayer();
+    return true;
+  });
   // Startup sync runs after the first load, so its effects are what the reader
   // sees rather than something the load then overwrites.
   void reload().then(syncQuietly);
@@ -1363,6 +1408,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   backStack?.dispose();
   backStack = null;
+  releaseBackHandler?.();
+  releaseBackHandler = null;
   document.removeEventListener("keydown", onKeydown);
   document.removeEventListener("visibilitychange", onVisibilityChange);
   document.removeEventListener("visibilitychange", onVisibleForSchedule);
@@ -1447,6 +1494,8 @@ onBeforeUnmount(() => {
       :feed="selectedFeed"
       :narrow="narrow"
       :touch="touch"
+      :unread="selectionUnread"
+      :has-system-back="hasSystemBack"
       :has-previous="hasPreviousEntry"
       :has-next="hasNextEntry"
       @toggle-read="toggleRead"

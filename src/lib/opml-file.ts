@@ -1,5 +1,6 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
+import { isAndroid } from "./platform";
 
 /**
  * The platform-specific half of OPML interchange.
@@ -22,9 +23,7 @@ const OPML_FILTER = { name: "OPML", extensions: ["opml", "xml"] };
  * an OPML file that arrived by download or by `adb push` selectable at all.
  */
 function opmlFilter(): { name: string; extensions: string[] } {
-  const android =
-    typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
-  return android
+  return isAndroid()
     ? {
         name: "OPML",
         extensions: ["text/xml", "application/xml", "application/octet-stream"],

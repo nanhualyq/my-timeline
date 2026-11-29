@@ -1,5 +1,6 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
+import { isAndroid } from "./platform";
 
 /**
  * The platform-specific half of sync-document interchange, shaped exactly like
@@ -19,9 +20,7 @@ const DEFAULT_FILE_NAME = "my-timeline-sync.json";
  * `adb push` selectable at all.
  */
 function syncFilter(): { name: string; extensions: string[] } {
-  const android =
-    typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
-  return android
+  return isAndroid()
     ? {
         name: "Sync document",
         extensions: ["application/json", "text/plain", "application/octet-stream"],

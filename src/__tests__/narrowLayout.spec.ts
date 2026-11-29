@@ -5,6 +5,7 @@ import App from "../App.vue";
 import EntryList from "../components/EntryList.vue";
 import ReadingPane from "../components/ReadingPane.vue";
 import Sidebar from "../components/Sidebar.vue";
+import type { Entry } from "../api";
 import {
   FakeBackend,
   FakeIntersectionObserver,
@@ -71,6 +72,18 @@ function list(wrapper: VueWrapper) {
 
 function pane(wrapper: VueWrapper) {
   return wrapper.findComponent(ReadingPane);
+}
+
+/** A Chrome-based Android WebView: the platform whose own back action makes
+ *  the reading screen's arrow redundant. */
+const ANDROID_UA =
+  "Mozilla/5.0 (Linux; Android 16; Medium_Phone_API_37.0) AppleWebKit/537.36 " +
+  "(KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36";
+
+/** Pretend to be on Android. Called before mounting: the app reads the user
+ *  agent once, while its setup runs. */
+function android() {
+  vi.stubGlobal("navigator", { userAgent: ANDROID_UA });
 }
 
 beforeEach(() => {
@@ -180,13 +193,17 @@ describe("narrow layout", () => {
     expect(list(wrapper).props("selectedEntryId")).not.toBeNull();
   });
 
-  it("offers the reading screen its own way back", async () => {
+  it("offers the reading screen its own way back where the platform has none", async () => {
+    // jsdom reports a desktop user agent: no system back action, so the arrow
+    // is the only route back to the list.
     const wrapper = await mountApp();
     await wrapper.get(".entry").trigger("click");
     await flush();
 
     const back = pane(wrapper).get(".back");
     expect(back.attributes("aria-label")).toBe("Back to entry list");
+    // The slot holds one thing or the other, never both.
+    expect(wrapper.find(".pane-unread").exists()).toBe(false);
 
     await back.trigger("click");
     await nextTick();
@@ -302,5 +319,248 @@ describe("narrow layout back navigation", () => {
     await nextTick();
 
     expect(window.history.length).toBe(before + 1);
+  });
+});
+
+/**
+ * On a platform with its own back action the reading screen's first slot is
+ * free, and it reports what the list behind the screen still holds. The figure
+ * comes from the same counts the sidebar badges use, so the number the reader
+ * saw before opening an entry is the number the screen shows.
+ */
+describe("reading screen unread figure", () => {
+  it("replaces the arrow on a platform that has a back action", async () => {
+    android();
+    const wrapper = await mountApp();
+    await wrapper.get(".entry").trigger("click");
+    await flush();
+
+    expect(wrapper.find(".back").exists()).toBe(false);
+    // Twelve seeded entries, every third start read: eight unread, one of them
+    // the entry that was just opened.
+    expect(wrapper.get(".pane-unread").text()).toBe("7 unread");
+    expect(wrapper.get(".pane-unread").attributes("aria-label")).toBe(
+      "7 unread entries in this list",
+    );
+  });
+
+  it("leaves the system back action as the way out", async () => {
+    android();
+    const wrapper = await mountApp();
+    await wrapper.get(".entry").trigger("click");
+    await flush();
+    expect(wrapper.find(".back").exists()).toBe(false);
+
+    systemBack();
+    await nextTick();
+    await flush();
+
+    expect(pane(wrapper).isVisible()).toBe(false);
+    expect(list(wrapper).isVisible()).toBe(true);
+    expect(list(wrapper).props("selectedEntryId")).not.toBeNull();
+  });
+
+  it("reports a feed's own unread entries, not the library's", async () => {
+    android();
+    const wrapper = await mountApp();
+    // A second feed, holding the even-numbered entries.
+    backend.feeds.push({
+      ...backend.feeds[0],
+      id: 2,
+      url: "https://f2.example/feed",
+      title: "Feed 2",
+    });
+    for (const entry of backend.entries) if (entry.id % 2 === 0) entry.feed_id = 2;
+
+    sidebar(wrapper).vm.$emit("select", { kind: "feed", id: 2 });
+    await flush();
+    await wrapper.get(".entry").trigger("click");
+    await flush();
+
+    // Feed 2 holds 2, 4, 6, 8, 10, 12; only 6 and 12 start read, so four were
+    // unread and the one opened leaves three.
+    expect(wrapper.get(".pane-unread").text()).toBe("3 unread");
+  });
+
+  it("reports a folder's aggregated unread entries", async () => {
+    android();
+    const wrapper = await mountApp();
+    backend.feeds.push({
+      ...backend.feeds[0],
+      id: 2,
+      url: "https://f2.example/feed",
+      title: "Feed 2",
+    });
+    for (const entry of backend.entries) if (entry.id % 2 === 0) entry.feed_id = 2;
+    backend.folders.push({ id: 7, name: "News", unread_count: 0, feeds: [] });
+    for (const feed of backend.feeds) feed.folder_id = 7;
+
+    sidebar(wrapper).vm.$emit("select", { kind: "folder", id: 7 });
+    await flush();
+    await wrapper.get(".entry").trigger("click");
+    await flush();
+
+    expect(wrapper.get(".pane-unread").text()).toBe("7 unread");
+  });
+
+  it("shows nothing on the Starred shelf, which has no unread state", async () => {
+    android();
+    const wrapper = await mountApp();
+    backend.entries[0].is_starred = true;
+
+    sidebar(wrapper).vm.$emit("select", { kind: "starred" });
+    await flush();
+    await wrapper.get(".entry").trigger("click");
+    await flush();
+
+    expect(pane(wrapper).props("unread")).toBeNull();
+    expect(wrapper.find(".pane-unread").exists()).toBe(false);
+    expect(wrapper.find(".back").exists()).toBe(false);
+  });
+
+  it("shows nothing when the selection has nothing left unread", async () => {
+    android();
+    const wrapper = await mountApp();
+    for (const entry of backend.entries) entry.is_read = true;
+
+    sidebar(wrapper).vm.$emit("select", { kind: "all" });
+    await flush();
+    // The unread filter would empty the list, so read what the library holds.
+    list(wrapper).vm.$emit("setView", "all");
+    await flush();
+    await wrapper.get(".entry").trigger("click");
+    await flush();
+
+    expect(wrapper.find(".pane-unread").exists()).toBe(false);
+  });
+
+  it("does not navigate or mark anything when the figure is tapped", async () => {
+    android();
+    const wrapper = await mountApp();
+    await wrapper.get(".entry").trigger("click");
+    await flush();
+    const figure = wrapper.get(".pane-unread");
+
+    expect(figure.element.tagName).not.toBe("BUTTON");
+    expect(figure.element.tagName).not.toBe("A");
+    expect(figure.attributes("tabindex")).toBeUndefined();
+
+    const calls = backend.calls.length;
+    await figure.trigger("click");
+    await flush();
+
+    expect(pane(wrapper).isVisible()).toBe(true);
+    expect(backend.calls.length).toBe(calls);
+  });
+});
+
+/** The header's first slot holds one of two things, decided by props alone. */
+describe("reading screen header slot", () => {
+  const entry: Entry = {
+    id: 1,
+    feed_id: 1,
+    title: "An entry",
+    link: "https://example.test/1",
+    content_html: "<p>Body</p>",
+    published_at: null,
+    is_read: true,
+    is_starred: false,
+  };
+
+  function header(props: Record<string, unknown>) {
+    return mount(ReadingPane, { props: { entry, feed: null, ...props } });
+  }
+
+  it("never shows the arrow and the figure together", () => {
+    for (const narrow of [true, false]) {
+      for (const hasSystemBack of [true, false]) {
+        const wrapper = header({ narrow, hasSystemBack, unread: 5 });
+        const arrow = wrapper.find(".back").exists();
+        const figure = wrapper.find(".pane-unread").exists();
+
+        expect(arrow && figure).toBe(false);
+        expect(arrow).toBe(narrow && !hasSystemBack);
+        expect(figure).toBe(narrow && hasSystemBack);
+        wrapper.unmount();
+      }
+    }
+  });
+
+  it("hides the figure when there is nothing left to report", () => {
+    for (const unread of [0, null]) {
+      const wrapper = header({ narrow: true, hasSystemBack: true, unread });
+      expect(wrapper.find(".pane-unread").exists()).toBe(false);
+      wrapper.unmount();
+    }
+  });
+
+  it("states what the number counts, without announcing every change", () => {
+    const wrapper = header({ narrow: true, hasSystemBack: true, unread: 1 });
+    const figure = wrapper.get(".pane-unread");
+
+    expect(figure.element.tagName).toBe("P");
+    expect(figure.attributes("role")).toBeUndefined();
+    expect(figure.attributes("aria-live")).toBeUndefined();
+    expect(figure.text()).toBe("1 unread");
+    expect(figure.attributes("aria-label")).toBe("1 unread entry in this list");
+  });
+});
+
+/**
+ * Android's back button asks the page instead of the WebView history, because
+ * this WebView does not record `pushState` entries as navigable. The page
+ * answers with one boolean: did it close a layer?
+ */
+describe("android back bridge", () => {
+  function pageBack(): boolean {
+    const handler = (
+      window as unknown as { __closeTopLayer?: () => boolean }
+    ).__closeTopLayer;
+    expect(typeof handler).toBe("function");
+    return (handler as () => boolean)();
+  }
+
+  it("closes the reading screen and reports that it did", async () => {
+    android();
+    const wrapper = await mountApp();
+    await wrapper.get(".entry").trigger("click");
+    await flush();
+    expect(pane(wrapper).isVisible()).toBe(true);
+
+    expect(pageBack()).toBe(true);
+    await nextTick();
+    await flush();
+
+    expect(pane(wrapper).isVisible()).toBe(false);
+    expect(list(wrapper).isVisible()).toBe(true);
+    expect(list(wrapper).props("selectedEntryId")).not.toBeNull();
+  });
+
+  it("closes one layer per call, then reports nothing to close", async () => {
+    const wrapper = await mountApp();
+    await wrapper.get(".nav-toggle").trigger("click");
+    await wrapper.get(".entry").trigger("click");
+    await flush();
+
+    // The reading screen sits over the drawer, so it goes first.
+    expect(pageBack()).toBe(true);
+    await nextTick();
+    await flush();
+    expect(pane(wrapper).isVisible()).toBe(false);
+    expect(sidebar(wrapper).isVisible()).toBe(true);
+
+    expect(pageBack()).toBe(true);
+    await nextTick();
+    expect(sidebar(wrapper).isVisible()).toBe(false);
+
+    expect(pageBack()).toBe(false);
+  });
+
+  it("reports nothing to close on the wide layout", async () => {
+    desktop();
+    await mountApp();
+
+    // Three columns are not layers: the platform's back may leave the app.
+    expect(pageBack()).toBe(false);
   });
 });
