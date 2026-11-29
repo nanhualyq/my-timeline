@@ -52,8 +52,8 @@ export class FakeBackend {
   /** The saved WebDAV connection; null means it was never configured. */
   syncConfig: SyncConfig | null = null;
 
-  /** The saved refresh schedule; the default matches `db.rs`. */
-  refreshSettings: RefreshSettings = { enabled: false, interval_minutes: 30 };
+  /** Whether the library updates on its own; the default matches `db.rs`. */
+  refreshSettings: RefreshSettings = { enabled: false };
 
   /** Per-feed refresh answers, by feed id. A feed without an entry is
    *  refreshed successfully with no new entries. Cleared by `resetRefreshes`. */
@@ -87,6 +87,7 @@ export class FakeBackend {
         last_fetched_at: null,
         last_error: null,
         folder_id: null,
+        min_interval_minutes: 60,
         unread_count: 0,
       });
     }
@@ -225,6 +226,16 @@ export class FakeBackend {
       case "save_refresh_settings": {
         const settings = args.settings as RefreshSettings;
         this.refreshSettings = { ...settings };
+        return null;
+      }
+      case "set_feed_interval": {
+        // Mirrors `db::set_feed_interval`: the value is stored and the edit is
+        // an ordered change to shared state.
+        const feed = this.feeds.find((f) => f.id === args.feedId);
+        if (!feed) throw new Error(`feed ${String(args.feedId)} not found`);
+        const minutes = args.minutes as number;
+        if (minutes < 60) throw new Error("interval shorter than one hour");
+        feed.min_interval_minutes = minutes;
         return null;
       }
       case "load_sync_config":

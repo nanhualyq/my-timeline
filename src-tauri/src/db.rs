@@ -62,7 +62,21 @@ const COLUMN_MIGRATIONS: &[&str] = &[
     "ALTER TABLE feeds ADD COLUMN sync_ctr INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE feeds ADD COLUMN custom_title_ctr INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE feeds ADD COLUMN folder_ctr INTEGER NOT NULL DEFAULT 0",
+    // How often the subscription may be fetched, and the ordering value of the
+    // edit that last set it. The default is written by the column itself, so
+    // rows stored before this column existed take it too: a feed never has an
+    // unset interval, which is what keeps "unset" from meaning something
+    // different from "one hour" once documents start carrying the value.
+    "ALTER TABLE feeds ADD COLUMN min_interval_minutes INTEGER NOT NULL DEFAULT 60",
+    "ALTER TABLE feeds ADD COLUMN min_interval_ctr INTEGER NOT NULL DEFAULT 0",
 ];
+
+/// The interval a subscription is given when nobody has chosen one.
+pub const DEFAULT_MIN_INTERVAL_MINUTES: i64 = 60;
+
+/// The shortest interval a subscription may be given. Hours are the smallest
+/// unit the edit dialog offers, so anything below one hour is not representable.
+pub const MIN_MIN_INTERVAL_MINUTES: i64 = 60;
 
 /// Indexes that depend on migrated columns.
 const POST_MIGRATION: &str = "
@@ -707,34 +721,31 @@ pub fn save_sync_config(conn: &Connection, config: &SyncConfig) -> Result<(), ru
     Ok(())
 }
 
-/// When the library refreshes itself. Device-local, unlike the library: it
-/// lives in `app_meta`, which never leaves this database, so two installations
-/// may run different schedules without fighting over a shared document.
+/// When the library updates itself. Device-local, unlike the library: it lives
+/// in `app_meta`, which never leaves this database, so two installations may
+/// decide differently without fighting over a shared document.
+///
+/// There is no interval here: how often a subscription is fetched is a property
+/// of that subscription (`feeds.min_interval_minutes`), which the sync document
+/// does carry. What is left is the one library-wide choice — whether the
+/// application updates on its own at all.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RefreshSettings {
     pub enabled: bool,
-    pub interval_minutes: u32,
 }
-
-/// The intervals the settings offer. A stored value outside this set is
-/// refused on save, so the schedule can never describe something the dialog
-/// cannot show.
-pub const REFRESH_INTERVALS_MINUTES: &[u32] = &[15, 30, 60, 180];
 
 const REFRESH_SETTINGS_KEY: &str = "refresh_settings";
 
 impl Default for RefreshSettings {
     fn default() -> Self {
-        Self {
-            enabled: false,
-            interval_minutes: 30,
-        }
+        Self { enabled: false }
     }
 }
 
-/// The saved schedule, or the default (off, 30 minutes) when none was saved.
-/// A stored value this build cannot parse falls back to the default rather
-/// than failing the dialog the reader cannot fix.
+/// The saved setting, or the default (off) when none was saved. A stored value
+/// this build cannot parse falls back to the default rather than failing the
+/// dialog the reader cannot fix. Unknown fields are ignored, so a value written
+/// by a build that still stored an interval loads with the switch alone.
 pub fn load_refresh_settings(conn: &Connection) -> Result<RefreshSettings, String> {
     let raw = meta_get(conn, REFRESH_SETTINGS_KEY).map_err(|e| e.to_string())?;
     let Some(raw) = raw else {
@@ -744,12 +755,6 @@ pub fn load_refresh_settings(conn: &Connection) -> Result<RefreshSettings, Strin
 }
 
 pub fn save_refresh_settings(conn: &Connection, settings: &RefreshSettings) -> Result<(), String> {
-    if !REFRESH_INTERVALS_MINUTES.contains(&settings.interval_minutes) {
-        return Err(format!(
-            "unsupported refresh interval: {} minutes",
-            settings.interval_minutes
-        ));
-    }
     let text = serde_json::to_string(settings).map_err(|e| e.to_string())?;
     meta_set(conn, REFRESH_SETTINGS_KEY, &text).map_err(|e| e.to_string())
 }
@@ -862,6 +867,8 @@ pub struct FeedDto {
     pub last_error: Option<String>,
     /// NULL means uncategorized.
     pub folder_id: Option<i64>,
+    /// The shortest gap allowed between two fetches of this feed.
+    pub min_interval_minutes: i64,
     pub unread_count: i64,
 }
 
@@ -1060,7 +1067,8 @@ pub fn backfill_row_details(conn: &Connection) -> Result<usize, rusqlite::Error>
 pub fn list_feeds(conn: &Connection) -> Result<Vec<FeedDto>, rusqlite::Error> {
     let mut stmt = conn.prepare(
         "SELECT f.id, f.url, COALESCE(f.custom_title, f.title), f.site_url, f.last_fetched_at, f.last_error, f.folder_id,
-                (SELECT COUNT(*) FROM entries e WHERE e.feed_id = f.id AND e.is_read = 0)
+                (SELECT COUNT(*) FROM entries e WHERE e.feed_id = f.id AND e.is_read = 0),
+                f.min_interval_minutes
          FROM feeds f ORDER BY COALESCE(f.custom_title, f.title) COLLATE NOCASE",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -1072,6 +1080,7 @@ pub fn list_feeds(conn: &Connection) -> Result<Vec<FeedDto>, rusqlite::Error> {
             last_fetched_at: r.get(4)?,
             last_error: r.get(5)?,
             folder_id: r.get(6)?,
+            min_interval_minutes: r.get(8)?,
             unread_count: r.get(7)?,
         })
     })?;
@@ -1434,7 +1443,8 @@ pub fn set_feed_fetch_result(
 pub fn get_feed(conn: &Connection, feed_id: i64) -> Result<Option<FeedDto>, rusqlite::Error> {
     conn.query_row(
         "SELECT f.id, f.url, COALESCE(f.custom_title, f.title), f.site_url, f.last_fetched_at, f.last_error, f.folder_id,
-                (SELECT COUNT(*) FROM entries e WHERE e.feed_id = f.id AND e.is_read = 0)
+                (SELECT COUNT(*) FROM entries e WHERE e.feed_id = f.id AND e.is_read = 0),
+                f.min_interval_minutes
          FROM feeds f WHERE f.id = ?1",
         params![feed_id],
         |r| {
@@ -1446,6 +1456,7 @@ pub fn get_feed(conn: &Connection, feed_id: i64) -> Result<Option<FeedDto>, rusq
                 last_fetched_at: r.get(4)?,
                 last_error: r.get(5)?,
                 folder_id: r.get(6)?,
+                min_interval_minutes: r.get(8)?,
                 unread_count: r.get(7)?,
             })
         },
@@ -1490,6 +1501,27 @@ pub fn set_feed_title(conn: &Connection, feed_id: i64, title: Option<&str>) -> R
         .execute(
             "UPDATE feeds SET custom_title = ?1, custom_title_ctr = ?3 WHERE id = ?2",
             params![custom, feed_id, ctr],
+        )
+        .map_err(|e| e.to_string())?;
+    if n == 0 {
+        return Err(format!("feed {feed_id} not found"));
+    }
+    Ok(())
+}
+
+/// Set how often a feed may be fetched. The value is minutes; the shared
+/// counter is raised because the choice travels in the sync document.
+pub fn set_feed_interval(conn: &Connection, feed_id: i64, minutes: i64) -> Result<(), String> {
+    if minutes < MIN_MIN_INTERVAL_MINUTES {
+        return Err(format!(
+            "an interval of {minutes} minutes is shorter than the one-hour minimum"
+        ));
+    }
+    let ctr = next_counter(conn).map_err(|e| e.to_string())?;
+    let n = conn
+        .execute(
+            "UPDATE feeds SET min_interval_minutes = ?1, min_interval_ctr = ?3 WHERE id = ?2",
+            params![minutes, feed_id, ctr],
         )
         .map_err(|e| e.to_string())?;
     if n == 0 {
@@ -2658,34 +2690,27 @@ mod tests {
     fn refresh_settings_default_when_nothing_was_saved() {
         let conn = open_memory().unwrap();
         let settings = load_refresh_settings(&conn).unwrap();
-        assert!(!settings.enabled, "a fresh library does not schedule refreshes");
-        assert_eq!(settings.interval_minutes, 30);
+        assert!(!settings.enabled, "a fresh library does not update on its own");
     }
 
     #[test]
     fn refresh_settings_round_trip() {
         let conn = open_memory().unwrap();
-        let wanted = RefreshSettings {
-            enabled: true,
-            interval_minutes: 60,
-        };
+        let wanted = RefreshSettings { enabled: true };
         save_refresh_settings(&conn, &wanted).unwrap();
 
         assert_eq!(load_refresh_settings(&conn).unwrap(), wanted);
     }
 
+    /// A build that still stored a library-wide interval wrote one more field.
+    /// That value has nowhere to go now, but the reader's switch must survive
+    /// the upgrade rather than being reset by an unreadable record.
     #[test]
-    fn refresh_settings_refuse_an_interval_the_dialog_cannot_show() {
+    fn a_stored_interval_does_not_cost_the_reader_the_switch() {
         let conn = open_memory().unwrap();
-        let bad = RefreshSettings {
-            enabled: true,
-            interval_minutes: 7,
-        };
-        assert!(save_refresh_settings(&conn, &bad).is_err());
-        assert!(
-            !load_refresh_settings(&conn).unwrap().enabled,
-            "a refused save changes nothing"
-        );
+        meta_set(&conn, "refresh_settings", r#"{"enabled":true,"interval_minutes":30}"#).unwrap();
+
+        assert!(load_refresh_settings(&conn).unwrap().enabled);
     }
 
     #[test]
@@ -2990,6 +3015,87 @@ mod tests {
         let after_folder = feed_counters(&conn, feed);
         assert!(after_folder.1 > after_title.1, "the folder edit is stamped");
         assert_eq!(after_folder.0, after_title.0, "the title stamp is unchanged");
+    }
+
+    /// The column default is what makes "never chosen" and "one hour" the same
+    /// state, so a feed stored before the column existed must carry it.
+    #[test]
+    fn a_feed_stored_before_the_interval_existed_takes_the_default() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE feeds (id INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE,
+                                 title TEXT NOT NULL, site_url TEXT,
+                                 last_fetched_at TEXT, last_error TEXT);
+             INSERT INTO feeds (url, title) VALUES ('https://a.example/feed', 'A');",
+        )
+        .unwrap();
+
+        init_schema(&conn).unwrap();
+
+        let (minutes, ctr): (i64, i64) = conn
+            .query_row(
+                "SELECT min_interval_minutes, min_interval_ctr FROM feeds",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(minutes, DEFAULT_MIN_INTERVAL_MINUTES, "an hour by default");
+        assert_eq!(ctr, 0, "nobody has chosen it, so it carries no ordering value");
+    }
+
+    #[test]
+    fn a_new_feed_carries_the_default_interval() {
+        let conn = open_memory().unwrap();
+        let feed = insert_feed(&conn, "a");
+
+        let dto = get_feed(&conn, feed).unwrap().unwrap();
+        assert_eq!(dto.min_interval_minutes, DEFAULT_MIN_INTERVAL_MINUTES);
+        let listed = list_feeds(&conn).unwrap();
+        assert_eq!(listed[0].min_interval_minutes, DEFAULT_MIN_INTERVAL_MINUTES);
+    }
+
+    #[test]
+    fn setting_the_interval_stores_it_and_stamps_the_edit() {
+        let conn = open_memory().unwrap();
+        let feed = insert_feed(&conn, "a");
+        let before = feed_counters(&conn, feed);
+
+        set_feed_interval(&conn, feed, 1440).unwrap();
+
+        let after = feed_counters(&conn, feed);
+        assert_eq!(get_feed(&conn, feed).unwrap().unwrap().min_interval_minutes, 1440);
+        assert_eq!(after, before, "the title and folder stamps are untouched");
+
+        let ctr: i64 = conn
+            .query_row("SELECT min_interval_ctr FROM feeds", [], |r| r.get(0))
+            .unwrap();
+        assert!(ctr > 0, "the interval carries its own counter");
+        assert!(
+            ctr <= current_counter(&conn).unwrap(),
+            "the edit took a value the library had already reached"
+        );
+
+        set_feed_interval(&conn, feed, 2880).unwrap();
+        let raised: i64 = conn
+            .query_row("SELECT min_interval_ctr FROM feeds", [], |r| r.get(0))
+            .unwrap();
+        assert!(raised > ctr, "a second edit outranks the first");
+    }
+
+    #[test]
+    fn an_interval_shorter_than_an_hour_is_refused() {
+        let conn = open_memory().unwrap();
+        let feed = insert_feed(&conn, "a");
+
+        assert!(set_feed_interval(&conn, feed, 0).is_err());
+        assert!(set_feed_interval(&conn, feed, 30).is_err());
+        assert!(set_feed_interval(&conn, feed, -60).is_err());
+        assert_eq!(
+            get_feed(&conn, feed).unwrap().unwrap().min_interval_minutes,
+            DEFAULT_MIN_INTERVAL_MINUTES,
+            "a refused value leaves the stored one alone"
+        );
+        assert!(set_feed_interval(&conn, 999, 60).is_err(), "unknown feed rejected");
     }
 
     #[test]

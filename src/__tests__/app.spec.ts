@@ -892,6 +892,7 @@ describe("manual sync", () => {
       last_fetched_at: null,
       last_error: null,
       folder_id: null,
+      min_interval_minutes: 60,
       unread_count: 0,
     });
     await activate(wrapper);

@@ -9,6 +9,7 @@ import {
   isDue,
   isRateLimited,
   jitterFor,
+  nextDueAt,
   RATE_LIMIT_DELAYS_MS,
   RATE_LIMIT_STATUSES,
   type RefreshProgress,
@@ -17,8 +18,13 @@ import {
 } from "../lib/refresh";
 import type { FeedRefresh } from "../api";
 
-function target(feedId: number, url: string, lastFetchedAt: string | null = null): RefreshTarget {
-  return { feedId, url, lastFetchedAt };
+function target(
+  feedId: number,
+  url: string,
+  lastFetchedAt: string | null = null,
+  minIntervalMinutes = 30,
+): RefreshTarget {
+  return { feedId, url, lastFetchedAt, minIntervalMinutes };
 }
 
 function ok(feedId: number, newEntries = 0): FeedRefresh {
@@ -82,17 +88,17 @@ describe("due eligibility", () => {
   const now = Date.parse("2026-05-01T12:00:00Z");
 
   it("fetches a feed that was never fetched", () => {
-    expect(isDue(target(1, "https://a.example/1"), 30, now)).toBe(true);
+    expect(isDue(target(1, "https://a.example/1"), now)).toBe(true);
   });
 
   it("skips a feed fetched inside the interval", () => {
     const fetched = new Date(now - 2 * 60_000).toISOString();
-    expect(isDue(target(1, "https://a.example/1", fetched), 30, now)).toBe(false);
+    expect(isDue(target(1, "https://a.example/1", fetched), now)).toBe(false);
   });
 
   it("fetches a feed older than the interval", () => {
     const fetched = new Date(now - 40 * 60_000).toISOString();
-    expect(isDue(target(1, "https://a.example/1", fetched), 30, now)).toBe(true);
+    expect(isDue(target(1, "https://a.example/1", fetched), now)).toBe(true);
   });
 
   it("never schedules a feed before its jittered offset has passed", () => {
@@ -101,8 +107,8 @@ describe("due eligibility", () => {
     const justInside = new Date(now - (30 * 60_000 + jitter) + 1000).toISOString();
     const justOutside = new Date(now - (30 * 60_000 + jitter) - 1000).toISOString();
 
-    expect(isDue(target(feedId, "https://a.example/7", justInside), 30, now)).toBe(false);
-    expect(isDue(target(feedId, "https://a.example/7", justOutside), 30, now)).toBe(true);
+    expect(isDue(target(feedId, "https://a.example/7", justInside), now)).toBe(false);
+    expect(isDue(target(feedId, "https://a.example/7", justOutside), now)).toBe(true);
   });
 
   it("keeps only the eligible targets, in their original order", () => {
@@ -114,7 +120,49 @@ describe("due eligibility", () => {
       target(3, "https://c.example/1", null),
     ];
 
-    expect(dueTargets(targets, 30, now).map((t) => t.feedId)).toEqual([1, 3]);
+    expect(dueTargets(targets, now).map((t) => t.feedId)).toEqual([1, 3]);
+  });
+
+  it("is due exactly at its own interval and a minute short of it", () => {
+    const feedId = 1;
+    const at = new Date(now - (30 * 60_000 + jitterFor(feedId))).toISOString();
+    const short = new Date(now - (30 * 60_000 + jitterFor(feedId)) + 60_000).toISOString();
+
+    expect(isDue(target(feedId, "https://a.example/1", at), now)).toBe(true);
+    expect(isDue(target(feedId, "https://a.example/1", short), now)).toBe(false);
+  });
+
+  /// Two subscriptions in one library are fetched on different rhythms, so the
+  /// age of a fetch means nothing without the interval it is measured against.
+  it("measures each feed against its own interval", () => {
+    const fetched = new Date(now - 90 * 60_000).toISOString();
+    const url = "https://a.example/1";
+
+    expect(isDue(target(1, url, fetched, 30), now)).toBe(true);
+    expect(isDue(target(1, url, fetched, 180), now)).toBe(false);
+  });
+
+  it("says when the earliest of them becomes due", () => {
+    const soon = new Date(now - 10 * 60_000).toISOString();
+    const later = new Date(now - 60_000).toISOString();
+    const targets = [
+      target(1, "https://a.example/1", soon, 60),
+      target(2, "https://b.example/1", later, 1440),
+    ];
+
+    const at = nextDueAt(targets, now);
+    expect(at).not.toBeNull();
+    expect(at! - now).toBeGreaterThan(49 * 60_000);
+    expect(at! - now).toBeLessThanOrEqual(51 * 60_000);
+  });
+
+  it("reports nothing due when one of them already is", () => {
+    const targets = [
+      target(1, "https://a.example/1", new Date(now - 60_000).toISOString(), 60),
+      target(2, "https://b.example/1", null, 60),
+    ];
+
+    expect(nextDueAt(targets, now)).toBeNull();
   });
 });
 

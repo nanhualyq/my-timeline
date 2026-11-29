@@ -39,6 +39,8 @@ function summary(overrides: Partial<RefreshSummary> = {}): RefreshSummary {
     newEntries: 12,
     stopped: false,
     results: [],
+    skipped: 0,
+    nextDueAt: null,
     ...overrides,
   };
 }

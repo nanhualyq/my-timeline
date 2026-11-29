@@ -26,6 +26,9 @@ export interface Feed {
   last_error: string | null;
   /** null means uncategorized */
   folder_id: number | null;
+  /** The shortest gap allowed between two fetches of this feed, in minutes.
+   *  Shared state: it travels in the sync document. */
+  min_interval_minutes: number;
   unread_count: number;
 }
 
@@ -93,10 +96,11 @@ export interface FeedRefresh {
   http_status: number | null;
 }
 
-/** The refresh schedule. Device-local: it never enters the sync document. */
+/** Whether the application updates on its own. Device-local: it never enters
+ *  the sync document. How often each feed is fetched is a property of that
+ *  feed, edited in the feed's own dialog. */
 export interface RefreshSettings {
   enabled: boolean;
-  interval_minutes: number;
 }
 
 export type EntryView = "all" | "unread";
@@ -243,6 +247,16 @@ export function setFeedTitle(
   title: string | null,
 ): Promise<void> {
   return shared(invoke("set_feed_title", { feedId, title }));
+}
+
+/** Set the shortest gap allowed between two fetches of a feed, in minutes.
+ * Shared state, so it goes through `shared()` like a custom title: the sync
+ * control has to be able to say the server has not been given this yet. */
+export function setFeedInterval(
+  feedId: number,
+  minutes: number,
+): Promise<void> {
+  return shared(invoke("set_feed_interval", { feedId, minutes }));
 }
 
 /** Import OPML text. Merge-only; does not fetch any feed. */

@@ -65,30 +65,6 @@ The system SHALL provide a Settings dialog containing an add-feed-by-URL input, 
 - **WHEN** the Settings dialog is open and the user presses Escape or clicks the overlay
 - **THEN** the dialog closes and the current selection and data are unchanged
 
-### Requirement: Settings dialog hosts the scheduled refresh controls
-
-The Settings dialog SHALL contain a refresh section offering the schedule's switch, its interval, the time of the last scheduled refresh, and when the next one is due. Editing either control SHALL persist the choice immediately and SHALL report the new setting inside the dialog, and the section SHALL state plainly whether the schedule is on or off.
-
-#### Scenario: Turning the schedule on from Settings
-
-- **WHEN** the reader enables the schedule in the Settings dialog and picks a thirty-minute interval
-- **THEN** the dialog reports that the schedule is on with that interval and the choice survives a restart
-
-#### Scenario: The dialog reports the last and next refresh
-
-- **WHEN** the reader opens the Settings dialog after a scheduled refresh ran
-- **THEN** the refresh section shows when it ran and when the next one is due
-
-#### Scenario: Turning the schedule off
-
-- **WHEN** the reader switches the schedule off
-- **THEN** the dialog reports that it is off and no further scheduled refresh runs
-
-#### Scenario: Interval covers the offered durations
-
-- **WHEN** the reader opens the interval control
-- **THEN** it offers a fixed set of durations and does not require typing a number
-
 ### Requirement: Single settings entry point in the sidebar
 
 The system SHALL expose exactly one settings control in the sidebar, and activating it SHALL open the Settings dialog. The dialog SHALL be dismissible via the Escape key and via clicking the overlay, and opening or closing it SHALL NOT alter the current selection or any feed, folder, or entry data.
@@ -116,3 +92,34 @@ The sidebar SHALL NOT display an add-feed URL form, OPML import/export buttons, 
 
 - **WHEN** the user wants to add a feed while looking at the sidebar
 - **THEN** the add-feed input is available by opening the Settings dialog rather than being present in the sidebar body
+
+### Requirement: Settings dialog hosts the automatic-updating control
+
+The Settings dialog SHALL contain a refresh section offering a switch for automatic updating and the time of the last check. Editing the switch SHALL persist the choice immediately and SHALL report the new setting inside the dialog, and the section SHALL state plainly whether automatic updating is on or off.
+
+The section SHALL NOT offer an interval for the whole library, and SHALL NOT report a time at which the next check is due. How often a subscription is fetched is a property of that subscription, set in its own edit dialog, and the section SHALL say so.
+
+#### Scenario: Turning automatic updating on from Settings
+
+- **WHEN** the reader enables automatic updating in the Settings dialog
+- **THEN** the dialog reports that it is on and the choice survives a restart
+
+#### Scenario: The dialog reports the last check
+
+- **WHEN** the reader opens the Settings dialog after a check ran
+- **THEN** the refresh section shows when it ran
+
+#### Scenario: Turning automatic updating off
+
+- **WHEN** the reader switches automatic updating off
+- **THEN** the dialog reports that it is off and no further check fetches anything
+
+#### Scenario: No library-wide interval is offered
+
+- **WHEN** the reader inspects the refresh section
+- **THEN** it offers one switch and one statement of the last check, with no interval control and no statement of when the next check is due
+
+#### Scenario: The section names where the interval lives
+
+- **WHEN** the reader looks for a way to make one subscription refresh less often
+- **THEN** the refresh section points to the subscription's own edit dialog

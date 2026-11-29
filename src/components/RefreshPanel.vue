@@ -57,13 +57,33 @@ function failedRows(summary: RefreshSummary): FeedResult[] {
 }
 
 function summaryLine(summary: RefreshSummary): string {
-  const parts = [
-    plural(summary.total, "feed", "feeds"),
-    `${summary.newEntries} new`,
-  ];
+  const parts: string[] = [];
+  if (summary.total === 0 && summary.skipped > 0) {
+    parts.push("no feeds fetched");
+  } else {
+    parts.push(plural(summary.total, "feed", "feeds"));
+    parts.push(`${summary.newEntries} new`);
+  }
+  if (summary.skipped > 0) parts.push(`${summary.skipped} skipped`);
   if (summary.failed > 0) parts.push(`${summary.failed} failed`);
   if (summary.stopped) parts.push("stopped");
   return parts.join(" · ");
+}
+
+/**
+ * When the earliest skipped feed becomes due, as a short wait. Read once when
+ * the summary is painted: a panel that lingers for a few seconds does not need
+ * a ticking clock, and "no feeds fetched" is the part that matters.
+ */
+function nextDueLine(summary: RefreshSummary): string | null {
+  if (summary.skipped === 0 || summary.nextDueAt === null) return null;
+  const wait = Math.max(0, summary.nextDueAt - Date.now());
+  const minutes = Math.round(wait / 60_000);
+  if (minutes < 1) return "next feed due now";
+  if (minutes < 60) return `next feed in ${minutes}m`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `next feed in ${hours}h`;
+  return `next feed in ${Math.round(hours / 24)}d`;
 }
 
 function barWidth(progress: RefreshProgress): number {
@@ -134,6 +154,9 @@ function barWidth(progress: RefreshProgress): number {
            assistive technology. -->
       <p class="panel-summary" role="status" aria-live="polite">
         {{ summaryLine(finished) }}
+      </p>
+      <p v-if="nextDueLine(finished)" class="panel-summary panel-next">
+        {{ nextDueLine(finished) }}
       </p>
       <ul v-if="finished.failed > 0" class="panel-rows">
         <li v-for="result in failedRows(finished)" :key="result.feedId" class="panel-row failed">
@@ -216,6 +239,11 @@ function barWidth(progress: RefreshProgress): number {
 }
 .panel-summary {
   margin: 0.35rem 0 0;
+}
+.panel-next {
+  opacity: 0.75;
+  font-size: 0.8rem;
+  margin-top: 0.15rem;
 }
 .panel-rows {
   list-style: none;

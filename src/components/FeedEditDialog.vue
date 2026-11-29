@@ -1,11 +1,20 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { onBeforeUnmount, onMounted, ref, watch, computed } from "vue";
 import {
   moveFeedToFolder,
   setFeedTitle,
+  setFeedInterval,
   type Feed,
   type Folder,
 } from "../api";
+import {
+  fromMinutes,
+  INTERVAL_UNITS,
+  MIN_INTERVAL_MINUTES,
+  nextFetchLabel,
+  toMinutes,
+  type IntervalUnit,
+} from "../lib/interval";
 import { blockKeyboard } from "../lib/keyboard-blocks";
 
 const props = defineProps<{
@@ -20,6 +29,8 @@ const emit = defineEmits<{
 
 const folderId = ref("");
 const title = ref("");
+const intervalValue = ref("1");
+const intervalUnit = ref<IntervalUnit>("hour");
 const error = ref<string | null>(null);
 const saving = ref(false);
 
@@ -29,13 +40,40 @@ watch(
   (feed) => {
     folderId.value = feed.folder_id === null ? "" : String(feed.folder_id);
     title.value = feed.title;
+    const shown = fromMinutes(feed.min_interval_minutes);
+    intervalValue.value = String(shown.value);
+    intervalUnit.value = shown.unit;
     error.value = null;
   },
   { immediate: true },
 );
 
+/** What the draft interval means, or the stored one when the draft is not a
+ *  number yet — typing must not blank out the status line. */
+const draftMinutes = computed(() => {
+  const value = Number(intervalValue.value);
+  if (!Number.isFinite(value) || value <= 0) return props.feed.min_interval_minutes;
+  return toMinutes(value, intervalUnit.value);
+});
+
+/** When the draft interval lets this feed be fetched again. `null` when it has
+ *  never been fetched: nothing holds a feed back the first time. */
+const nextFetch = computed(() =>
+  nextFetchLabel(props.feed.last_fetched_at, draftMinutes.value, Date.now()),
+);
+
 async function save() {
   if (saving.value) return;
+  const value = Number(intervalValue.value);
+  const minutes = toMinutes(value, intervalUnit.value);
+  if (!Number.isInteger(value) || value < 1) {
+    error.value = "The interval must be a whole number of one or more.";
+    return;
+  }
+  if (minutes < MIN_INTERVAL_MINUTES) {
+    error.value = "The shortest interval is one hour.";
+    return;
+  }
   saving.value = true;
   error.value = null;
   try {
@@ -48,6 +86,9 @@ async function save() {
     const newTitle = title.value.trim();
     if (newTitle !== props.feed.title) {
       await setFeedTitle(props.feed.id, newTitle === "" ? null : newTitle);
+    }
+    if (minutes !== props.feed.min_interval_minutes) {
+      await setFeedInterval(props.feed.id, minutes);
     }
     emit("saved");
   } catch (e) {
@@ -102,11 +143,35 @@ onBeforeUnmount(() => {
           </select>
         </label>
 
+        <!-- The shortest gap between two fetches of this feed. A number and a
+             unit, because "every 3 weeks" is how a reader thinks about a
+             subscription that slow. -->
+        <label class="field">
+          <span class="field-label">Minimum interval</span>
+          <span class="interval-row">
+            <input
+              v-model="intervalValue"
+              class="interval-value"
+              type="number"
+              min="1"
+              step="1"
+              aria-label="Minimum interval value"
+            />
+            <select v-model="intervalUnit" class="interval-unit" aria-label="Minimum interval unit">
+              <option v-for="unit in INTERVAL_UNITS" :key="unit.id" :value="unit.id">
+                {{ unit.label }}
+              </option>
+            </select>
+          </span>
+        </label>
+
         <dl class="status">
           <dt>URL</dt>
           <dd :title="feed.url">{{ feed.url }}</dd>
           <dt>Last fetched</dt>
           <dd>{{ feed.last_fetched_at ?? "never" }}</dd>
+          <dt>Next fetch</dt>
+          <dd class="next-fetch">{{ nextFetch ?? "due when checked" }}</dd>
           <dt>Last error</dt>
           <dd>{{ feed.last_error ?? "—" }}</dd>
         </dl>
@@ -172,6 +237,17 @@ onBeforeUnmount(() => {
   border: 1px solid #ccc;
   border-radius: 4px;
   font-size: 0.85rem;
+}
+.interval-row {
+  display: flex;
+  gap: 0.4rem;
+}
+.interval-value {
+  width: 4.5rem;
+}
+.interval-unit {
+  flex: 1;
+  min-width: 0;
 }
 .status {
   display: grid;

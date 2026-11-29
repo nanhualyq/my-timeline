@@ -260,6 +260,15 @@ fn set_feed_title(
     db::set_feed_title(&guard, feed_id, title.as_deref())
 }
 
+/// Set how often a subscription may be fetched. Shared state like a custom
+/// title, so it raises the counter the sync document orders edits by.
+#[tauri::command]
+fn set_feed_interval(app: tauri::AppHandle, feed_id: i64, minutes: i64) -> Result<(), String> {
+    let conn = shared_conn(&app)?;
+    let guard = conn.lock().map_err(|e| e.to_string())?;
+    db::set_feed_interval(&guard, feed_id, minutes)
+}
+
 /// The saved WebDAV connection, or `None` when the form has never been filled
 /// in. Separate from the sync commands so the dialog can render the fields
 /// without touching the network.
@@ -409,6 +418,7 @@ pub fn run() {
             delete_folder,
             move_feed_to_folder,
             set_feed_title,
+            set_feed_interval,
             set_read,
             mark_read_many,
             mark_scope_read,
@@ -480,28 +490,6 @@ mod tests {
         assert!(error.contains("version 99"), "{error}");
     }
 
-    /// The schedule is this device's business. A sync document carries the
-    /// library, never the preferences of the installation that wrote it.
-    #[test]
-    fn the_refresh_schedule_is_not_part_of_the_sync_document() {
-        let conn = db::open_memory().unwrap();
-        db::save_refresh_settings(
-            &conn,
-            &db::RefreshSettings {
-                enabled: true,
-                interval_minutes: 60,
-            },
-        )
-        .unwrap();
-
-        let text = export_sync_outcome(&conn).unwrap().text;
-
-        assert!(
-            !text.contains("refresh_settings") && !text.contains("interval_minutes"),
-            "the document must not carry the schedule: {text}"
-        );
-    }
-
     /// Registration is the one thing `cargo check` cannot catch: a command that
     /// exists but is missing from the handler simply never runs from the UI.
     #[test]
@@ -515,6 +503,7 @@ mod tests {
         for command in [
             "refresh_feed",
             "starred_feed_ids",
+            "set_feed_interval",
             "load_refresh_settings",
             "save_refresh_settings",
             "load_sync_config",

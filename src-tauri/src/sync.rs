@@ -46,6 +46,14 @@ pub struct FeedRecord {
     pub folder: Option<String>,
     #[serde(default)]
     pub folder_ctr: i64,
+    /// The shortest gap allowed between two fetches of this feed. Shared, unlike
+    /// when the feed was last fetched, which is each installation's own record.
+    /// The `Option` is only about reading documents written before the field
+    /// existed: this build's column is never empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_interval_minutes: Option<i64>,
+    #[serde(default)]
+    pub min_interval_ctr: i64,
     pub sync_ctr: i64,
 }
 
@@ -188,10 +196,16 @@ pub fn merge(a: &Document, b: &Document) -> Document {
                     (current.folder.clone(), current.folder_ctr),
                     (record.folder.clone(), record.folder_ctr),
                 );
+                let (interval, interval_ctr) = pick_field(
+                    (current.min_interval_minutes, current.min_interval_ctr),
+                    (record.min_interval_minutes, record.min_interval_ctr),
+                );
                 current.custom_title = title;
                 current.title_ctr = title_ctr;
                 current.folder = folder;
                 current.folder_ctr = folder_ctr;
+                current.min_interval_minutes = interval;
+                current.min_interval_ctr = interval_ctr;
                 current.sync_ctr = current.sync_ctr.max(record.sync_ctr);
             })
             .or_insert_with(|| record.clone());
@@ -303,7 +317,8 @@ pub fn project(conn: &Connection) -> Result<Document, String> {
         // The folder is referenced by uuid so the document survives a copy.
         let mut stmt = conn
             .prepare(
-                "SELECT f.url, f.custom_title, f.custom_title_ctr, fo.uuid, f.folder_ctr, f.sync_ctr
+                "SELECT f.url, f.custom_title, f.custom_title_ctr, fo.uuid, f.folder_ctr, f.sync_ctr,
+                        f.min_interval_minutes, f.min_interval_ctr
                  FROM feeds f LEFT JOIN folders fo ON fo.id = f.folder_id
                  ORDER BY f.url",
             )
@@ -317,6 +332,8 @@ pub fn project(conn: &Connection) -> Result<Document, String> {
                     folder: r.get(3)?,
                     folder_ctr: r.get(4)?,
                     sync_ctr: r.get(5)?,
+                    min_interval_minutes: r.get(6)?,
+                    min_interval_ctr: r.get(7)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -514,14 +531,20 @@ fn apply(conn: &Connection, document: &Document) -> Result<ImportSummary, String
                 .map_err(|e| e.to_string())?,
             None => None,
         };
-        let existing: Option<(i64, Option<String>, i64, i64)> = tx
+        let existing: Option<(i64, Option<String>, i64, i64, i64)> = tx
             .query_row(
-                "SELECT id, custom_title, custom_title_ctr, folder_ctr FROM feeds WHERE url = ?1",
+                "SELECT id, custom_title, custom_title_ctr, folder_ctr, min_interval_ctr FROM feeds WHERE url = ?1",
                 params![feed.url],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()
             .map_err(|e| e.to_string())?;
+        // A document written before the interval existed carries none; the
+        // default keeps a feed this installation has never seen from having no
+        // interval at all, which no feed in this build can have.
+        let interval = feed
+            .min_interval_minutes
+            .unwrap_or(db::DEFAULT_MIN_INTERVAL_MINUTES);
         match existing {
             None => {
                 // The feed-provided title is unknown until this installation
@@ -529,8 +552,9 @@ fn apply(conn: &Connection, document: &Document) -> Result<ImportSummary, String
                 let title = feed.custom_title.clone().unwrap_or_else(|| feed.url.clone());
                 tx.execute(
                     "INSERT INTO feeds
-                       (url, title, custom_title, custom_title_ctr, folder_id, folder_ctr, sync_ctr)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                       (url, title, custom_title, custom_title_ctr, folder_id, folder_ctr, sync_ctr,
+                        min_interval_minutes, min_interval_ctr)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     params![
                         feed.url,
                         title,
@@ -538,13 +562,15 @@ fn apply(conn: &Connection, document: &Document) -> Result<ImportSummary, String
                         feed.title_ctr,
                         folder_id,
                         feed.folder_ctr,
-                        feed.sync_ctr
+                        feed.sync_ctr,
+                        interval,
+                        feed.min_interval_ctr
                     ],
                 )
                 .map_err(|e| e.to_string())?;
                 summary.feeds_added += 1;
             }
-            Some((id, _custom_title, title_ctr, folder_ctr)) => {
+            Some((id, _custom_title, title_ctr, folder_ctr, interval_ctr)) => {
                 let mut changed = false;
                 if feed.title_ctr > title_ctr {
                     tx.execute(
@@ -558,6 +584,14 @@ fn apply(conn: &Connection, document: &Document) -> Result<ImportSummary, String
                     tx.execute(
                         "UPDATE feeds SET folder_id = ?1, folder_ctr = ?2 WHERE id = ?3",
                         params![folder_id, feed.folder_ctr, id],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    changed = true;
+                }
+                if feed.min_interval_ctr > interval_ctr {
+                    tx.execute(
+                        "UPDATE feeds SET min_interval_minutes = ?1, min_interval_ctr = ?2 WHERE id = ?3",
+                        params![interval, feed.min_interval_ctr, id],
                     )
                     .map_err(|e| e.to_string())?;
                     changed = true;
@@ -1241,6 +1275,12 @@ mod tests {
                     None
                 },
                 folder_ctr: rng.below(4) as i64,
+                min_interval_minutes: if rng.below(2) == 0 {
+                    Some(60 * (1 + rng.below(3)) as i64)
+                } else {
+                    None
+                },
+                min_interval_ctr: rng.below(4) as i64,
                 sync_ctr: rng.below(3) as i64,
             })
             .collect();
@@ -1445,6 +1485,110 @@ mod tests {
         assert_eq!((read, starred), (1, 1));
     }
 
+    /// The interval is shared state; when a feed was last fetched is not. A
+    /// document written before the interval existed carries neither field and
+    /// must still parse.
+    #[test]
+    fn the_interval_travels_but_the_last_fetch_does_not() {
+        let conn = db::open_memory().unwrap();
+        let feed = db::insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        db::set_feed_interval(&conn, feed, 1440).unwrap();
+        db::set_feed_fetch_result(&conn, feed, "2026-03-04T05:06:07+00:00", None).unwrap();
+
+        let document = project(&conn).unwrap();
+        assert_eq!(document.feeds[0].min_interval_minutes, Some(1440));
+        assert!(
+            document.feeds[0].min_interval_ctr > 0,
+            "the edit is ordered like any other shared value"
+        );
+
+        let text = render(&document).unwrap();
+        assert!(text.contains("min_interval_minutes"), "{text}");
+        assert!(
+            !text.contains("2026-03-04"),
+            "when it was last fetched is this installation's own record: {text}"
+        );
+
+        let older = parse(
+            r#"{"doc_version":1,"read_horizon_day":"2026-01-01",
+                "feeds":[{"url":"https://b.example/feed","sync_ctr":3}]}"#,
+        );
+        assert_eq!(older.feeds[0].min_interval_minutes, None);
+        assert_eq!(older.feeds[0].min_interval_ctr, 0);
+    }
+
+    #[test]
+    fn an_imported_interval_applies_only_when_it_is_newer() {
+        let conn = db::open_memory().unwrap();
+        let feed = db::insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        db::set_feed_interval(&conn, feed, 1440).unwrap();
+        let mine = db::current_counter(&conn).unwrap();
+
+        let document = |ctr: i64, minutes: i64| {
+            format!(
+                r#"{{"doc_version":1,"read_horizon_day":"2000-01-01","feeds":[{{
+                    "url":"https://a.example/feed","sync_ctr":1,
+                    "min_interval_minutes":{minutes},"min_interval_ctr":{ctr}}}]}}"#
+            )
+        };
+
+        import(&conn, &document(mine - 1, 60)).unwrap();
+        assert_eq!(
+            db::get_feed(&conn, feed).unwrap().unwrap().min_interval_minutes,
+            1440,
+            "an edit older than the local one does not overwrite it"
+        );
+
+        import(&conn, &document(mine + 10, 10080)).unwrap();
+        assert_eq!(
+            db::get_feed(&conn, feed).unwrap().unwrap().min_interval_minutes,
+            10080,
+            "a later edit wins"
+        );
+    }
+
+    #[test]
+    fn an_imported_feed_carries_its_interval_or_the_default() {
+        let conn = db::open_memory().unwrap();
+        import(
+            &conn,
+            r#"{"doc_version":1,"read_horizon_day":"2000-01-01","feeds":[
+                 {"url":"https://b.example/feed","sync_ctr":3},
+                 {"url":"https://c.example/feed","sync_ctr":4,
+                  "min_interval_minutes":525600,"min_interval_ctr":2}]}"#,
+        )
+        .unwrap();
+
+        let feeds = db::list_feeds(&conn).unwrap();
+        let interval = |url: &str| {
+            feeds
+                .iter()
+                .find(|f| f.url == url)
+                .unwrap()
+                .min_interval_minutes
+        };
+        assert_eq!(interval("https://b.example/feed"), db::DEFAULT_MIN_INTERVAL_MINUTES);
+        assert_eq!(interval("https://c.example/feed"), 525600);
+    }
+
+    #[test]
+    fn the_later_interval_edit_wins_whichever_way_the_merge_runs() {
+        let record = |minutes: i64, ctr: i64| {
+            format!(
+                r#"{{"doc_version":1,"read_horizon_day":"2026-01-01","feeds":[{{
+                    "url":"https://a.example/feed","sync_ctr":1,
+                    "min_interval_minutes":{minutes},"min_interval_ctr":{ctr}}}]}}"#
+            )
+        };
+        let earlier = parse(&record(60, 2));
+        let later = parse(&record(1440, 5));
+
+        for merged in [merge(&earlier, &later), merge(&later, &earlier)] {
+            assert_eq!(merged.feeds[0].min_interval_minutes, Some(1440));
+            assert_eq!(merged.feeds[0].min_interval_ctr, 5);
+        }
+    }
+
     #[test]
     fn an_imported_mark_lands_when_the_feed_is_fetched() {
         let conn = db::open_memory().unwrap();
@@ -1459,6 +1603,8 @@ mod tests {
                 title_ctr: 0,
                 folder: None,
                 folder_ctr: 0,
+                min_interval_minutes: None,
+                min_interval_ctr: 0,
                 sync_ctr: 1,
             }],
             marks: vec![MarkRecord {

@@ -54,6 +54,7 @@ import {
   createRefreshRunner,
   DEFAULT_CONCURRENCY,
   dueTargets,
+  nextDueAt,
   TOUCH_CONCURRENCY,
   type RefreshPanelState,
   type RefreshProgress,
@@ -788,11 +789,10 @@ const SUMMARY_LINGER_MS = 4000;
 /** How often the schedule looks for feeds whose content has gone stale. */
 const AUTO_TICK_MS = 60_000;
 
-/** The saved schedule. Defaults match the backend's, so a library that has
+/** The saved setting. Defaults match the backend's, so a library that has
  *  never saved one behaves like a fresh install. */
 const refreshSettings = ref<RefreshSettings>({
   enabled: false,
-  interval_minutes: 30,
 });
 
 /** The run in flight, as the panel needs it: a counter, the finished feeds, and
@@ -813,8 +813,8 @@ let summaryTimer: ReturnType<typeof setTimeout> | null = null;
  *  foreground return must not both start one. */
 let dueCheckRunning = false;
 
-/** When the schedule last started a run, for the Settings dialog to report. */
-const lastScheduledAt = ref<string | null>(null);
+/** When the automatic check last ran, for the Settings dialog to report. */
+const lastCheckAt = ref<string | null>(null);
 
 function clearPanelTimers() {
   if (panelTimer !== null) {
@@ -866,7 +866,9 @@ const refreshRunner = createRefreshRunner({
     dueCheckRunning = false;
     refreshRunning.value = false;
     refreshProgress.value = null;
-    refreshSummary.value = summary;
+    // What this run left alone belongs to its report: the runner saw only the
+    // targets it was handed, so the skipped count travels with the trigger.
+    refreshSummary.value = { ...summary, ...scopeSkips };
     clearPanelTimers();
     // The summary outlives the run, so it is shown even when the progress panel
     // never had time to appear.
@@ -896,6 +898,7 @@ async function targetsFor(sel: Selection): Promise<RefreshTarget[]> {
     feedId: feed.id,
     url: feed.url,
     lastFetchedAt: feed.last_fetched_at,
+    minIntervalMinutes: feed.min_interval_minutes,
   });
   switch (sel.kind) {
     case "all":
@@ -912,15 +915,35 @@ async function targetsFor(sel: Selection): Promise<RefreshTarget[]> {
   }
 }
 
+/** What the trigger behind the run in flight left alone, reported with its
+ *  summary. A run only knows what it fetched, so the skipped count is kept
+ *  here, and two triggers extending one run add up. */
+let scopeSkips: { skipped: number; nextDueAt: number | null } = {
+  skipped: 0,
+  nextDueAt: null,
+};
+
+function sooner(a: number | null, b: number | null): number | null {
+  if (a === null) return b;
+  if (b === null) return a;
+  return Math.min(a, b);
+}
+
 /**
- * Start a run for a scope. `due` keeps only the feeds whose content is older
- * than the interval, which is what the schedule and the foreground return ask
- * for: refetching a feed fetched a minute ago would only spend the reader's
- * connection. Returns whether a run started.
+ * Start a run for a scope.
+ *
+ * By default only the feeds whose own minimum interval has passed are fetched: a
+ * feed fetched ten minutes ago with an hour to wait would only spend the
+ * reader's connection. `gate: false` lifts that, and is passed only by a trigger
+ * that names one subscription — the row menu's refresh says "this feed, now",
+ * while a bulk refresh says "catch up". `quiet` suppresses the report for a
+ * check that found nothing due, so the timer never announces its own idleness.
+ *
+ * Returns whether a run started.
  */
 async function refreshScope(
   sel: Selection,
-  options: { due?: boolean } = {},
+  options: { gate?: boolean; quiet?: boolean } = {},
 ): Promise<boolean> {
   let targets: RefreshTarget[];
   try {
@@ -929,24 +952,68 @@ async function refreshScope(
     loadError.value = String(e);
     return false;
   }
-  if (options.due) {
-    targets = dueTargets(
-      targets,
-      refreshSettings.value.interval_minutes,
-      Date.now(),
-    );
+  const now = Date.now();
+  let skipped = 0;
+  let nextAt: number | null = null;
+  if (options.gate !== false) {
+    const due = dueTargets(targets, now);
+    if (due.length < targets.length) {
+      skipped = targets.length - due.length;
+      nextAt = nextDueAt(targets, now);
+    }
+    targets = due;
   }
-  if (targets.length === 0) return false;
+  if (targets.length === 0) {
+    if (skipped > 0 && !options.quiet) reportNothingDue(skipped, nextAt);
+    return false;
+  }
+  // A fresh run starts with no skips of its own; extending a live one keeps
+  // what the earlier trigger skipped.
+  if (!refreshRunner.isRunning()) scopeSkips = { skipped: 0, nextDueAt: null };
+  scopeSkips = {
+    skipped: scopeSkips.skipped + skipped,
+    nextDueAt: sooner(scopeSkips.nextDueAt, nextAt),
+  };
   refreshRunner.start(targets);
   return true;
+}
+
+/**
+ * A bulk refresh in which every feed is inside its minimum interval.
+ *
+ * Nothing was fetched, so there is no run to report on — but the reader asked
+ * for one, and a button that appears to do nothing is the worst answer. The
+ * panel reports the skips and when the earliest of them becomes due.
+ */
+function reportNothingDue(skipped: number, nextAt: number | null) {
+  clearPanelTimers();
+  refreshRunning.value = false;
+  refreshProgress.value = null;
+  refreshSummary.value = {
+    total: 0,
+    ok: 0,
+    failed: 0,
+    newEntries: 0,
+    stopped: false,
+    results: [],
+    skipped,
+    nextDueAt: nextAt,
+  };
+  panelOpen.value = true;
+  summaryTimer = setTimeout(() => {
+    summaryTimer = null;
+    closePanel();
+  }, SUMMARY_LINGER_MS);
 }
 
 function doRefreshAll() {
   return refreshScope({ kind: "all" });
 }
 
+/** A subscription's own refresh, from its row menu: the reader named this feed,
+ *  so its minimum interval does not stand in the way. */
 function doRefreshOne(feedId: number) {
-  return refreshScope({ kind: "feed", id: feedId });
+  return refreshScope({ kind: "feed", id: feedId }, { gate: false });
 }
 
 function doRefreshFolder(folderId: number) {
@@ -975,11 +1042,16 @@ async function retryFailedFeeds() {
       feedId: feed.id,
       url: feed.url,
       lastFetchedAt: feed.last_fetched_at,
+      minIntervalMinutes: feed.min_interval_minutes,
     }));
   if (targets.length === 0) {
     closePanel();
     return;
   }
+  // A retry is not a bulk refresh: the attempt that just failed advanced these
+  // feeds' clocks, and waiting out their intervals is exactly what the reader
+  // is asking not to do.
+  scopeSkips = { skipped: 0, nextDueAt: null };
   refreshRunner.start(targets);
 }
 
@@ -1321,65 +1393,70 @@ function flushOnLeave() {
   void flushBurst();
 }
 
-/* --- Returning to the app ------------------------------------------------- */
-
-/** How long the app must have been hidden for a return to count as a resume.
- *  Opening the app switcher or the notification shade must not fetch. */
-const RESUME_REFRESH_MS = 60_000;
-
-let hiddenAt: number | null = null;
+/* --- The timer ------------------------------------------------------------ */
 
 /**
- * Refresh what the reader is looking at after the app comes back from the
- * background, but only the feeds whose content went stale while it was away.
- * A return is not a reason to refetch a feed that is already fresh, and it is
- * never a reason for a second run: the guard below keeps a foreground return
- * and a scheduled check from both starting one.
+ * Run a check for the whole library, once at a time. The guard keeps two ticks
+ * from starting two runs; it is cleared when the run reports its summary, and a
+ * check that found nothing due has nothing to wait for.
  */
 async function dueRefresh(sel: Selection) {
   if (dueCheckRunning) return;
   dueCheckRunning = true;
-  const started = await refreshScope(sel, { due: true });
-  // The flag is cleared when the run reports its summary; a check that found
-  // nothing due has nothing to wait for.
+  // Quiet: a check that finds everything inside its interval says nothing. The
+  // reader did not ask for it, so there is nothing to answer.
+  const started = await refreshScope(sel, { quiet: true });
   if (!started) dueCheckRunning = false;
 }
 
-/** The scheduled check: only while the app is visible and only for feeds whose
- *  content is older than the interval. Cheap enough to run every minute,
+/** The Settings dialog stores the switch, but the timer that acts on it lives
+ *  here. Without this the choice would only take effect at the next start. */
+function onScheduleSaved(settings: RefreshSettings) {
+  refreshSettings.value = settings;
+}
+
+/** The check the timer runs: only while the app is visible, and only for feeds
+ *  whose own minimum interval has passed. Cheap enough to run every minute,
  *  because a tick with nothing due sends no request at all. */
 function scheduledCheck() {
   if (!refreshSettings.value.enabled) return;
   if (document.visibilityState === "hidden") return;
-  lastScheduledAt.value = new Date().toISOString();
+  lastCheckAt.value = new Date().toISOString();
   void dueRefresh({ kind: "all" });
 }
 
+let autoTimer: ReturnType<typeof setInterval> | null = null;
+
+function stopTicking() {
+  if (autoTimer !== null) {
+    clearInterval(autoTimer);
+    autoTimer = null;
+  }
+}
+
 /**
- * Android reports backgrounding through the document's visibility. Only the
- * narrow layout refreshes on it: on a desktop window, losing focus means the
- * reader is looking at something else on the same screen.
+ * Keep the timer alive only while the reader is looking at the application, so
+ * an interval that elapses in the background fetches nothing.
+ *
+ * The first check comes one period after the application becomes visible, not
+ * at that moment: arriving is not a reason to fetch. The feeds that went
+ * overdue while the application was away are picked up by that first check.
  */
+function startTicking() {
+  if (autoTimer !== null) return;
+  if (document.visibilityState === "hidden") return;
+  autoTimer = setInterval(scheduledCheck, AUTO_TICK_MS);
+}
+
+/** Android reports backgrounding through the document's visibility, and so does
+ *  a desktop window the reader has hidden. */
 function onVisibilityChange() {
   if (document.visibilityState === "hidden") {
-    hiddenAt = Date.now();
+    stopTicking();
     return;
   }
-  const hiddenSince = hiddenAt;
-  hiddenAt = null;
-  if (!narrow.value) return;
-  if (hiddenSince === null) return;
-  if (Date.now() - hiddenSince < RESUME_REFRESH_MS) return;
-  void dueRefresh(selection.value);
+  startTicking();
 }
-
-/** Becoming visible is also when the schedule catches up on what it skipped
- *  while the app was hidden. */
-function onVisibleForSchedule() {
-  if (document.visibilityState === "visible") scheduledCheck();
-}
-
-let autoTimer: ReturnType<typeof setInterval> | null = null;
 
 onMounted(() => {
   backStack = createBackStack({ onBack: closeTopLayer });
@@ -1397,17 +1474,16 @@ onMounted(() => {
   void reload();
   void loadRefreshSettings()
     .then((saved) => {
-      if (saved && typeof saved.interval_minutes === "number") {
+      if (saved && typeof saved.enabled === "boolean") {
         refreshSettings.value = saved;
       }
     })
     .catch(() => {
       // The default (off) is the safe reading of an unreadable setting.
     });
-  autoTimer = setInterval(scheduledCheck, AUTO_TICK_MS);
+  startTicking();
   document.addEventListener("keydown", onKeydown);
   document.addEventListener("visibilitychange", onVisibilityChange);
-  document.addEventListener("visibilitychange", onVisibleForSchedule);
   window.addEventListener("blur", flushOnLeave);
   window.addEventListener("beforeunload", flushOnLeave);
 });
@@ -1419,11 +1495,7 @@ onBeforeUnmount(() => {
   releaseBackHandler = null;
   document.removeEventListener("keydown", onKeydown);
   document.removeEventListener("visibilitychange", onVisibilityChange);
-  document.removeEventListener("visibilitychange", onVisibleForSchedule);
-  if (autoTimer !== null) {
-    clearInterval(autoTimer);
-    autoTimer = null;
-  }
+  stopTicking();
   clearPanelTimers();
   window.removeEventListener("blur", flushOnLeave);
   window.removeEventListener("beforeunload", flushOnLeave);
@@ -1522,9 +1594,10 @@ onBeforeUnmount(() => {
     <SettingsDialog
       v-if="settingsOpen"
       :busy="busy"
-      :last-scheduled="lastScheduledAt"
+      :last-check="lastCheckAt"
       @close="settingsOpen = false"
       @changed="reload"
+      @schedule="onScheduleSaved"
     />
     <KeyboardHelp v-if="helpOpen" @close="helpOpen = false" />
     <TouchMenu

@@ -4,9 +4,9 @@ import type { FeedRefresh } from "../api";
  * The refresh runner.
  *
  * Every trigger — the list's action, its keystroke, the pull gesture, the
- * schedule, and returning to the foreground — starts or extends a run here,
- * so there is exactly one queue, one concurrency policy, and one progress
- * story. The backend fetches one feed per call and knows nothing about
+ * schedule's timer, and a folder's or feed's own refresh — starts or extends a
+ * run here, so there is exactly one queue, one concurrency policy, and one
+ * progress story. The backend fetches one feed per call and knows nothing about
  * ordering, so all of that is decided in this file.
  *
  * Two constraints apply to every dispatch:
@@ -51,6 +51,8 @@ export interface RefreshTarget {
   url: string;
   /** RFC3339 of the last fetch, or null when the feed was never fetched. */
   lastFetchedAt: string | null;
+  /** The shortest gap allowed between two fetches of this feed, in minutes. */
+  minIntervalMinutes: number;
 }
 
 /** One finished feed. */
@@ -90,6 +92,11 @@ export interface RefreshSummary {
   newEntries: number;
   stopped: boolean;
   results: FeedResult[];
+  /** Feeds the trigger left alone because their minimum interval had not
+   *  passed. Filled in by the caller: a run only knows what it fetched. */
+  skipped: number;
+  /** When the earliest skipped feed becomes due, in epoch milliseconds. */
+  nextDueAt: number | null;
 }
 
 /** What the panel is showing: a run in flight, or the last run's summary. */
@@ -142,25 +149,39 @@ export function jitterFor(feedId: number): number {
   return widened % DUE_JITTER_MS;
 }
 
-/** Whether a feed's content is older than the interval. */
-export function isDue(
-  target: RefreshTarget,
-  intervalMinutes: number,
-  now: number,
-): boolean {
+/** Whether a feed's content is older than its own minimum interval. */
+export function isDue(target: RefreshTarget, now: number): boolean {
   const stamp = target.lastFetchedAt === null ? NaN : Date.parse(target.lastFetchedAt);
+  // A feed with no fetch record is always due: the interval is a floor on how
+  // often it may be fetched, and a floor cannot apply to a feed nobody has
+  // asked for yet.
   if (!Number.isFinite(stamp)) return true;
-  const age = intervalMinutes * 60_000 + jitterFor(target.feedId);
+  const age = target.minIntervalMinutes * 60_000 + jitterFor(target.feedId);
   return now - stamp >= age;
 }
 
-/** The targets a scheduled or resume check may fetch, in their original order. */
-export function dueTargets(
-  targets: RefreshTarget[],
-  intervalMinutes: number,
-  now: number,
-): RefreshTarget[] {
-  return targets.filter((target) => isDue(target, intervalMinutes, now));
+/** When a feed becomes due, in epoch milliseconds; null when it is due now. */
+export function dueAt(target: RefreshTarget): number | null {
+  const stamp = target.lastFetchedAt === null ? NaN : Date.parse(target.lastFetchedAt);
+  if (!Number.isFinite(stamp)) return null;
+  return stamp + target.minIntervalMinutes * 60_000 + jitterFor(target.feedId);
+}
+
+/** The targets a check or a bulk refresh may fetch, in their original order. */
+export function dueTargets(targets: RefreshTarget[], now: number): RefreshTarget[] {
+  return targets.filter((target) => isDue(target, now));
+}
+
+/** When the earliest of these feeds becomes due, or null when one already is. */
+export function nextDueAt(targets: RefreshTarget[], now: number): number | null {
+  let soonest: number | null = null;
+  for (const target of targets) {
+    if (isDue(target, now)) return null;
+    const at = dueAt(target);
+    if (at === null) return null;
+    if (soonest === null || at < soonest) soonest = at;
+  }
+  return soonest;
 }
 
 /** Whether a feed's result means its host should be left alone for a while. */
@@ -404,6 +425,10 @@ class Run {
       newEntries: this.results.reduce((n, result) => n + result.newEntries, 0),
       stopped: this.stopped,
       results: [...this.results],
+      // What was skipped is the trigger's business, not the run's: the run
+      // only ever saw the targets it was handed.
+      skipped: 0,
+      nextDueAt: null,
     });
   }
 

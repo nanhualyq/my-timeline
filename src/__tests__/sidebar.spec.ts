@@ -34,6 +34,7 @@ function feed(unread = 4, overrides: Partial<Feed> = {}): Feed {
     last_fetched_at: null,
     last_error: null,
     folder_id: null,
+    min_interval_minutes: 60,
     unread_count: unread,
     ...overrides,
   };
