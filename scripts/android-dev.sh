@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# `tauri android dev` on this emulator, one command.
+#
+# cargo-mobile2 waits for `adb shell getprop init.svc.bootanim` to print
+# `stopped`, and this AVD reports it empty, so plain `tauri android dev` hangs
+# after the Gradle build (see the Android section of AGENTS.md). This wraps adb
+# through a shadow SDK, then runs the CLI with any extra args forwarded:
+#
+#   npm run android:dev:shim            # or: ./scripts/android-dev.sh --no-watch
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+shadow="${ANDROID_SDK_SHIM:-$LOCALAPPDATA/android-sdk-shim}"
+
+"$here/android-sdk-shim.sh" "$shadow" >/dev/null
+
+adb="$shadow/platform-tools/adb.exe"
+if ! "$adb" devices | awk '$2 == "device" { found = 1 } END { exit !found }'; then
+  "$here/emulator.sh"
+fi
+
+# NDK is read from NDK_HOME only; pick the newest one in the real SDK.
+if [ -z "${NDK_HOME:-}" ]; then
+  real_sdk="$LOCALAPPDATA/Android/Sdk"
+  NDK_HOME="$(ls -d "$real_sdk"/ndk/*/ 2>/dev/null | sort -V | tail -1)"
+  NDK_HOME="${NDK_HOME%/}"
+  if [ -z "$NDK_HOME" ]; then
+    echo "no NDK under $real_sdk/ndk — set NDK_HOME" >&2
+    exit 1
+  fi
+  export NDK_HOME
+fi
+
+export ANDROID_HOME="$shadow"
+cd "$here/.."
+exec npx tauri android dev "$@"

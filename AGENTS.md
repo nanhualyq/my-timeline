@@ -45,7 +45,7 @@ export ANDROID_HOME="$LOCALAPPDATA/Android/Sdk"
 export NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370"
 export PATH="$ANDROID_HOME/platform-tools:$PATH"
 
-"$ANDROID_HOME/emulator/emulator" -avd Medium_Phone_API_37.0 -read-only &   # if none is running
+npm run android:emulator        # start the AVD, fit its window, wait for boot (if none is running)
 npx tauri android build --apk --debug        # debug allows cleartext, for local fixtures
 adb install -r src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
 adb shell am start -n com.mytimeline.app/.MainActivity
@@ -57,6 +57,22 @@ curl -s http://127.0.0.1:9333/json     # -> webSocketDebuggerUrl
 node eval.mjs "$WS" "document.querySelector('.list-header').innerText"
 ```
 
+**The emulator window comes up half off-screen, title bar out of reach.** The
+emulator writes `window.scale = -1` (auto) into its `emulator-user.ini` on exit,
+and with auto scale this 1080x2400 AVD becomes a 425x949 window placed at
+**y = -500** on the 1493x933 display: taller than the screen *and* above its top
+edge, so it can neither be seen nor dragged. A numeric `window.scale` with an
+explicit `window.x`/`window.y` is honoured, but a quickboot snapshot can restore
+the old geometry regardless, so `scripts/emulator.sh` does both — writes the ini
+from the primary screen's working area before launching, then clamps the live
+window to that area with Win32 `SetWindowPos` once the device connects (it is
+what prints the `window … -> …` line). For a window that is already off-screen
+run `npm run android:emulator -- --fix`, or use Windows' own Alt+Space → Move.
+The AVD folder is `~/.android/avd/Medium_Phone.avd` although the AVD is named
+`Medium_Phone_API_37.0`: the emulator follows the `path=` entry in
+`~/.android/avd/<name>.ini`, so anything reading or writing files inside the AVD
+has to resolve it that way instead of assuming `<name>.avd`.
+
 - `Runtime.evaluate` for assertions and for clicking known elements
   (`element.click()`); `Input.dispatchTouchEvent` / `dispatchMouseEvent` when the
   real input pipeline matters (touch gestures, scrolling, hover).
@@ -66,6 +82,77 @@ node eval.mjs "$WS" "document.querySelector('.list-header').innerText"
   (the host's loopback). Release APKs forbid cleartext, debug builds allow it.
 - The emulator has network access; a host-side `python -m http.server` is the
   deterministic source of a feed.
+- `--target x86_64` on the build above yields a ~230 MB APK instead of the
+  ~820 MB universal one, which is the difference between a tolerable and a
+  painful install loop.
+
+**`npm run android:dev` hangs on this emulator — after the Gradle build, before
+`adb install`, printing nothing — unless `adb` is wrapped (workaround at the end
+of this note).** Don't read the `Error The "beforeDevCommand" terminated with a
+non-zero status code` (or `Port 1420 is already in use`) as the cause — the first
+is only the vite child being killed when you interrupt the hang, the second is a
+stale dev server still holding 1420/1421 (`taskkill` it). The real cause is
+`cargo_mobile2::android::Device::run_with_application_id_suffix`, which for any
+serial starting with `emulator` calls `wait_device_boot` before `install_apk`:
+
+```rust
+cmd.args(["shell", "getprop", "init.svc.bootanim"]);
+if stdout.trim() == "stopped" { break; }   // only exit
+sleep(Duration::from_secs(2));
+```
+
+This AVD (`android-37.0` `google_apis_playstore` x86_64) has
+`debug.sf.nobootanimation=1`, so `init.svc.bootanim` is **empty** and the loop is
+infinite. Verified against the running command: an `adb` client spawns every 2 s
+and a short-lived `getprop` shows up on the device, but no `pm install`/
+`am start` ever runs and the CLI never reaches its `Watching … for changes…`
+line (printed only after `run()` returns). cargo-mobile2 0.23.0 / tauri-cli
+2.13.0 still have the identical check, so upgrading does not help.
+
+Consequences: `npm run android:build` is unaffected (no device step), which is
+why the build + `adb install` + `am start` route above works at all — but a
+`build` embeds `dist` instead of loading `devUrl`, so frontend edits need a
+rebuild and reinstall, not a hot reload. A physical device (serial not starting
+with `emulator`) skips the wait entirely. The wait only needs *some* answer other
+than empty, so the fix is to wrap `adb` for this one query:
+
+```bash
+npm run android:dev:shim            # one command: emulator + shadow SDK + tauri android dev
+```
+
+That script (`scripts/android-dev.sh`) starts the emulator if no device is
+connected, sets up/refreshes the shadow SDK, exports `ANDROID_HOME` to it and
+`NDK_HOME` to the newest `$LOCALAPPDATA/Android/Sdk/ndk/*` (the NDK is read from
+`NDK_HOME` only), then execs `tauri android dev` with any extra args forwarded
+(`npm run android:dev:shim -- --no-watch`). Plain `npm run android:dev` stays the
+bare CLI, so it still hangs here — and would let the CLI launch the emulator
+itself, with the auto-scaled off-screen window described above.
+
+`scripts/android-sdk-shim.sh` compiles `scripts/adb-shim` (a Rust `adb` wrapper)
+and lays out that shadow SDK: `platform-tools` is a real directory holding the
+real binary as `adb-real.exe` plus the shim as `adb.exe`, and every other
+entry (`ndk`, `platforms`, `build-tools`, `emulator`, `system-images`, …) is a
+directory junction to the real SDK. The shim intercepts only
+`[shell, getprop, init.svc.bootanim]` — answering `stopped` when the real adb
+prints nothing, passing a non-empty answer through — and forwards every other
+invocation verbatim, stdio and exit code included, so install, logcat and the
+shared adb server behave exactly as before. Re-run the script after an SDK
+update (that is what refreshes the copied `adb-real.exe`); it deliberately never
+deletes an existing junction, because on Windows that is how you end up deleting
+the real SDK's contents.
+
+Verified with that setup: `Performing Streamed Install` → `Starting: Intent` →
+`Watching … for changes…` (from a run of `npm run android:dev:shim` alone, with
+no environment exports beforehand), the WebView loads the vite dev server
+(`http://tauri.localhost/@vite/client` in the document, a `<style>` edit showed
+up in the running app within seconds), and touching `src-tauri/src/lib.rs` ran
+the whole build → reinstall → restart cycle. The npm wrapper's napi binary stays
+untouched, so this needs no rebuild of the CLI. Note that a dev install points
+the WebView at the dev server, so after stopping `android dev` that app is blank
+until you rerun it or reinstall a `build` APK. A locally patched `tauri-cli`
+(`cargo install tauri-cli --config 'patch.crates-io.cargo-mobile2.path=…'`, then
+`cargo-tauri android dev`) also works but is more work; the proper fix is
+upstream: treat an empty value as booted, or check `sys.boot_completed`.
 
 ### Desktop: `npm run dev`, driven by hand or by CDP
 
@@ -185,6 +272,7 @@ npm test                       # vitest
 cd src-tauri && cargo test     # Rust
 npm run build:app              # desktop bundles (msi + nsis)
 npm run android:build          # release APK
+npm run android:dev:shim       # Android dev on the emulator (see the Android section)
 ```
 
 ## When a change is implemented
