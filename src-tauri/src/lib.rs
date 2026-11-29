@@ -1,4 +1,6 @@
 mod db;
+#[cfg(desktop)]
+mod devicon;
 mod fetch;
 mod opml;
 mod reader;
@@ -380,9 +382,11 @@ pub fn run() {
     // directory, so a debug and a release install of the same package can never
     // coexist; asking for a sibling directory (…-dev) lands outside the app's
     // sandbox, where creating it fails and the database cannot be opened at all.
-    let desktop_debug =
+    // A `const` rather than a `let`: `setup` is a `'static` closure and this value
+    // is what tells it whether the build it is running in is a debug desktop one.
+    const DESKTOP_DEBUG: bool =
         cfg!(debug_assertions) && !cfg!(any(target_os = "android", target_os = "ios"));
-    if desktop_debug {
+    if DESKTOP_DEBUG {
         context.config_mut().app.app_directories_override =
             Some(AppDirectoriesOverride::Directories(AppDirectoryOverrides {
                 data: Some("$DATA/com.mytimeline.app-dev".into()),
@@ -404,6 +408,14 @@ pub fn run() {
             app.manage(Arc::new(Mutex::new(conn)) as SharedConn);
             // One sync at a time, decided here rather than by the triggers.
             app.manage(Arc::new(sync::SyncEngine::new()));
+            // The debug build shares the desktop with a release install (on
+            // purpose: separate directories above), so it says so on screen.
+            // Only the running window is recoloured — the executable's icon
+            // resource is left alone.
+            #[cfg(desktop)]
+            if DESKTOP_DEBUG {
+                devicon::mark(app);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

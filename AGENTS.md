@@ -203,6 +203,16 @@ This works while a release install is running, because debug desktop builds
 override their app directories (`$DATA/com.mytimeline.app-dev`,
 `$LOCALAPPDATA/com.mytimeline.app-dev`) in `src-tauri/src/lib.rs`.
 
+A debug desktop window also says so on screen: its icon is the icon the build
+ships with the hue rotated to orange, and its title reads `my-timeline (dev)`.
+Both come from `src-tauri/src/devicon.rs`, gated on the same
+`debug_assertions`-and-desktop predicate that selects those directories, and
+neither adds an asset file — the source image is the icon already embedded in
+the executable. Deliberate, so do not "fix" the difference, and do not read a
+debug screenshot as a release one. Windows draws the taskbar button from the
+small icon, which is the one tauri sets, so the button is orange too; the window
+icon on macOS is not a thing that can be set, so only the title applies there.
+
 **`0x8007139F` (`ERROR_INVALID_STATE`) when creating the webview means two
 instances shared one WebView2 user data folder with different browser
 arguments.** WebView2 keys one browser process per user data folder and treats
