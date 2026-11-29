@@ -35,6 +35,7 @@ export type Action =
   | "toggle-view"
   | "mark-rendered"
   | "refresh-all"
+  | "sync-now"
   | "go-all"
   | "go-starred"
   | "pane-scroll-down"
@@ -154,6 +155,13 @@ export const BINDINGS: readonly Binding[] = [
     label: "r",
     section: "List",
     description: "Refresh all feeds",
+  },
+  {
+    keys: ["y"],
+    action: "sync-now",
+    label: "y",
+    section: "List",
+    description: "Sync: send what this device changed and take what the server has",
   },
   {
     keys: ["g", "a"],

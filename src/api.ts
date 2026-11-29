@@ -1,4 +1,21 @@
 import { invoke } from "@tauri-apps/api/core";
+import { noteEdited } from "./lib/sync-state";
+
+/**
+ * Every command that changes shared library state routes through this, so the
+ * sync control's "the server has not been given this yet" statement cannot
+ * drift from what the application actually did.
+ *
+ * Reads deliberately do not: refreshing a feed inserts entry bodies, which the
+ * sync document never carries, so marking a refresh as an edit would paint the
+ * control dirty for something no sync would ever upload.
+ */
+function shared<T>(run: Promise<T>): Promise<T> {
+  return run.then((value) => {
+    noteEdited();
+    return value;
+  });
+}
 
 export interface Feed {
   id: number;
@@ -140,20 +157,20 @@ export function getEntry(entryId: number): Promise<Entry | null> {
 }
 
 export function setRead(entryId: number, isRead: boolean): Promise<void> {
-  return invoke("set_read", { entryId, isRead });
+  return shared(invoke("set_read", { entryId, isRead }));
 }
 
 /** Mark the given entries read in one round trip. The ids come from rows the
  * list has already shown, so this never reaches an entry the reader has not
  * seen. Resolves with the number of rows whose state actually changed. */
 export function markReadMany(ids: number[]): Promise<number> {
-  return invoke<number>("mark_read_many", { ids });
+  return shared(invoke<number>("mark_read_many", { ids }));
 }
 
 /** Mark every unread entry of a scope read, including entries that were never
  * listed. Resolves with the number of rows whose state actually changed. */
 export function markScopeRead(scope: EntryScope): Promise<number> {
-  return invoke<number>("mark_scope_read", { scope });
+  return shared(invoke<number>("mark_scope_read", { scope }));
 }
 
 export function entryCounts(): Promise<EntryCounts> {
@@ -161,15 +178,15 @@ export function entryCounts(): Promise<EntryCounts> {
 }
 
 export function setStarred(entryId: number, isStarred: boolean): Promise<void> {
-  return invoke("set_starred", { entryId, isStarred });
+  return shared(invoke("set_starred", { entryId, isStarred }));
 }
 
 export function removeFeed(feedId: number): Promise<void> {
-  return invoke("remove_feed", { feedId });
+  return shared(invoke("remove_feed", { feedId }));
 }
 
 export function addFeed(url: string): Promise<Feed> {
-  return invoke<Feed>("add_feed", { url });
+  return shared(invoke<Feed>("add_feed", { url }));
 }
 
 export function refreshFeed(feedId: number): Promise<FeedRefresh> {
@@ -201,22 +218,22 @@ export interface ExportOutcome {
 }
 
 export function createFolder(name: string): Promise<Folder> {
-  return invoke<Folder>("create_folder", { name });
+  return shared(invoke<Folder>("create_folder", { name }));
 }
 
 export function renameFolder(folderId: number, name: string): Promise<void> {
-  return invoke("rename_folder", { folderId, name });
+  return shared(invoke("rename_folder", { folderId, name }));
 }
 
 export function deleteFolder(folderId: number): Promise<void> {
-  return invoke("delete_folder", { folderId });
+  return shared(invoke("delete_folder", { folderId }));
 }
 
 export function moveFeedToFolder(
   feedId: number,
   folderId: number | null,
 ): Promise<void> {
-  return invoke("move_feed_to_folder", { feedId, folderId });
+  return shared(invoke("move_feed_to_folder", { feedId, folderId }));
 }
 
 /** Set a feed's custom display title, or clear it with `null` to revert
@@ -225,12 +242,12 @@ export function setFeedTitle(
   feedId: number,
   title: string | null,
 ): Promise<void> {
-  return invoke("set_feed_title", { feedId, title });
+  return shared(invoke("set_feed_title", { feedId, title }));
 }
 
 /** Import OPML text. Merge-only; does not fetch any feed. */
 export function importOpml(xml: string): Promise<ImportOutcome> {
-  return invoke("import_opml", { xml });
+  return shared(invoke<ImportOutcome>("import_opml", { xml }));
 }
 
 /** Render every subscription as OPML text and report how many were written. */
@@ -325,7 +342,7 @@ export function exportSyncDocument(): Promise<SyncExportOutcome> {
 
 /** Merge sync-document text. Merge-only; does not fetch any feed. */
 export function importSyncDocument(text: string): Promise<SyncImportSummary> {
-  return invoke("import_sync_document", { text });
+  return shared(invoke<SyncImportSummary>("import_sync_document", { text }));
 }
 
 // --- WebDAV sync ---------------------------------------------------------
@@ -359,6 +376,21 @@ export interface SyncConnectionTest {
   document_url: string;
 }
 
+/**
+ * Everything a sync control needs, in one answer: whether a connection exists,
+ * whether the library holds changes the recorded document does not, and what
+ * the last attempt did. One command rather than three, because a control that
+ * combines answers from different moments can show a pending mark beside an
+ * unrelated status.
+ */
+export interface SyncState {
+  configured: boolean;
+  /** Stored with the sync record, not remembered by the session: an edit made
+   *  before a restart is still owed afterwards. */
+  pending: boolean;
+  last: SyncStatus | null;
+}
+
 /** The saved connection, or null when the form has never been filled in. */
 export function loadSyncConfig(): Promise<SyncConfig | null> {
   return invoke<SyncConfig | null>("load_sync_config");
@@ -373,13 +405,6 @@ export function testSyncConnection(): Promise<SyncConnectionTest> {
   return invoke<SyncConnectionTest>("test_sync_connection");
 }
 
-/** Run one sync cycle. `force` bypasses the focus throttle, never the
- *  "one sync at a time" rule. Rejects only when nothing was attempted. */
-export function syncNow(force: boolean): Promise<SyncStatus> {
-  return invoke<SyncStatus>("sync_now", { force });
-}
-
-/** The last sync's outcome, for a dialog opened after a background sync. */
-export function syncStatus(): Promise<SyncStatus | null> {
-  return invoke<SyncStatus | null>("sync_status");
-}
+// `sync_now` and `sync_state` are not wrapped here: `src/lib/sync-state.ts`
+// owns them, because the state they answer for is shared by every control that
+// shows it, and a second copy of it would drift from the first.

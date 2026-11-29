@@ -269,6 +269,15 @@ pub fn next_counter(conn: &Connection) -> Result<i64, rusqlite::Error> {
     )
 }
 
+/// The current ordering value without taking one. A sync compares it with the
+/// baseline it recorded to decide whether the library has moved since; reading
+/// it must not itself look like an edit.
+pub fn current_counter(conn: &Connection) -> Result<i64, rusqlite::Error> {
+    Ok(meta_get(conn, "counter")?
+        .and_then(|text| text.parse().ok())
+        .unwrap_or(0))
+}
+
 /// Raise the counter above every value an imported document carried, so an edit
 /// made after seeing those values outranks them everywhere.
 pub fn raise_counter(conn: &Connection, floor: i64) -> Result<(), rusqlite::Error> {
@@ -801,6 +810,29 @@ pub fn set_remote_uploaded_text(
     text: Option<&str>,
 ) -> Result<(), rusqlite::Error> {
     remote_set(conn, "uploaded", document_url, text)
+}
+
+/// The ordering value the library had when the last successful sync rendered
+/// the document it uploaded, so "this installation still owes the server
+/// changes" is a stored fact rather than a session-only guess.
+///
+/// It belongs to the document URL like every other remote record: pointing the
+/// settings at another document starts with no baseline, which reads as "cannot
+/// tell", rather than inheriting a claim about a document it never saw.
+pub fn remote_baseline(
+    conn: &Connection,
+    document_url: &str,
+) -> Result<Option<i64>, rusqlite::Error> {
+    Ok(remote_get(conn, "baseline", document_url)?.and_then(|text| text.parse().ok()))
+}
+
+pub fn set_remote_baseline(
+    conn: &Connection,
+    document_url: &str,
+    value: Option<i64>,
+) -> Result<(), rusqlite::Error> {
+    let text = value.map(|value| value.to_string());
+    remote_set(conn, "baseline", document_url, text.as_deref())
 }
 
 /// The last sync status, kept as opaque text so the storage layer does not have
@@ -3239,6 +3271,41 @@ mod tests {
         set_remote_etag(&conn, a, None).unwrap();
         assert!(remote_etag(&conn, a).unwrap().is_none());
         assert!(remote_uploaded_text(&conn, a).unwrap().is_some());
+    }
+
+    #[test]
+    fn the_sync_baseline_belongs_to_one_document_url() {
+        let conn = open_memory().unwrap();
+        let a = "https://dav.example/dav/a.json";
+        let b = "https://dav.example/dav/b.json";
+
+        // Nothing recorded yet: no baseline at all, which is what a document
+        // this installation has never synced looks like.
+        assert!(remote_baseline(&conn, a).unwrap().is_none());
+
+        set_remote_baseline(&conn, a, Some(41)).unwrap();
+        assert_eq!(remote_baseline(&conn, a).unwrap(), Some(41));
+        assert!(remote_baseline(&conn, b).unwrap().is_none());
+
+        // It clears like every other remote record, and clearing it must not
+        // disturb the etag stored for the same document.
+        set_remote_etag(&conn, a, Some("\"3\"")).unwrap();
+        set_remote_baseline(&conn, a, None).unwrap();
+        assert!(remote_baseline(&conn, a).unwrap().is_none());
+        assert_eq!(remote_etag(&conn, a).unwrap().as_deref(), Some("\"3\""));
+    }
+
+    #[test]
+    fn reading_the_counter_does_not_advance_it() {
+        let conn = open_memory().unwrap();
+        assert_eq!(current_counter(&conn).unwrap(), 0, "a new database is at zero");
+
+        let taken = next_counter(&conn).unwrap();
+        assert_eq!(current_counter(&conn).unwrap(), taken);
+        assert_eq!(current_counter(&conn).unwrap(), taken, "reading is not an edit");
+
+        next_counter(&conn).unwrap();
+        assert_eq!(current_counter(&conn).unwrap(), taken + 1);
     }
 
 }

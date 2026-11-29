@@ -1,6 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { appliedChanges } from "../lib/background-sync";
+import {
+  appliedChanges,
+  refreshSyncState,
+  runSync as runConfiguredSync,
+  syncState,
+  syncing,
+} from "../lib/sync-state";
 import {
   addFeed,
   createFolder,
@@ -12,8 +18,6 @@ import {
   loadSyncConfig,
   saveRefreshSettings,
   saveSyncConfig,
-  syncNow,
-  syncStatus,
   testSyncConnection,
 } from "../api";
 import type {
@@ -255,8 +259,8 @@ const config = ref<SyncConfig>({
 });
 const syncBusy = ref(false);
 const syncConfigError = ref<string | null>(null);
-const syncing = ref(false);
-const lastStatus = ref<SyncStatus | null>(null);
+/** The last sync's recorded status, as the entry list's control also shows it. */
+const lastStatus = computed<SyncStatus | null>(() => syncState.value.last);
 
 /** The status line: when the last sync ran, what it did, and why it failed. */
 const statusLine = computed(() => {
@@ -274,7 +278,9 @@ async function loadSync() {
   try {
     const saved = await loadSyncConfig();
     if (saved) config.value = saved;
-    lastStatus.value = await syncStatus();
+    // The dialog and the list's control read one state, so a sync either of
+    // them ran is reported here without asking the backend twice.
+    await refreshSyncState();
   } catch (e) {
     syncConfigError.value = String(e);
   }
@@ -287,6 +293,10 @@ async function saveSync() {
   notice.value = null;
   try {
     await saveSyncConfig({ ...config.value });
+    // A saved connection is a configured one: re-read the state so the entry
+    // list's control appears without a restart. This is not a sync — nothing
+    // is sent to the server until the reader asks for one.
+    await refreshSyncState();
     notice.value = "Sync connection saved";
   } catch (e) {
     syncConfigError.value = String(e);
@@ -304,6 +314,7 @@ async function testConnection() {
     // Save first: the backend tests the saved connection, so an unsaved edit
     // would be tested against the wrong settings.
     await saveSyncConfig({ ...config.value });
+    await refreshSyncState();
     const result = await testSyncConnection();
     notice.value = result.document_exists
       ? "Connection works; the document exists"
@@ -315,23 +326,20 @@ async function testConnection() {
   }
 }
 
-async function runSync() {
+async function startSync() {
   if (syncing.value || !configured.value) return;
-  syncing.value = true;
   syncConfigError.value = null;
   notice.value = null;
   try {
     await saveSyncConfig({ ...config.value });
-    lastStatus.value = await syncNow(true);
+    const status = await runConfiguredSync();
     // The document on the server may have needed nothing while the library
     // changed; only the sync itself can tell, so ask it rather than guess.
-    if (appliedChanges(lastStatus.value)) {
+    if (appliedChanges(status)) {
       emit("changed");
     }
   } catch (e) {
     syncConfigError.value = String(e);
-  } finally {
-    syncing.value = false;
   }
 }
 
@@ -526,7 +534,7 @@ onBeforeUnmount(() => {
                 type="button"
                 :disabled="busy || syncBusy || syncing || !configured"
                 title="Sync now, ignoring the focus throttle"
-                @click="runSync"
+                @click="startSync"
               >
                 {{ syncing ? "Syncing…" : "Sync now" }}
               </button>

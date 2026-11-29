@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import type { EntryListItem } from "../api";
+import type { EntryListItem, SyncStatus } from "../api";
 import { formatRelativeTime, fullTimestamp } from "../lib/time";
 import { useHorizontalDrag, usePullToRefresh } from "../lib/gestures";
+import SyncControl from "./SyncControl.vue";
 
 const props = defineProps<{
   entries: EntryListItem[];
@@ -49,6 +50,10 @@ const emit = defineEmits<{
   openNav: [];
   /** Touch layout only: a long press asked for the row's menu. */
   contextMenu: [entry: EntryListItem, index: number];
+  /** A sync activated from the header changed the library. */
+  syncApplied: [];
+  /** The outcome of a sync activated from the header, for the report area. */
+  syncReport: [status: SyncStatus];
 }>();
 
 /** The scrolling list and the row at its end that asks for another batch. */
@@ -342,6 +347,13 @@ function plural(count: number, one: string, many: string): string {
         >
           Mark {{ renderedUnread }} read
         </button>
+        <!-- Syncing is manual only, so the control that starts it lives where
+             the reader is. It hides itself when no connection is configured. -->
+        <SyncControl
+          :narrow="narrow"
+          @applied="emit('syncApplied')"
+          @report="(status) => emit('syncReport', status)"
+        />
       </div>
     </header>
 

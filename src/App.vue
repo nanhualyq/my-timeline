@@ -10,6 +10,7 @@ import UndoBar from "./components/UndoBar.vue";
 import TouchMenu from "./components/TouchMenu.vue";
 import NoticeStack from "./components/NoticeStack.vue";
 import RefreshPanel from "./components/RefreshPanel.vue";
+import SyncNotice from "./components/SyncNotice.vue";
 import {
   EMPTY_KEY_STATE,
   isEditableTarget,
@@ -45,9 +46,10 @@ import {
   type Folder,
   type RefreshSettings,
   type Selection,
+  type SyncStatus,
 } from "./api";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { runBackgroundSync } from "./lib/background-sync";
+import { startSync } from "./lib/sync-state";
 import {
   createRefreshRunner,
   DEFAULT_CONCURRENCY,
@@ -671,6 +673,28 @@ function markAboveRead(index: number) {
 const pendingUndo = ref<{ ids: number[] } | null>(null);
 let undoTimer: ReturnType<typeof setTimeout> | null = null;
 
+/**
+ * The `y` key, doing exactly what the entry list's sync control does: the same
+ * module runs the cycle and the same notice reports it. A key that started a
+ * network request the reader was not told about would be worse than no key.
+ */
+async function runSyncFromKeyboard() {
+  const attempt = await startSync();
+  if (attempt === null) return;
+  syncReport.value = attempt.status;
+  if (attempt.applied) await reload();
+}
+
+/**
+ * What the last sync activated from the entry list did, until it is dismissed.
+ *
+ * The reader asked from the list, so the answer appears there rather than
+ * behind the Settings dialog they did not open. One slot, like the undo offer:
+ * a second sync replaces the first, since both are the same question asked
+ * twice.
+ */
+const syncReport = ref<SyncStatus | null>(null);
+
 function retireUndo() {
   if (undoTimer !== null) {
     clearTimeout(undoTimer);
@@ -1227,6 +1251,9 @@ function runAction(action: Action, count: number | null) {
     case "refresh-all":
       void afterBurst(() => void doRefreshAll());
       return;
+    case "sync-now":
+      void afterBurst(runSyncFromKeyboard);
+      return;
     case "go-all":
       select({ kind: "all" });
       return;
@@ -1346,24 +1373,6 @@ function onVisibilityChange() {
   void dueRefresh(selection.value);
 }
 
-/** Sync in the background, then refresh the view if the library changed.
- *  Never surfaces an error: an unconfigured connection and a failed sync are
- *  both reported in Settings, which is where the connection is configured. */
-async function syncQuietly(): Promise<void> {
-  await runBackgroundSync(reload);
-}
-
-/** The window regained focus: a moment worth checking the server. Throttled in
- *  the backend, so extra events cost one channel message. */
-function onWindowFocus() {
-  void syncQuietly();
-}
-
-/** Coming back to a visible tab is the mobile equivalent of focus. */
-function onVisibleForSync() {
-  if (document.visibilityState === "visible") void syncQuietly();
-}
-
 /** Becoming visible is also when the schedule catches up on what it skipped
  *  while the app was hidden. */
 function onVisibleForSchedule() {
@@ -1383,9 +1392,9 @@ onMounted(() => {
     closeTopLayer();
     return true;
   });
-  // Startup sync runs after the first load, so its effects are what the reader
-  // sees rather than something the load then overwrites.
-  void reload().then(syncQuietly);
+  // Nothing is fetched or synced on the way up: the reader's own actions are
+  // the only triggers, and the first load is all this mount does.
+  void reload();
   void loadRefreshSettings()
     .then((saved) => {
       if (saved && typeof saved.interval_minutes === "number") {
@@ -1397,10 +1406,8 @@ onMounted(() => {
     });
   autoTimer = setInterval(scheduledCheck, AUTO_TICK_MS);
   document.addEventListener("keydown", onKeydown);
-  window.addEventListener("focus", onWindowFocus);
   document.addEventListener("visibilitychange", onVisibilityChange);
   document.addEventListener("visibilitychange", onVisibleForSchedule);
-  document.addEventListener("visibilitychange", onVisibleForSync);
   window.addEventListener("blur", flushOnLeave);
   window.addEventListener("beforeunload", flushOnLeave);
 });
@@ -1413,13 +1420,11 @@ onBeforeUnmount(() => {
   document.removeEventListener("keydown", onKeydown);
   document.removeEventListener("visibilitychange", onVisibilityChange);
   document.removeEventListener("visibilitychange", onVisibleForSchedule);
-  document.removeEventListener("visibilitychange", onVisibleForSync);
   if (autoTimer !== null) {
     clearInterval(autoTimer);
     autoTimer = null;
   }
   clearPanelTimers();
-  window.removeEventListener("focus", onWindowFocus);
   window.removeEventListener("blur", flushOnLeave);
   window.removeEventListener("beforeunload", flushOnLeave);
   clearPrefixTimer();
@@ -1486,6 +1491,8 @@ onBeforeUnmount(() => {
       @mark-above="markAboveRead"
       @open-nav="openDrawer"
       @context-menu="openRowMenu"
+      @sync-applied="reload"
+      @sync-report="(status) => (syncReport = status)"
     />
     <ReadingPane
       v-show="!narrow || readerOpen"
@@ -1542,6 +1549,11 @@ onBeforeUnmount(() => {
         v-if="pendingUndo"
         :count="pendingUndo.ids.length"
         @undo="undoBatchRead"
+      />
+      <SyncNotice
+        v-if="syncReport"
+        :status="syncReport"
+        @dismiss="syncReport = null"
       />
     </NoticeStack>
   </main>

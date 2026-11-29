@@ -1,11 +1,13 @@
 import { mount, type VueWrapper } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import EntryList from "../components/EntryList.vue";
+import SyncControl from "../components/SyncControl.vue";
 import type { EntryListItem } from "../api";
 import {
   FakeIntersectionObserver,
   stubScrollGeometry,
 } from "./fakeBackend";
+import { syncState } from "../lib/sync-state";
 
 function makeRow(id: number, overrides: Partial<EntryListItem> = {}): EntryListItem {
   const stamp = `2026-01-01T00:${String(id).padStart(2, "0")}:00+00:00`;
@@ -51,6 +53,8 @@ function emittedLoadMore(wrapper: VueWrapper): number {
 }
 
 beforeEach(() => {
+  // The control reads one shared state; a test must not inherit another's.
+  syncState.value = { configured: false, pending: false, last: null };
   FakeIntersectionObserver.reset();
   vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
   stubScrollGeometry(false);
@@ -328,5 +332,52 @@ describe("batch read actions", () => {
     const wrapper = render({ entries: mixedRows() });
     await markAboveButtons(wrapper)[0].trigger("click");
     expect(wrapper.emitted("select")).toBeUndefined();
+  });
+});
+
+describe("the sync control in the header", () => {
+  const configured = () => {
+    syncState.value = { configured: true, pending: false, last: null };
+  };
+
+  it("is part of the header, not hidden behind the busy flag", () => {
+    configured();
+    const wrapper = render({ busy: true, narrow: true });
+    expect(wrapper.find(".list-header").findComponent(SyncControl).exists()).toBe(
+      true,
+    );
+  });
+
+  it("is present but disabled while no connection is configured", () => {
+    const wrapper = render();
+    const button = wrapper.get(".list-header .sync-control");
+    expect(button.attributes("disabled")).toBeDefined();
+    expect(button.attributes("title")).toContain("not configured");
+  });
+
+  it("is identical in both layouts, sized for a fingertip on the narrow one", () => {
+    configured();
+    expect(render().get(".sync-control").classes()).not.toContain("touch-target");
+
+    const narrow = render({ narrow: true });
+    expect(narrow.get(".sync-control").classes()).toContain("touch-target");
+  });
+
+  it("passes a started sync's outcome and effect up to the app", async () => {
+    configured();
+    const wrapper = render({ narrow: true });
+    wrapper.findComponent(SyncControl).vm.$emit("applied");
+    wrapper.findComponent(SyncControl).vm.$emit("report", {
+      ran_at: new Date(0).toISOString(),
+      outcome: "synced",
+      detail: "uploaded local changes",
+      applied: true,
+    });
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.emitted("syncApplied")).toHaveLength(1);
+    expect(wrapper.emitted("syncReport")?.[0]).toEqual([
+      expect.objectContaining({ detail: "uploaded local changes" }),
+    ]);
   });
 });

@@ -62,6 +62,10 @@ export class FakeBackend {
   /** What every refresh of one feed reports, unless overridden above. */
   defaultRefresh: Partial<FeedRefresh> = {};
 
+  /** Whether the library holds changes the recorded document has not been
+   *  given. Cleared by a sync, as `db.rs` clears it. */
+  syncPending = false;
+
   /** What the next sync reports. */
   syncOutcome: SyncStatus = {
     ran_at: new Date(0).toISOString(),
@@ -226,9 +230,14 @@ export class FakeBackend {
       case "load_sync_config":
         return this.syncConfig;
       case "sync_now":
+        this.syncPending = false;
         return this.syncOutcome;
-      case "sync_status":
-        return this.syncConfig ? this.syncOutcome : null;
+      case "sync_state":
+        return {
+          configured: this.syncConfig !== null && this.syncConfig.url.trim() !== "",
+          pending: this.syncPending,
+          last: this.syncConfig ? this.syncOutcome : null,
+        };
       case "remove_feed": {
         const feedId = args.feedId as number;
         const keep = this.entries.filter((e) => e.feed_id !== feedId);

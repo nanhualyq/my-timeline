@@ -4,7 +4,9 @@ import App from "../App.vue";
 import EntryList from "../components/EntryList.vue";
 import ReadingPane from "../components/ReadingPane.vue";
 import Sidebar from "../components/Sidebar.vue";
+import SettingsDialog from "../components/SettingsDialog.vue";
 import type { EntryListItem } from "../api";
+import { syncState } from "../lib/sync-state";
 import {
   FakeBackend,
   FakeIntersectionObserver,
@@ -51,6 +53,8 @@ async function mountApp(
       outcome?: "synced" | "created" | "nothing_changed" | "failed";
       /** Whether that sync changed the library; defaults to "it did not". */
       applied?: boolean;
+      /** What it reports, already a sentence. */
+      detail?: string;
     };
   } = {},
 ): Promise<VueWrapper> {
@@ -66,11 +70,14 @@ async function mountApp(
     backend.syncOutcome = {
       ran_at: new Date(0).toISOString(),
       outcome: options.sync.outcome ?? "nothing_changed",
-      detail: "1 feed(s) added",
+      detail: options.sync.detail ?? "1 feed(s) added",
       applied: options.sync.applied ?? false,
     };
   }
   harness.backend = backend;
+  // The sync state is a module singleton shared with every mounted app, so a
+  // test must not inherit the facts an earlier one left behind.
+  syncState.value = { configured: false, pending: false, last: null };
   const wrapper = mount(App);
   await flush();
   if (options.view === "all") {
@@ -743,44 +750,120 @@ describe("All entries badge", () => {
   });
 });
 
-describe("background sync", () => {
-  it("sends no sync command when no connection is configured", async () => {
-    await mountApp({ entries: 5 });
+describe("manual sync", () => {
+  function syncControl(wrapper: VueWrapper) {
+    return wrapper.find(".sync-control");
+  }
 
-    expect(backend.countCalls("load_sync_config")).toBe(1);
-    expect(backend.countCalls("sync_now")).toBe(0);
-  });
+  async function activate(wrapper: VueWrapper) {
+    await syncControl(wrapper).trigger("click");
+    await flush();
+  }
 
-  it("refreshes the view after a sync that applied changes", async () => {
-    // Baseline: the same library with no connection, loaded once.
-    await mountApp({ entries: 5 });
-    const withoutSync = backend.countCalls("list_entries");
-
+  it("sends no sync command on its own, configured or not", async () => {
     await mountApp({ entries: 5, sync: { outcome: "synced" } });
 
-    expect(backend.countCalls("sync_now")).toBe(1);
-    expect(backend.countCalls("list_entries")).toBeGreaterThan(withoutSync);
+    expect(backend.countCalls("sync_now")).toBe(0);
+    // Reading the connection is what decides whether to paint a control; it is
+    // not a sync.
+    expect(backend.countCalls("sync_state")).toBeGreaterThan(0);
   });
 
-  it("leaves the view alone after a sync that changed nothing", async () => {
-    await mountApp({ entries: 5, sync: { outcome: "nothing_changed" } });
-    await flush();
-    const lists = backend.countCalls("list_entries");
-
-    expect(backend.countCalls("sync_now")).toBe(1);
-    expect(backend.countCalls("list_entries")).toBe(lists);
-  });
-
-  it("syncs again when the window regains focus", async () => {
-    await mountApp({ entries: 5, sync: { outcome: "nothing_changed" } });
+  it("does not sync when the window regains focus", async () => {
+    await mountApp({ entries: 5, sync: { outcome: "synced" } });
     const before = backend.countCalls("sync_now");
 
     window.dispatchEvent(new Event("focus"));
     await flush();
 
-    // Apps mounted by earlier tests are still listening on the same window, so
-    // what matters is that focus causes another sync, not the exact count.
-    expect(backend.countCalls("sync_now")).toBeGreaterThan(before);
+    expect(backend.countCalls("sync_now")).toBe(before);
+  });
+
+  it("does not sync when the app becomes visible again", async () => {
+    await mountApp({ entries: 5, sync: { outcome: "synced" } });
+    const before = backend.countCalls("sync_now");
+
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flush();
+
+    expect(backend.countCalls("sync_now")).toBe(before);
+  });
+
+  it("offers a disabled control when no connection is configured", async () => {
+    const wrapper = await mountApp({ entries: 5 });
+
+    expect(syncControl(wrapper).exists()).toBe(true);
+    expect(syncControl(wrapper).attributes("disabled")).toBeDefined();
+    expect(syncControl(wrapper).attributes("title")).toContain("not configured");
+  });
+
+  it("offers the control in the list header once a connection exists", async () => {
+    const wrapper = await mountApp({ entries: 5, sync: { outcome: "synced" } });
+
+    expect(syncControl(wrapper).exists()).toBe(true);
+    expect(syncControl(wrapper).attributes("title")).toBe("Sync now");
+  });
+
+  it("reports what the sync did where it was started", async () => {
+    const wrapper = await mountApp({
+      entries: 5,
+      sync: { outcome: "synced", applied: false },
+    });
+
+    await activate(wrapper);
+
+    expect(backend.countCalls("sync_now")).toBe(1);
+    expect(wrapper.get(".sync-notice").text()).toContain("1 feed(s) added");
+    expect(wrapper.findComponent(SettingsDialog).exists()).toBe(false);
+  });
+
+  it("reports a failure with its reason and keeps the view alone", async () => {
+    const wrapper = await mountApp({
+      entries: 5,
+      sync: { outcome: "failed", detail: "cannot reach the server" },
+    });
+
+    const lists = backend.countCalls("list_entries");
+    await activate(wrapper);
+
+    expect(wrapper.get(".sync-notice").text()).toContain("cannot reach the server");
+    expect(backend.countCalls("list_entries")).toBe(lists);
+  });
+
+  it("refreshes the view after a sync that applied changes", async () => {
+    const wrapper = await mountApp({ entries: 5, sync: { outcome: "synced" } });
+    const lists = backend.countCalls("list_entries");
+
+    await activate(wrapper);
+
+    expect(backend.countCalls("list_entries")).toBeGreaterThan(lists);
+  });
+
+  it("leaves the view alone after a sync that changed nothing", async () => {
+    const wrapper = await mountApp({
+      entries: 5,
+      sync: { outcome: "nothing_changed" },
+    });
+    const lists = backend.countCalls("list_entries");
+
+    await activate(wrapper);
+
+    expect(backend.countCalls("list_entries")).toBe(lists);
+  });
+
+  it("marks the control pending after an edit and clean after a sync", async () => {
+    const wrapper = await mountApp({ entries: 5, sync: { outcome: "synced" } });
+    expect(syncControl(wrapper).attributes("title")).toBe("Sync now");
+
+    // A star is a library edit the server has not been given.
+    await list(wrapper).vm.$emit("toggle-star", rows(wrapper)[0]);
+    await flush();
+    expect(syncControl(wrapper).attributes("title")).toContain(
+      "Changes not yet uploaded",
+    );
+
+    await activate(wrapper);
+    expect(syncControl(wrapper).attributes("title")).toBe("Sync now");
   });
 
   it("shows a download-only sync's changes without a restart", async () => {
@@ -811,8 +894,7 @@ describe("background sync", () => {
       folder_id: null,
       unread_count: 0,
     });
-    window.dispatchEvent(new Event("focus"));
-    await flush();
+    await activate(wrapper);
 
     const sidebar = wrapper.findComponent(Sidebar);
     expect(

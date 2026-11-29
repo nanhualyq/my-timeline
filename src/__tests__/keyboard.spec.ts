@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App.vue";
 import EntryList from "../components/EntryList.vue";
 import ReadingPane from "../components/ReadingPane.vue";
+import SettingsDialog from "../components/SettingsDialog.vue";
 import Sidebar from "../components/Sidebar.vue";
 import type { EntryListItem } from "../api";
 import { BINDINGS } from "../lib/keymap";
@@ -51,9 +52,36 @@ let backend: FakeBackend;
 let mounted: VueWrapper | null = null;
 
 async function mountApp(
-  options: { entries?: number; feeds?: number; view?: "all" | "unread" } = {},
+  options: {
+    entries?: number;
+    feeds?: number;
+    view?: "all" | "unread";
+    /** A saved WebDAV connection, as Settings would have left it. */
+    sync?: {
+      outcome?: "synced" | "created" | "nothing_changed" | "failed";
+      detail?: string;
+      applied?: boolean;
+      pending?: boolean;
+    };
+  } = {},
 ): Promise<VueWrapper> {
   backend = new FakeBackend(options);
+  if (options.sync) {
+    backend.syncConfig = {
+      url: "https://dav.example/dav",
+      path: "",
+      username: "me",
+      password: "secret",
+      accept_invalid_certs: false,
+    };
+    backend.syncOutcome = {
+      ran_at: new Date(0).toISOString(),
+      outcome: options.sync.outcome ?? "synced",
+      detail: options.sync.detail ?? "uploaded local changes",
+      applied: options.sync.applied ?? false,
+    };
+    backend.syncPending = options.sync.pending ?? false;
+  }
   harness.backend = backend;
   const wrapper = mount(App, { attachTo: document.body });
   mounted = wrapper;
@@ -826,5 +854,55 @@ describe("the help overlay", () => {
     expect(cursorId(wrapper)).toBeNull();
     expect(backend.countCalls("refresh_feed")).toBe(0);
     expect(markCalls()).toBe(0);
+  });
+});
+
+describe("the sync key", () => {
+  it("runs a sync and reports it where the control would", async () => {
+    const wrapper = await mountApp({
+      entries: 5,
+      sync: { outcome: "synced", detail: "uploaded local changes" },
+    });
+
+    await keys("y");
+    await flush();
+
+    expect(backend.countCalls("sync_now")).toBe(1);
+    expect(wrapper.get(".sync-notice").text()).toContain("uploaded local changes");
+    expect(wrapper.findComponent(SettingsDialog).exists(), "no dialog").toBe(false);
+  });
+
+  it("refreshes the view when the sync changed the library", async () => {
+    await mountApp({
+      entries: 5,
+      sync: { outcome: "nothing_changed", detail: "1 feed(s) added", applied: true },
+    });
+    const lists = backend.countCalls("list_entries");
+
+    await keys("y");
+    await flush();
+
+    expect(backend.countCalls("list_entries")).toBeGreaterThan(lists);
+  });
+
+  it("does nothing when no connection is configured", async () => {
+    const wrapper = await mountApp({ entries: 5 });
+
+    await keys("y");
+    await flush();
+
+    expect(backend.countCalls("sync_now")).toBe(0);
+    expect(wrapper.find(".sync-notice").exists()).toBe(false);
+  });
+
+  it("does not act through the help overlay", async () => {
+    const wrapper = await mountApp({ entries: 5, sync: { outcome: "synced" } });
+    await keys("?");
+
+    await keys("y");
+    await flush();
+
+    expect(backend.countCalls("sync_now")).toBe(0);
+    expect(wrapper.find(".sync-notice").exists()).toBe(false);
   });
 });

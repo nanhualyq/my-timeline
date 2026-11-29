@@ -611,6 +611,17 @@ fn apply(conn: &Connection, document: &Document) -> Result<ImportSummary, String
     }
 
     db::apply_marks_to_entries(&tx, None).map_err(|e| e.to_string())?;
+
+    // The library changed, so record the change as one. A local edit made after
+    // this import still outranks everything that came in, and a document
+    // imported from a file — which never passes through a sync cycle — leaves
+    // "the server has not seen this" standing instead of vanishing with the
+    // session. A sync cycle reads its baseline after this point, so importing
+    // from the server never looks like an unsent local change.
+    if !nothing_applied(&summary) {
+        db::next_counter(&tx).map_err(|e| e.to_string())?;
+    }
+
     tx.commit().map_err(|e| e.to_string())?;
     Ok(summary)
 }
@@ -630,8 +641,6 @@ pub const SYNC_ATTEMPTS: usize = 3;
 
 /// How often a focus-driven sync may run. Kept in the backend: a frontend timer
 /// would reset on every reload, which is exactly when it matters.
-pub const FOCUS_SYNC_THROTTLE_SECS: i64 = 300;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SyncOutcome {
@@ -740,10 +749,13 @@ impl SyncEngine {
     /// nothing was attempted, and the reader needs to fill the form in. Every
     /// other outcome — including failure — is a status, because a status is
     /// what the reader is shown afterwards.
+    ///
+    /// There is no throttle and no queued trigger: the only reason to run is
+    /// that the reader asked, so asking again right after a sync runs again.
+    /// The one thing that is refused is a second cycle while one is in flight.
     pub async fn sync(
         self: &std::sync::Arc<Self>,
         conn: &crate::reader::SharedConn,
-        forced: bool,
     ) -> Result<SyncStatus, String> {
         let config = {
             let guard = conn.lock().map_err(|e| e.to_string())?;
@@ -755,32 +767,15 @@ impl SyncEngine {
         let target = webdav::Target::from_config(&config)?;
 
         if !self.enter() {
-            // Dropped rather than queued: the running cycle will report the
-            // outcome, and a queue of focus events would only repeat it.
+            // Dropped rather than queued: the running cycle will report its own
+            // outcome, and a queue of activations would only repeat it.
             return Ok(self.previous(conn, &target)?.unwrap_or_else(|| {
                 SyncStatus::now(SyncOutcome::NothingChanged, "a sync is already running")
             }));
         }
-        let result = self.run_once(conn, &target, forced).await;
+        let status = cycle(conn, &target).await;
         self.leave();
-        result
-    }
-
-    async fn run_once(
-        &self,
-        conn: &crate::reader::SharedConn,
-        target: &webdav::Target,
-        forced: bool,
-    ) -> Result<SyncStatus, String> {
-        if !forced {
-            if let Some(previous) = self.previous(conn, target)? {
-                if ran_within(&previous.ran_at, FOCUS_SYNC_THROTTLE_SECS) {
-                    return Ok(previous);
-                }
-            }
-        }
-        let status = cycle(conn, target).await;
-        self.record(conn, target, &status)?;
+        self.record(conn, &target, &status)?;
         Ok(status)
     }
 
@@ -821,17 +816,6 @@ impl SyncEngine {
         let guard = conn.lock().map_err(|e| e.to_string())?;
         db::set_remote_status_json(&guard, &target.document_url, &json)
             .map_err(|e| e.to_string())
-    }
-}
-
-fn ran_within(timestamp: &str, seconds: i64) -> bool {
-    match chrono::DateTime::parse_from_rfc3339(timestamp) {
-        Ok(at) => {
-            let elapsed = chrono::Utc::now().signed_duration_since(at.with_timezone(&chrono::Utc));
-            elapsed.num_seconds() < seconds
-        }
-        // An unreadable timestamp must not pin the throttle open.
-        Err(_) => false,
     }
 }
 
@@ -880,7 +864,13 @@ async fn cycle(conn: &crate::reader::SharedConn, target: &webdav::Target) -> Syn
 
         // Merge into the library, then render what the library now holds: the
         // canonical form of the union is what gets uploaded.
-        let (merged, summary) = {
+        //
+        // The counter is read here, with the same lock that renders the text, so
+        // the baseline records what the upload actually saw. Reading it earlier
+        // would count the merge's own `raise_counter` as a pending edit; reading
+        // it later, after the write, would swallow an edit that arrived while the
+        // upload was in flight and call a download that missed it clean.
+        let (merged, summary, baseline) = {
             let guard = match conn.lock() {
                 Ok(guard) => guard,
                 Err(e) => return SyncStatus::with_applied(SyncOutcome::Failed, e.to_string(), applied),
@@ -896,8 +886,12 @@ async fn cycle(conn: &crate::reader::SharedConn, target: &webdav::Target) -> Syn
                 Ok(document) => document,
                 Err(e) => return SyncStatus::with_applied(SyncOutcome::Failed, e, applied),
             };
+            let baseline = match db::current_counter(&guard) {
+                Ok(counter) => counter,
+                Err(e) => return SyncStatus::with_applied(SyncOutcome::Failed, e.to_string(), applied),
+            };
             match render(&document) {
-                Ok(rendered) => (rendered, summary),
+                Ok(rendered) => (rendered, summary, baseline),
                 Err(e) => return SyncStatus::with_applied(SyncOutcome::Failed, e, applied),
             }
         };
@@ -910,7 +904,7 @@ async fn cycle(conn: &crate::reader::SharedConn, target: &webdav::Target) -> Syn
             || Some(merged.as_str()) == uploaded.as_deref();
 
         if unchanged {
-            if let Err(e) = store_remote_state(conn, key, etag.as_deref(), &merged) {
+            if let Err(e) = store_remote_state(conn, key, etag.as_deref(), &merged, baseline) {
                 return SyncStatus::with_applied(SyncOutcome::Failed, e, applied);
             }
             // The document is untouched, but the library may not be: this is
@@ -930,7 +924,7 @@ async fn cycle(conn: &crate::reader::SharedConn, target: &webdav::Target) -> Syn
 
         match write {
             Ok(webdav::PutOutcome::Written { etag: new_etag }) => {
-                if let Err(e) = store_remote_state(conn, key, new_etag.as_deref(), &merged) {
+                if let Err(e) = store_remote_state(conn, key, new_etag.as_deref(), &merged, baseline) {
                     return SyncStatus::with_applied(SyncOutcome::Failed, e, applied);
                 }
                 let detail = detail_for(&summary, remote.is_some(), true);
@@ -988,14 +982,19 @@ fn detail_for(summary: &ImportSummary, downloaded: bool, uploaded: bool) -> Stri
     }
 }
 
+/// Record what the server now holds, together with the library state that text
+/// described. The baseline is only ever written from here, so a cycle that
+/// fails before reaching this point leaves the previous claim standing.
 fn store_remote_state(
     conn: &crate::reader::SharedConn,
     key: &str,
     etag: Option<&str>,
     text: &str,
+    baseline: i64,
 ) -> Result<(), String> {
     let guard = conn.lock().map_err(|e| e.to_string())?;
     db::set_remote_etag(&guard, key, etag).map_err(|e| e.to_string())?;
+    db::set_remote_baseline(&guard, key, Some(baseline)).map_err(|e| e.to_string())?;
     db::set_remote_uploaded_text(&guard, key, Some(text)).map_err(|e| e.to_string())
 }
 
@@ -1011,6 +1010,29 @@ pub fn last_status(
     let url = webdav::document_url(&config.url, &config.path)?;
     let stored = db::remote_status_json(conn, &url).map_err(|e| e.to_string())?;
     Ok(stored.and_then(|json| serde_json::from_str(&json).ok()))
+}
+
+/// Whether the local library holds changes the recorded document does not.
+///
+/// The baseline is the counter the successful cycle saw when it rendered the
+/// text it uploaded, so anything the library did afterwards is pending —
+/// including an edit made while that cycle was still uploading, which is the
+/// conservative direction: it costs one redundant upload rather than a false
+/// claim that the server already has everything.
+///
+/// A document with no baseline reads as pending. It cannot honestly claim the
+/// server has these changes, and being wrong in that direction loses work.
+pub fn pending(conn: &Connection, config: &db::SyncConfig) -> Result<bool, String> {
+    if !config.is_configured() {
+        return Ok(false);
+    }
+    let url = webdav::document_url(&config.url, &config.path)?;
+    let baseline = db::remote_baseline(conn, &url).map_err(|e| e.to_string())?;
+    let current = db::current_counter(conn).map_err(|e| e.to_string())?;
+    Ok(match baseline {
+        Some(baseline) => current > baseline,
+        None => true,
+    })
 }
 
 #[cfg(test)]
@@ -1698,7 +1720,7 @@ mod tests {
         let conn = shared(seeded_library());
         let engine = Arc::new(SyncEngine::new());
 
-        let error = engine.sync(&conn, true).await.unwrap_err();
+        let error = engine.sync(&conn).await.unwrap_err();
 
         assert!(error.contains("not configured"), "{error}");
     }
@@ -1710,7 +1732,7 @@ mod tests {
         configure(&conn, &stub);
         let engine = Arc::new(SyncEngine::new());
 
-        let status = engine.sync(&conn, true).await.unwrap();
+        let status = engine.sync(&conn).await.unwrap();
 
         assert_eq!(status.outcome, SyncOutcome::Created);
         let body = stub.body().expect("the document now exists");
@@ -1726,11 +1748,11 @@ mod tests {
         let conn = shared(seeded_library());
         configure(&conn, &stub);
         let engine = Arc::new(SyncEngine::new());
-        engine.sync(&conn, true).await.unwrap();
+        engine.sync(&conn).await.unwrap();
         let puts = stub.put_count();
         let requests = stub.requests().len();
 
-        let status = engine.sync(&conn, true).await.unwrap();
+        let status = engine.sync(&conn).await.unwrap();
 
         assert_eq!(status.outcome, SyncOutcome::NothingChanged);
         assert_eq!(stub.put_count(), puts, "an unchanged library is not uploaded");
@@ -1748,7 +1770,7 @@ mod tests {
         let conn = shared(seeded_library());
         configure(&conn, &stub);
         let engine = Arc::new(SyncEngine::new());
-        engine.sync(&conn, true).await.unwrap();
+        engine.sync(&conn).await.unwrap();
         let puts = stub.put_count();
 
         // The server's version tag moved on without the content changing, as a
@@ -1757,7 +1779,7 @@ mod tests {
             let guard = conn.lock().unwrap();
             db::set_remote_etag(&guard, &stub.document_url(), Some("\"older\"")).unwrap();
         }
-        let status = engine.sync(&conn, true).await.unwrap();
+        let status = engine.sync(&conn).await.unwrap();
 
         assert_eq!(status.outcome, SyncOutcome::NothingChanged);
         assert_eq!(stub.put_count(), puts, "nothing needed sending");
@@ -1810,7 +1832,7 @@ mod tests {
         }
 
         let engine = Arc::new(SyncEngine::new());
-        let status = engine.sync(&conn, true).await.unwrap();
+        let status = engine.sync(&conn).await.unwrap();
 
         assert_eq!(
             status.outcome,
@@ -1851,7 +1873,7 @@ mod tests {
         configure(&conn, &stub);
 
         let engine = Arc::new(SyncEngine::new());
-        let status = engine.sync(&conn, true).await.unwrap();
+        let status = engine.sync(&conn).await.unwrap();
 
         assert_eq!(status.outcome, SyncOutcome::Failed);
         assert!(status.detail.contains("gave up"), "{}", status.detail);
@@ -1871,7 +1893,7 @@ mod tests {
         configure(&conn, &stub);
         let engine = Arc::new(SyncEngine::new());
 
-        let created = engine.sync(&conn, true).await.unwrap();
+        let created = engine.sync(&conn).await.unwrap();
         assert_eq!(created.outcome, SyncOutcome::Created);
         assert!(!created.applied, "creating the document applied nothing locally");
 
@@ -1879,33 +1901,148 @@ mod tests {
             let guard = conn.lock().unwrap();
             db::insert_or_update_feed(&guard, "https://d.example/feed", "D", None).unwrap();
         }
-        let synced = engine.sync(&conn, true).await.unwrap();
+        let synced = engine.sync(&conn).await.unwrap();
 
         assert_eq!(synced.outcome, SyncOutcome::Synced);
         assert!(!synced.applied, "the library already held the uploaded change");
     }
 
+    // --- The pending statement --------------------------------------------
+
+    fn is_pending(conn: &SharedConn) -> bool {
+        let guard = conn.lock().unwrap();
+        pending(&guard, &db::load_sync_config(&guard).unwrap().unwrap()).unwrap()
+    }
+
     #[tokio::test]
-    async fn a_replayed_status_keeps_the_recorded_library_change() {
+    async fn a_sync_leaves_nothing_pending_and_an_edit_after_it_does() {
+        let stub = Stub::start();
+        let conn = shared(seeded_library());
+        configure(&conn, &stub);
+        let engine = Arc::new(SyncEngine::new());
+
+        // A configured document nothing has ever been written to cannot claim
+        // the server has these changes.
+        assert!(is_pending(&conn), "no baseline yet");
+
+        engine.sync(&conn).await.unwrap();
+        assert!(!is_pending(&conn), "the upload carried everything the library had");
+
+        {
+            let guard = conn.lock().unwrap();
+            db::insert_or_update_feed(&guard, "https://e.example/feed", "E", None).unwrap();
+        }
+        assert!(is_pending(&conn), "the subscription arrived after the upload");
+
+        engine.sync(&conn).await.unwrap();
+        assert!(!is_pending(&conn), "the next sync carried it");
+    }
+
+    /// The merge lifts the counter above everything the incoming document
+    /// mentions. A baseline taken before that would make every download-only
+    /// sync look like an unsent local change, forever.
+    #[tokio::test]
+    async fn a_download_only_sync_leaves_nothing_pending() {
+        let stub = Stub::start();
+        stub.set_body(&document_from(&["https://b.example/feed", "https://c.example/feed"]));
+        // An empty library, so the union of "nothing" and the document is the
+        // document: this sync downloads and merges without needing to upload.
+        let conn = shared(db::open_memory().unwrap());
+        configure(&conn, &stub);
+        let engine = Arc::new(SyncEngine::new());
+        let before = {
+            let guard = conn.lock().unwrap();
+            db::current_counter(&guard).unwrap()
+        };
+
+        let status = engine.sync(&conn).await.unwrap();
+        assert_eq!(status.outcome, SyncOutcome::NothingChanged, "{}", status.detail);
+
+        let (after, baseline) = {
+            let guard = conn.lock().unwrap();
+            let config = db::load_sync_config(&guard).unwrap().unwrap();
+            let url = webdav::document_url(&config.url, &config.path).unwrap();
+            (
+                db::current_counter(&guard).unwrap(),
+                db::remote_baseline(&guard, &url).unwrap().unwrap(),
+            )
+        };
+        assert!(after > before, "the import lifted the counter");
+        assert_eq!(baseline, after, "the baseline is the counter the render saw");
+        assert!(!is_pending(&conn), "nothing came from this installation");
+    }
+
+    /// A file import changes the shared library, so the server has not been
+    /// given those changes either.
+    #[tokio::test]
+    async fn a_file_import_is_pending() {
+        let stub = Stub::start();
+        let conn = shared(seeded_library());
+        configure(&conn, &stub);
+        let engine = Arc::new(SyncEngine::new());
+        engine.sync(&conn).await.unwrap();
+        assert!(!is_pending(&conn));
+
+        let text = document_from(&["https://b.example/feed"]);
+        {
+            let guard = conn.lock().unwrap();
+            import(&guard, &text).unwrap();
+        }
+        assert!(is_pending(&conn), "an imported document is not on the server yet");
+    }
+
+    /// A cycle that fails never reaches `store_remote_state`, so the previous
+    /// claim stands — including one that had already merged remote changes.
+    #[tokio::test]
+    async fn a_failed_sync_leaves_the_previous_baseline_standing() {
+        let stub = Stub::start();
+        let conn = shared(seeded_library());
+        configure(&conn, &stub);
+        let engine = Arc::new(SyncEngine::new());
+        engine.sync(&conn).await.unwrap();
+        assert!(!is_pending(&conn));
+
+        {
+            let guard = conn.lock().unwrap();
+            db::insert_or_update_feed(&guard, "https://e.example/feed", "E", None).unwrap();
+        }
+        stub.force_status(500);
+        let failed = engine.sync(&conn).await.unwrap();
+        assert_eq!(failed.outcome, SyncOutcome::Failed);
+        assert!(is_pending(&conn), "the upload never happened");
+
+        // And a failure that could not even read the document changes nothing.
+        stub.force_status(500);
+        let unread = engine.sync(&conn).await.unwrap();
+        assert_eq!(unread.outcome, SyncOutcome::Failed);
+        assert!(is_pending(&conn));
+    }
+
+    #[test]
+    fn an_unconfigured_connection_has_nothing_pending() {
+        let conn = db::open_memory().unwrap();
+        let config = db::SyncConfig::default();
+        assert!(!pending(&conn, &config).unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_dropped_sync_replays_the_recorded_library_change() {
         let stub = Stub::start();
         stub.set_body(&document_from(&["https://b.example/feed"]));
         let conn = shared(db::open_memory().unwrap());
         configure(&conn, &stub);
         let engine = Arc::new(SyncEngine::new());
 
-        let first = engine.sync(&conn, true).await.unwrap();
+        let first = engine.sync(&conn).await.unwrap();
         assert!(first.applied);
 
-        let throttled = engine.sync(&conn, false).await.unwrap();
-        assert_eq!(throttled.ran_at, first.ran_at, "the throttle replayed the status");
-        assert!(throttled.applied, "a replay keeps the recorded fact");
-
-        // A trigger that arrives during a cycle reports that cycle's status.
+        // An activation that arrives during a cycle reports that cycle's status,
+        // including the fact that it changed the library.
         engine.running.store(true, Ordering::Release);
-        let dropped = engine.sync(&conn, true).await.unwrap();
+        let dropped = engine.sync(&conn).await.unwrap();
         engine.running.store(false, Ordering::Release);
         assert_eq!(dropped.ran_at, first.ran_at);
-        assert!(dropped.applied);
+        assert!(dropped.applied, "a replay keeps the recorded fact");
     }
 
     #[test]
@@ -1930,7 +2067,7 @@ mod tests {
         let conn = shared(seeded_library());
         configure(&conn, &stub);
         let engine = Arc::new(SyncEngine::new());
-        engine.sync(&conn, true).await.unwrap();
+        engine.sync(&conn).await.unwrap();
 
         // Another installation replaces the document between our read and write,
         // and the local library gains a subscription of its own. The stored
@@ -1946,7 +2083,7 @@ mod tests {
             db::insert_or_update_feed(&guard, "https://c.example/feed", "C", None).unwrap();
         }
 
-        let status = engine.sync(&conn, true).await.unwrap();
+        let status = engine.sync(&conn).await.unwrap();
 
         assert_eq!(status.outcome, SyncOutcome::Synced);
         let body = stub.body().unwrap();
@@ -1964,7 +2101,7 @@ mod tests {
         let conn = shared(seeded_library());
         configure(&conn, &stub);
         let engine = Arc::new(SyncEngine::new());
-        engine.sync(&conn, true).await.unwrap();
+        engine.sync(&conn).await.unwrap();
         let before = stub.body();
         let families = local_urls(&conn).len();
 
@@ -1975,7 +2112,7 @@ mod tests {
             db::insert_or_update_feed(&guard, "https://c.example/feed", "C", None).unwrap();
         }
 
-        let status = engine.sync(&conn, true).await.unwrap();
+        let status = engine.sync(&conn).await.unwrap();
 
         assert_eq!(status.outcome, SyncOutcome::Failed);
         assert!(status.detail.contains("gave up"), "{}", status.detail);
@@ -1995,7 +2132,7 @@ mod tests {
         configure(&conn, &stub);
         let engine = Arc::new(SyncEngine::new());
 
-        let status = engine.sync(&conn, true).await.unwrap();
+        let status = engine.sync(&conn).await.unwrap();
         assert_eq!(status.outcome, SyncOutcome::Failed);
 
         let config = stored_config(&conn);
@@ -2014,31 +2151,31 @@ mod tests {
 
         // Pretend a cycle is in flight.
         engine.running.store(true, Ordering::Release);
-        let dropped = engine.sync(&conn, true).await.unwrap();
+        let dropped = engine.sync(&conn).await.unwrap();
         assert_eq!(stub.requests().len(), 0, "no request was made");
         assert!(dropped.detail.contains("already running"), "{}", dropped.detail);
 
         engine.running.store(false, Ordering::Release);
-        let real = engine.sync(&conn, true).await.unwrap();
+        let real = engine.sync(&conn).await.unwrap();
         assert_eq!(real.outcome, SyncOutcome::Created, "the engine recovered");
     }
 
+    /// Nothing may decline a sync the reader asked for: two activations in a row
+    /// are two cycles, not one cycle and a replayed status.
     #[tokio::test]
-    async fn a_focus_trigger_is_throttled_and_a_forced_one_is_not() {
+    async fn an_activation_right_after_a_sync_runs_again() {
         let stub = Stub::start();
         let conn = shared(seeded_library());
         configure(&conn, &stub);
         let engine = Arc::new(SyncEngine::new());
-        engine.sync(&conn, true).await.unwrap();
+        let created = engine.sync(&conn).await.unwrap();
+        assert_eq!(created.outcome, SyncOutcome::Created);
         let requests = stub.requests().len();
 
-        let throttled = engine.sync(&conn, false).await.unwrap();
-        assert_eq!(stub.requests().len(), requests, "the throttle skipped the network");
-        assert_eq!(throttled.outcome, SyncOutcome::Created, "the previous status is reported");
-
-        let forced = engine.sync(&conn, true).await.unwrap();
-        assert!(stub.requests().len() > requests, "a forced sync ignores the throttle");
-        assert_eq!(forced.outcome, SyncOutcome::NothingChanged);
+        let again = engine.sync(&conn).await.unwrap();
+        assert!(stub.requests().len() > requests, "the second activation reached the server");
+        assert_eq!(again.outcome, SyncOutcome::NothingChanged);
+        assert_ne!(again.ran_at, created.ran_at, "a new cycle, not the previous status");
     }
 
     #[tokio::test]
@@ -2081,7 +2218,7 @@ mod tests {
             db::set_starred(&guard, id, true).unwrap();
         }
 
-        engine.sync(&a, true).await.unwrap();
+        engine.sync(&a).await.unwrap();
         // B fetches the shared feed itself, as it would on its own refresh.
         {
             let guard = b.lock().unwrap();
@@ -2100,8 +2237,8 @@ mod tests {
             )
             .unwrap();
         }
-        engine.sync(&b, true).await.unwrap();
-        engine.sync(&a, true).await.unwrap();
+        engine.sync(&b).await.unwrap();
+        engine.sync(&a).await.unwrap();
 
         assert!(local_urls(&a).contains(&"https://b-only.example/feed".to_string()));
         assert!(local_urls(&b).contains(&"https://b-only.example/feed".to_string()));
@@ -2139,7 +2276,7 @@ mod tests {
             export(&guard).unwrap().text
         };
 
-        let status = engine.sync(&conn, true).await.unwrap();
+        let status = engine.sync(&conn).await.unwrap();
 
         assert_eq!(status.outcome, SyncOutcome::Failed);
         assert!(!status.applied, "nothing reached the library");

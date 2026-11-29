@@ -293,33 +293,63 @@ async fn test_sync_connection(app: tauri::AppHandle) -> Result<webdav::Connectio
     webdav::test_connection(&target).await
 }
 
-/// Run one sync cycle. `force` bypasses the focus throttle; the "only one at a
-/// time" rule is never bypassed.
+/// Run one sync cycle. There is no throttle to bypass: this command exists
+/// because the reader asked for a cycle, and a cycle is what it runs. The "only
+/// one at a time" rule is the one thing it honours.
 ///
 /// A sync that fails to reach the server returns a `Failed` status rather than
 /// an error: the reader is shown a status either way, and the status is what
 /// gets recorded for later. An error means nothing was attempted at all.
 #[tauri::command]
-async fn sync_now(app: tauri::AppHandle, force: bool) -> Result<sync::SyncStatus, String> {
+async fn sync_now(app: tauri::AppHandle) -> Result<sync::SyncStatus, String> {
     let engine = app
         .state::<std::sync::Arc<sync::SyncEngine>>()
         .inner()
         .clone();
     let conn = shared_conn(&app)?;
-    engine.sync(&conn, force).await
+    engine.sync(&conn).await
 }
 
-/// The last sync's outcome, for a dialog opened after a sync that ran on focus
-/// or at startup.
+/// Everything a sync control needs to paint itself, in one answer: whether a
+/// connection exists, whether the library holds changes the recorded document
+/// does not, and what the last attempt did.
+///
+/// Three facts in one command rather than three commands, because a control
+/// that has to combine answers from different moments can show a pending mark
+/// beside an unrelated status.
+#[derive(serde::Serialize)]
+struct SyncState {
+    configured: bool,
+    pending: bool,
+    last: Option<sync::SyncStatus>,
+}
+
+/// The last sync's outcome and whether changes are outstanding, for a sync
+/// control that was painted after a sync it did not observe.
+///
+/// Separated from the state lookup only so it can be tested: an unconfigured
+/// connection must be answered from the database alone, without a request.
+fn sync_state_of(conn: &rusqlite::Connection) -> Result<SyncState, String> {
+    let config = db::load_sync_config(conn).map_err(|e| e.to_string())?;
+    let Some(config) = config.filter(db::SyncConfig::is_configured) else {
+        return Ok(SyncState {
+            configured: false,
+            pending: false,
+            last: None,
+        });
+    };
+    Ok(SyncState {
+        configured: true,
+        pending: sync::pending(conn, &config)?,
+        last: sync::last_status(conn, &config)?,
+    })
+}
+
 #[tauri::command]
-fn sync_status(app: tauri::AppHandle) -> Result<Option<sync::SyncStatus>, String> {
+fn sync_state(app: tauri::AppHandle) -> Result<SyncState, String> {
     let conn = shared_conn(&app)?;
     let guard = conn.lock().map_err(|e| e.to_string())?;
-    let config = db::load_sync_config(&guard).map_err(|e| e.to_string())?;
-    match config {
-        Some(config) => sync::last_status(&guard, &config),
-        None => Ok(None),
-    }
+    sync_state_of(&guard)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -391,7 +421,7 @@ pub fn run() {
             save_sync_config,
             test_sync_connection,
             sync_now,
-            sync_status,
+            sync_state,
             remove_feed,
             add_feed,
             refresh_feed,
@@ -491,12 +521,53 @@ mod tests {
             "save_sync_config",
             "test_sync_connection",
             "sync_now",
-            "sync_status",
+            "sync_state",
             "export_sync_document",
             "import_sync_document",
         ] {
             assert!(handler.contains(command), "{command} is not registered");
         }
+    }
+
+    #[test]
+    fn an_unconfigured_connection_reports_no_state_and_no_changes() {
+        let conn = db::open_memory().unwrap();
+
+        let state = sync_state_of(&conn).unwrap();
+        assert!(!state.configured, "nothing is configured");
+        assert!(!state.pending, "an unconfigured connection owes the server nothing");
+        assert!(state.last.is_none());
+    }
+
+    #[test]
+    fn a_configured_connection_carries_the_pending_statement() {
+        let conn = db::open_memory().unwrap();
+        db::save_sync_config(
+            &conn,
+            &db::SyncConfig {
+                url: "https://dav.example/dav".into(),
+                path: "state.json".into(),
+                username: "me".into(),
+                password: "secret".into(),
+                accept_invalid_certs: false,
+            },
+        )
+        .unwrap();
+        let url = webdav::document_url("https://dav.example/dav", "state.json").unwrap();
+
+        // Configured but never synced: it cannot claim the server has the
+        // library, and there is no status to show either.
+        let never = sync_state_of(&conn).unwrap();
+        assert!(never.configured);
+        assert!(never.pending, "no baseline means the server has never seen this");
+        assert!(never.last.is_none());
+
+        let baseline = db::current_counter(&conn).unwrap();
+        db::set_remote_baseline(&conn, &url, Some(baseline)).unwrap();
+        assert!(!sync_state_of(&conn).unwrap().pending, "baseline matches the counter");
+
+        db::next_counter(&conn).unwrap();
+        assert!(sync_state_of(&conn).unwrap().pending, "an edit since the baseline");
     }
 
 }

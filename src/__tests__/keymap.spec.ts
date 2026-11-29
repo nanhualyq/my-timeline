@@ -264,3 +264,18 @@ describe("the keyboard blocker counter", () => {
     expect(keyboardBlocked.value).toBe(false);
   });
 });
+
+describe("the sync key", () => {
+  it("resolves y to a sync, on its own and with no count", () => {
+    const out = resolve(EMPTY_KEY_STATE, "y");
+    expect(out).toMatchObject({ kind: "action", action: "sync-now", count: null });
+  });
+
+  it("is not a prefix, so the key after it stands on its own", () => {
+    expect(resolve(EMPTY_KEY_STATE, "g").kind).toBe("pending");
+    // `gy` is not bound, but the `y` must still mean sync rather than be eaten
+    // by a dead prefix.
+    const after = resolve({ prefix: "g", count: null }, "y");
+    expect(after).toMatchObject({ kind: "action", action: "sync-now" });
+  });
+});

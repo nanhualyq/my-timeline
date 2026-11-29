@@ -24,6 +24,7 @@ vi.mock("@tauri-apps/plugin-fs", () => ({
 }));
 
 import SettingsDialog from "../components/SettingsDialog.vue";
+import { syncState, syncing } from "../lib/sync-state";
 
 const SAVED: SyncConfig = {
   url: "https://dav.example/dav",
@@ -71,7 +72,16 @@ async function fillConnection(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // One state module shared by the dialog and the entry list's control, so a
+  // test must not inherit the facts an earlier one left behind.
+  syncState.value = { configured: false, pending: false, last: null };
+  syncing.value = false;
 });
+
+/** The one answer both surfaces read, as `sync_state` would give it. */
+function state(last: SyncStatus | null = null, pending = false) {
+  return { configured: last !== null || pending, pending, last };
+}
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -81,8 +91,8 @@ describe("WebDAV section", () => {
   it("shows the saved connection and the last sync", async () => {
     backendWith({
       load_sync_config: () => SAVED,
-      sync_status: () =>
-        status("nothing_changed", "no changes on either side"),
+      sync_state: () =>
+        state(status("nothing_changed", "no changes on either side")),
     });
 
     const wrapper = mountDialog();
@@ -103,7 +113,7 @@ describe("WebDAV section", () => {
   });
 
   it("says so when nothing is configured yet", async () => {
-    backendWith({ load_sync_config: () => null, sync_status: () => null });
+    backendWith({ load_sync_config: () => null, sync_state: () => state() });
 
     const wrapper = mountDialog();
     await flush();
@@ -134,6 +144,29 @@ describe("WebDAV section", () => {
     expect(wrapper.get(".dialog-notice").text()).toContain("saved");
     const url = wrapper.findAll(".sync-connection input")[0];
     expect((url.element as HTMLInputElement).value).toBe("https://dav.example/dav");
+  });
+
+  it("re-reads the state after saving, so the list's control appears", async () => {
+    const order: string[] = [];
+    harness.invoke.mockImplementation(async (cmd: string) => {
+      order.push(cmd);
+      if (cmd === "sync_state") return state();
+      return null;
+    });
+
+    const wrapper = mountDialog();
+    await flush();
+    order.length = 0;
+    await fillConnection(wrapper);
+    await wrapper
+      .get(".sync-actions form, form.sync-connection")
+      .trigger("submit");
+    await flush();
+
+    expect(order, "saving the form is what makes the connection configured").toEqual([
+      "save_sync_config",
+      "sync_state",
+    ]);
   });
 
   it("reports a rejected credential from the connection test", async () => {
@@ -179,6 +212,7 @@ describe("WebDAV section", () => {
     backendWith({
       save_sync_config: () => null,
       sync_now: () => status("synced", "2 feed(s) added, 3 star(s)"),
+      sync_state: () => state(status("synced", "2 feed(s) added, 3 star(s)")),
     });
 
     const wrapper = mountDialog();
@@ -187,7 +221,7 @@ describe("WebDAV section", () => {
     await wrapper.findAll(".sync-actions button")[2].trigger("click");
     await flush();
 
-    expect(harness.invoke).toHaveBeenCalledWith("sync_now", { force: true });
+    expect(harness.invoke).toHaveBeenCalledWith("sync_now", undefined);
     expect(wrapper.get(".dialog-status").text()).toContain("2 feed(s) added");
     expect(wrapper.emitted("changed")).toBeTruthy();
     expect(wrapper.emitted("close")).toBeFalsy();
@@ -197,6 +231,8 @@ describe("WebDAV section", () => {
     backendWith({
       save_sync_config: () => null,
       sync_now: () => status("nothing_changed", "1 feed(s) added", true),
+      sync_state: () =>
+        state(status("nothing_changed", "1 feed(s) added", true)),
     });
 
     const wrapper = mountDialog();
@@ -213,6 +249,8 @@ describe("WebDAV section", () => {
     backendWith({
       save_sync_config: () => null,
       sync_now: () => status("nothing_changed", "no changes on either side"),
+      sync_state: () =>
+        state(status("nothing_changed", "no changes on either side")),
     });
 
     const wrapper = mountDialog();
@@ -227,7 +265,10 @@ describe("WebDAV section", () => {
   it("keeps the reason a sync failed", async () => {
     backendWith({
       save_sync_config: () => null,
-      sync_now: () => status("failed", "cannot reach the server: connection refused"),
+      sync_now: () =>
+        status("failed", "cannot reach the server: connection refused"),
+      sync_state: () =>
+        state(status("failed", "cannot reach the server: connection refused")),
     });
 
     const wrapper = mountDialog();
