@@ -4,11 +4,13 @@ import { mount } from "@vue/test-utils";
 import {
   COMMIT_MAX,
   COMMIT_MIN,
+  COMMIT_NAVIGATION,
   COMMIT_RATIO,
   DIRECTION_LOCK,
   DRAG_SLOP,
   EDGE_GUTTER,
   PULL_MAX_OFFSET,
+  armed,
   beginDrag,
   beginPull,
   commitDistance,
@@ -30,6 +32,17 @@ function start(x = 200, width = ROW_WIDTH): DragState {
   return beginDrag({ x, width, viewportWidth: VIEWPORT });
 }
 
+/** The same surface, with the two directions committing at different
+ *  distances, the way an entry row asks for them. */
+function startSplit(commit: { left?: number; right?: number }): DragState {
+  return beginDrag({
+    x: 200,
+    width: ROW_WIDTH,
+    viewportWidth: VIEWPORT,
+    commit: () => commit,
+  });
+}
+
 /** Feed a run of samples through the machine and return the final state. */
 function drag(state: DragState, samples: [number, number][]): DragState {
   return samples.reduce(
@@ -49,12 +62,29 @@ describe("gesture thresholds", () => {
     expect(commitDistance(1200)).toBe(COMMIT_MAX);
   });
 
-  it("starts pending, with the commit distance already fixed", () => {
+  it("starts pending, with both commit distances already fixed", () => {
     const state = start();
     expect(state.phase).toBe("pending");
-    expect(state.commitAt).toBe(commitDistance(ROW_WIDTH));
+    // Both directions default to the width-derived distance.
+    expect(state.commitAt).toEqual({
+      left: commitDistance(ROW_WIDTH),
+      right: commitDistance(ROW_WIDTH),
+    });
     expect(dragIntent(state)).toBeNull();
     expect(releaseDrag(state)).toBeNull();
+  });
+
+  it("takes a distance per direction, defaulting the ones not given", () => {
+    const state = startSplit({ left: 40 });
+    expect(state.commitAt.left).toBe(40);
+    // The rightward action asked for nothing, so it keeps the surface's own.
+    expect(state.commitAt.right).toBe(commitDistance(ROW_WIDTH));
+  });
+
+  it("measures the navigation distance in fingers, not in surface widths", () => {
+    // A page turn is undone by the same gesture in reverse, so it commits
+    // sooner, and a wider screen does not make it longer.
+    expect(COMMIT_NAVIGATION).toBeLessThan(COMMIT_MIN);
   });
 });
 
@@ -119,8 +149,18 @@ describe("resolving a drag", () => {
     const state = drag(start(), [[-(COMMIT_MIN + 1), 0]]);
     expect(state.phase).toBe("dragging");
     // Past the floor, but short of this surface's own commit distance.
-    expect(state.commitAt).toBeGreaterThan(COMMIT_MIN + 1);
+    expect(state.commitAt.left).toBeGreaterThan(COMMIT_MIN + 1);
     expect(releaseDrag(state)).toBeNull();
+  });
+
+  it("judges each direction by its own distance", () => {
+    // A row: short leftward (star), deliberate rightward (mark above read).
+    const short = (dx: number) => drag(startSplit({ left: 40, right: 160 }), [[dx, 0]]);
+
+    expect(releaseDrag(short(-60))).toBe("left");
+    expect(releaseDrag(short(60))).toBeNull();
+    // The same 60 px rightward only commits once it is past its own distance.
+    expect(releaseDrag(short(180))).toBe("right");
   });
 
   it("commits the direction the finger ends in, not the one it passed through", () => {
@@ -140,6 +180,34 @@ describe("resolving a drag", () => {
       [10, 2],
     ]);
     expect(releaseDrag(state)).toBeNull();
+  });
+});
+
+describe("the armed state", () => {
+  it("is not armed before the drag is claimed", () => {
+    const pending = drag(start(), [[4, 2]]);
+    expect(pending.phase).toBe("pending");
+    expect(armed(pending)).toBeNull();
+  });
+
+  it("is not armed while the travel is short of the direction's distance", () => {
+    const state = drag(startSplit({ left: 40, right: 160 }), [[-20, 0]]);
+    expect(state.phase).toBe("dragging");
+    // Claimed, and the panel would already be showing, but releasing commits
+    // nothing yet — which is the difference the panel has to draw.
+    expect(dragIntent(state)).toBe("left");
+    expect(armed(state)).toBeNull();
+    expect(releaseDrag(state)).toBeNull();
+  });
+
+  it("arms each direction at its own distance", () => {
+    const short = drag(startSplit({ left: 40, right: 160 }), [[-60, 0]]);
+    const long = drag(startSplit({ left: 40, right: 160 }), [[60, 0]]);
+    const longer = drag(startSplit({ left: 40, right: 160 }), [[180, 0]]);
+
+    expect(armed(short)).toBe("left");
+    expect(armed(long)).toBeNull();
+    expect(armed(longer)).toBe("right");
   });
 });
 
@@ -194,6 +262,7 @@ function probe(options: {
             class: "surface",
             "data-offset": drag.offset.value,
             "data-dragging": drag.dragging.value ? "yes" : "no",
+            "data-armed": drag.armed.value ?? "",
             onPointerdown: (event: PointerEvent) =>
               drag.onPointerDown(event, { key: 7 }),
           },
@@ -355,6 +424,27 @@ describe("useHorizontalDrag", () => {
     vi.useRealTimers();
 
     expect(held).toEqual([]);
+    wrapper.unmount();
+  });
+
+  it("reports which direction is armed, and forgets it on a cancel", async () => {
+    const wrapper = mount(probe({}));
+    const surface = wrapper.get(".surface");
+
+    press(surface.element, "pointerdown", 200, 300);
+    // jsdom reports a zero-width surface, so the default distance is the floor.
+    press(window, "pointermove", 190, 300);
+    await nextTick();
+    expect(surface.attributes("data-armed")).toBe("");
+
+    press(window, "pointermove", 120, 300);
+    await nextTick();
+    expect(surface.attributes("data-armed")).toBe("left");
+
+    // What a claimed vertical scroll sends: the end arrives as a cancel.
+    press(window, "pointercancel", 120, 300);
+    await nextTick();
+    expect(surface.attributes("data-armed")).toBe("");
     wrapper.unmount();
   });
 

@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import type { EntryListItem, SyncStatus } from "../api";
 import { formatRelativeTime, fullTimestamp } from "../lib/time";
-import { useHorizontalDrag, usePullToRefresh } from "../lib/gestures";
+import { useHorizontalDrag, usePullToRefresh, COMMIT_LABEL_MIN } from "../lib/gestures";
 import SyncControl from "./SyncControl.vue";
 
 const props = defineProps<{
@@ -119,14 +119,22 @@ const now = ref(Date.now());
  * A leftward drag toggles the row's star, a rightward drag marks the rendered
  * rows above it read — the same two actions the pointer layout puts on the
  * row's controls, so the two layouts cannot drift apart.
+ *
+ * The two directions commit at different distances, because they cost
+ * different amounts to get wrong. Starring is undone by dragging again and only
+ * needs room for the word it reveals; marking the entries above read reflows the
+ * list and, in an unread view, throws away the scroll position, so it keeps the
+ * surface's own long, deliberate distance.
  */
 const {
   activeKey: dragKey,
   offset: dragOffset,
   dragging: dragActive,
+  armed: dragArmed,
   onPointerDown: startDrag,
 } = useHorizontalDrag({
   enabled: () => props.touch,
+  commit: () => ({ left: COMMIT_LABEL_MIN }),
   onCommit: (target, direction) => {
     const index = props.entries.findIndex((row) => row.id === target.key);
     if (index < 0) return;
@@ -152,6 +160,12 @@ function dragStyle(entry: EntryListItem): Record<string, string> {
 function dragIntentFor(entry: EntryListItem): "left" | "right" | null {
   if (dragKey.value !== entry.id || !dragActive.value) return null;
   return dragOffset.value < 0 ? "left" : "right";
+}
+
+/** Whether releasing now would commit, for the same row and direction: the
+ *  panel looks different once it would. */
+function dragArmedFor(entry: EntryListItem): boolean {
+  return dragKey.value === entry.id && dragArmed.value !== null;
 }
 
 function onRowPointerDown(
@@ -388,14 +402,20 @@ function plural(count: number, one: string, many: string): string {
         <template v-if="touch">
           <div
             class="swipe-panel leading"
-            :class="{ revealed: dragIntentFor(entry) === 'right' }"
+            :class="{
+              revealed: dragIntentFor(entry) === 'right',
+              armed: dragIntentFor(entry) === 'right' && dragArmedFor(entry),
+            }"
             aria-hidden="true"
           >
             {{ markAboveLabel(index) }}
           </div>
           <div
             class="swipe-panel trailing"
-            :class="{ revealed: dragIntentFor(entry) === 'left' }"
+            :class="{
+              revealed: dragIntentFor(entry) === 'left',
+              armed: dragIntentFor(entry) === 'left' && dragArmedFor(entry),
+            }"
             aria-hidden="true"
           >
             {{ entry.is_starred ? "Unstar" : "Star" }}
@@ -647,15 +667,29 @@ function plural(count: number, one: string, many: string): string {
 .swipe-panel.revealed {
   opacity: 1;
 }
+/* The two directions commit at different distances, so the panel has to say
+   when releasing would actually commit — otherwise a rightward drag that is
+   still short of its longer distance reads as "it didn't work". */
+.swipe-panel.armed {
+  font-weight: 800;
+}
 .swipe-panel.leading {
   justify-content: flex-start;
   background: #e8f1ff;
   color: #1d5fc4;
 }
+.swipe-panel.leading.armed {
+  background: #1d5fc4;
+  color: #fff;
+}
 .swipe-panel.trailing {
   justify-content: flex-end;
   background: #fff4d8;
   color: #8a6508;
+}
+.swipe-panel.trailing.armed {
+  background: #8a6508;
+  color: #fff;
 }
 @media (hover: hover) and (pointer: fine) {
   .entry:hover .entry-surface {

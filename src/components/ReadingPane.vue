@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import type { Entry, Feed } from "../api";
-import { useHorizontalDrag } from "../lib/gestures";
+import { useHorizontalDrag, COMMIT_NAVIGATION } from "../lib/gestures";
 
 const props = defineProps<{
   entry: Entry | null;
@@ -79,18 +79,48 @@ function scrollByScreens(screens: number) {
  * Swiping the article switches entries: leftward is the next one, rightward the
  * previous one, matching the direction the pages would turn.
  *
- * The gutter is doubled here rather than left at the row default, because the
- * article sits against the screen edge with no row-level scroll competing for
- * the same finger, so a drag is more likely to begin right at the edge where
- * the system back gesture lives.
+ * The distance is a finger's, not the pane's: a page turn is undone by the same
+ * swipe in reverse, so it needs no deliberate drag, and a tablet should not
+ * demand more travel than a phone. The edge gutter stays at the row default —
+ * 32 px already covers the operating system's back-gesture inset, and doubling
+ * it would be the largest cost left in the gesture.
  */
-const { onPointerDown: startDrag } = useHorizontalDrag({
+const {
+  offset: swipeOffset,
+  armed: swipeArmed,
+  onPointerDown: startDrag,
+} = useHorizontalDrag({
   enabled: () => props.touch === true,
-  gutter: 2 * 32,
+  commit: () => ({ left: COMMIT_NAVIGATION, right: COMMIT_NAVIGATION }),
   onCommit: (_target, direction) => {
     if (direction === "left") emit("next");
     else emit("previous");
   },
+});
+
+/**
+ * What the swipe in progress would do, for the hint the pane draws over the
+ * article — or null when there is nothing to say: no drag, or a direction with
+ * no entry in it.
+ *
+ * The pane is otherwise the one gesture in the application with no visible
+ * response until it commits, which is how a reader ends up dragging blind and
+ * being surprised by the entry changing.
+ */
+const swipeHint = computed(() => {
+  const dx = swipeOffset.value;
+  const direction = dx < 0 ? "left" : dx > 0 ? "right" : null;
+  if (direction === null) return null;
+  const available = direction === "left" ? props.hasNext : props.hasPrevious;
+  if (!available) return null;
+  return {
+    direction,
+    label: direction === "left" ? "Next entry" : "Previous entry",
+    armed: swipeArmed.value === direction,
+    // How far along the commit distance the finger is, which is what the hint's
+    // weight follows: it says "you are halfway" before it says "release".
+    progress: Math.min(1, Math.abs(dx) / COMMIT_NAVIGATION),
+  };
 });
 
 // A new entry starts at its beginning. Post-render, so the measurement is of
@@ -266,12 +296,30 @@ defineExpose({ scrollByScreens });
         </div>
       </header>
       <!-- content_html is sanitized with ammonia in the Rust backend before storage -->
-      <article
-        ref="contentEl"
-        class="content"
-        v-html="entry.content_html"
-        @pointerdown="startDrag($event, { key: 'article' })"
-      ></article>
+      <!-- The hint is a picture of the gesture, so it is hidden from assistive
+           technology: the header's own previous and next buttons are what a
+           screen reader uses, and they say the same thing in words. -->
+      <div class="pane-body">
+        <article
+          ref="contentEl"
+          class="content"
+          v-html="entry.content_html"
+          @pointerdown="startDrag($event, { key: 'article' })"
+        ></article>
+        <div
+          v-if="swipeHint"
+          class="pane-swipe-hint"
+          :class="[swipeHint.direction, { armed: swipeHint.armed }]"
+          :style="{ '--swipe-progress': swipeHint.progress }"
+          aria-hidden="true"
+        >
+          <span class="pane-swipe-chip">
+            <template v-if="swipeHint.direction === 'right'">&#8249;</template>
+            <template v-else>&#8250;</template>
+          </span>
+          <span class="pane-swipe-label">{{ swipeHint.label }}</span>
+        </div>
+      </div>
     </template>
     <p v-else class="placeholder">Select an entry to read.</p>
   </section>
@@ -457,6 +505,59 @@ defineExpose({ scrollByScreens });
   /* Vertical scrolling stays native; the horizontal axis belongs to the entry
      swipe. Text selection is unaffected by `touch-action`. */
   touch-action: pan-y;
+}
+/* The article and the swipe's hint, wrapped so the hint covers the article and
+   not the header. The scroll port itself is untouched: a translated scroller is
+   a compositing and text-rendering hazard, so nothing moves the article. */
+.pane-body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.pane-swipe-hint {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0 1.25rem;
+  /* A picture of the gesture: it never intercepts the finger that is making it. */
+  pointer-events: none;
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: #1d5fc4;
+  /* Weight follows the finger, so "you are halfway" reads before "release". */
+  opacity: calc(0.3 + var(--swipe-progress, 0) * 0.7);
+}
+/* The hint sits in the direction the entry would come from, so the arrow is
+   where the reader is looking. */
+.pane-swipe-hint.left {
+  justify-content: flex-end;
+}
+.pane-swipe-hint.right {
+  justify-content: flex-start;
+}
+.pane-swipe-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  background: #e8f1ff;
+  font-size: 1.2rem;
+  line-height: 1;
+}
+/* Released now, this commits: the same filled-versus-tinted distinction the
+   row panels draw, so the two surfaces teach one vocabulary. */
+.pane-swipe-hint.armed {
+  opacity: 1;
+}
+.pane-swipe-hint.armed .pane-swipe-chip {
+  background: #1d5fc4;
+  color: #fff;
 }
 .content :deep(img),
 .content :deep(video),

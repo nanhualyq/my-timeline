@@ -15,8 +15,13 @@
  * - Nothing is claimed within the gutter the operating system reserves for its
  *   own edge gestures, or the system back action would stop working on a list
  *   full of rows.
- * - The commit distance scales with the surface, with a floor so a short row
- *   is not too easy to trigger and a ceiling so a wide one is not too far.
+ * - The commit distance is a property of the action, not of the surface alone:
+ *   the two default to a width-derived distance with a floor so a short row is
+ *   not too easy to trigger and a ceiling so a wide one is not too far, and a
+ *   surface whose action is cheap to get wrong may set a shorter one.
+ * - A drag reports itself as armed once its travel has reached the threshold of
+ *   the direction it is in, so a surface can say "releasing now commits" —
+ *   without it, two thresholds on one axis would just look unreliable.
  */
 
 import { onBeforeUnmount, ref, type Ref } from "vue";
@@ -37,6 +42,16 @@ export const COMMIT_RATIO = 0.4;
 export const COMMIT_MIN = 72;
 export const COMMIT_MAX = 160;
 
+/** The shortest distance that still reveals a legible trailing panel: `Unstar`
+ *  at the panel's size plus its padding. A surface that shows nothing while it
+ *  is dragged may go shorter — see `COMMIT_NAVIGATION`. */
+export const COMMIT_LABEL_MIN = 72;
+
+/** A finger-scale distance for a gesture that only navigates, and is therefore
+ *  undone by the same gesture in reverse. Deliberately not derived from the
+ *  surface's width: turning a page should not cost more on a tablet. */
+export const COMMIT_NAVIGATION = 64;
+
 /** Screen gutter left to the operating system's own edge gestures. */
 export const EDGE_GUTTER = 32;
 
@@ -54,13 +69,20 @@ export type DragPhase = "pending" | "ignored" | "dragging";
 
 export type DragDirection = "left" | "right";
 
+/** Travel that commits, per direction. Fixed when the press began, because the
+ *  surface it was measured on cannot change under the finger. */
+export interface CommitThresholds {
+  readonly left: number;
+  readonly right: number;
+}
+
 export interface DragState {
   readonly phase: DragPhase;
   /** Horizontal travel since the press began, signed: negative is leftward. */
   readonly dx: number;
   readonly dy: number;
-  /** Travel that commits, fixed when the press began. */
-  readonly commitAt: number;
+  /** Travel that commits each direction, fixed when the press began. */
+  readonly commitAt: CommitThresholds;
 }
 
 /** The travel that commits a drag on a surface `width` pixels wide. */
@@ -79,14 +101,22 @@ export function beginDrag(start: {
   viewportWidth: number;
   /** Gutter to leave the system; the default unless a surface needs more. */
   gutter?: number;
+  /** The distance that commits each direction, overriding the default. Only the
+   *  directions a surface names change; the rest keep `commitDistance`. */
+  commit?: (width: number) => Partial<CommitThresholds>;
 }): DragState {
   const gutter = start.gutter ?? EDGE_GUTTER;
   const inGutter = start.x < gutter || start.x > start.viewportWidth - gutter;
+  const fallback = commitDistance(start.width);
+  const chosen = start.commit?.(start.width) ?? {};
   return {
     phase: inGutter ? "ignored" : "pending",
     dx: 0,
     dy: 0,
-    commitAt: commitDistance(start.width),
+    commitAt: {
+      left: chosen.left ?? fallback,
+      right: chosen.right ?? fallback,
+    },
   };
 }
 
@@ -126,17 +156,27 @@ export function resolveDrag(
   return { ...state, dx, dy };
 }
 
-/** The action the drag would commit if released now, or null while undecided. */
+/** The direction the drag is in right now, or null while undecided. Says
+ *  nothing about whether releasing would commit — that is `armed` and
+ *  `releaseDrag`, because the two directions need not commit at the same
+ *  distance. */
 export function dragIntent(state: DragState): DragDirection | null {
   if (state.phase !== "dragging") return null;
   return state.dx < 0 ? "left" : "right";
 }
 
-/** What a release commits: a direction, or nothing for a short drag. */
-export function releaseDrag(state: DragState): DragDirection | null {
+/** The direction whose threshold the travel has reached: what a surface shows
+ *  as "releasing now commits". Null while undecided, and null for a drag that
+ *  is short of its own direction's distance. */
+export function armed(state: DragState): DragDirection | null {
   const intent = dragIntent(state);
   if (intent === null) return null;
-  return Math.abs(state.dx) >= state.commitAt ? intent : null;
+  return Math.abs(state.dx) >= state.commitAt[intent] ? intent : null;
+}
+
+/** What a release commits: a direction, or nothing for a short drag. */
+export function releaseDrag(state: DragState): DragDirection | null {
+  return armed(state);
 }
 
 /* --- The pull at the top of a list --------------------------------------- */
@@ -308,8 +348,11 @@ export interface HorizontalDragOptions {
   onCommit: (target: DragTarget, direction: DragDirection) => void;
   /** A motionless press, for the surface's own menu. */
   onLongPress?: (target: DragTarget) => void;
-  /** Gutter to leave the system; the reading pane doubles it. */
+  /** Gutter to leave the system; the reading pane leaves the row default. */
   gutter?: number;
+  /** The distance that commits each direction, where the default is wrong for
+   *  what the gesture does. See `COMMIT_LABEL_MIN` and `COMMIT_NAVIGATION`. */
+  commit?: (width: number) => Partial<CommitThresholds>;
   /** False on a pointer layout, where no drag is ever claimed. */
   enabled: () => boolean;
   /** Called whenever the drag itself starts or ends, for styling. */
@@ -324,6 +367,8 @@ export interface HorizontalDrag {
   offset: Ref<number>;
   /** True while a claimed drag is in progress. */
   dragging: Ref<boolean>;
+  /** The direction whose threshold the travel has reached, or null. */
+  armed: Ref<DragDirection | null>;
   /** Bind to the surface that should be draggable. */
   onPointerDown: (event: PointerEvent, target: DragTarget) => void;
 }
@@ -346,6 +391,7 @@ export function useHorizontalDrag(
   const activeKey = ref<string | number | null>(null);
   const offset = ref(0);
   const dragging = ref(false);
+  const armedDirection = ref<DragDirection | null>(null);
 
   let state: DragState | null = null;
   let target: DragTarget | null = null;
@@ -371,6 +417,7 @@ export function useHorizontalDrag(
     target = null;
     dragging.value = false;
     offset.value = 0;
+    armedDirection.value = null;
     activeKey.value = null;
   }
 
@@ -394,6 +441,7 @@ export function useHorizontalDrag(
       width,
       viewportWidth: screenWidth(),
       gutter: options.gutter,
+      commit: options.commit,
     });
 
     if (options.onLongPress) {
@@ -419,6 +467,7 @@ export function useHorizontalDrag(
     state = resolveDrag(state, { dx, dy });
     if (state.phase === "dragging") {
       offset.value = state.dx;
+      armedDirection.value = armed(state);
       if (!dragging.value) {
         dragging.value = true;
         if (target) options.onStart?.(target);
@@ -476,5 +525,5 @@ export function useHorizontalDrag(
     window.removeEventListener("click", onClick, true);
   });
 
-  return { activeKey, offset, dragging, onPointerDown };
+  return { activeKey, offset, dragging, armed: armedDirection, onPointerDown };
 }

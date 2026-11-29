@@ -68,6 +68,25 @@ async function dragRow(row: Element, dx: number) {
   await nextTick();
 }
 
+/** Give a row the width it has on a phone.
+ *
+ *  jsdom performs no layout, so `getBoundingClientRect()` reports a zero width
+ *  and the width-derived commit distance collapses to its floor. A test about
+ *  the rightward gesture must supply a width or it passes for the wrong reason. */
+function withWidth(row: Element, width: number) {
+  vi.spyOn(row, "getBoundingClientRect").mockReturnValue({
+    width,
+    height: 72,
+    top: 0,
+    left: 0,
+    right: width,
+    bottom: 72,
+    x: 0,
+    y: 0,
+    toJSON: () => ({}),
+  } as DOMRect);
+}
+
 async function mountApp(): Promise<VueWrapper> {
   backend = new FakeBackend({ entries: 12, feeds: 1 });
   harness.backend = backend;
@@ -115,6 +134,30 @@ afterEach(() => {
 });
 
 describe("row drags", () => {
+  it("stars an entry on a drag that is short for its own distance", async () => {
+    const wrapper = await mountApp();
+    const row = wrapper.findAll(".entry")[1];
+    const id = Number(row.attributes("data-entry-id"));
+    withWidth(row.element, 411);
+
+    // Well short of the 160 px a rightward drag needs, and past the 72 px the
+    // star needs: the two directions cost different amounts on purpose.
+    await dragRow(row.element, -80);
+
+    expect(backend.entries.find((e) => e.id === id)?.is_starred).toBe(true);
+  });
+
+  it("leaves the entries above alone on the same short drag, rightward", async () => {
+    const wrapper = await mountApp();
+    const row = wrapper.findAll(".entry")[2];
+    withWidth(row.element, 411);
+
+    await dragRow(row.element, 80);
+
+    expect(backend.countCalls("mark_read_many")).toBe(0);
+    expect(backend.entries.slice(0, 2).every((e) => !e.is_read)).toBe(true);
+  });
+
   it("stars an entry dragged leftward", async () => {
     const wrapper = await mountApp();
     const row = wrapper.findAll(".entry")[1];
@@ -205,6 +248,35 @@ describe("row drags", () => {
     expect(row.find(".swipe-panel.trailing").classes()).not.toContain("revealed");
 
     press(window, "pointerup", 400, 300);
+    await nextTick();
+  });
+
+  it("says when releasing would commit, per direction", async () => {
+    const wrapper = await mountApp();
+    const row = wrapper.findAll(".entry")[2];
+    withWidth(row.element, 411);
+
+    // Leftward: 80 px is past the star's own distance.
+    press(row.element, "pointerdown", 300, 300);
+    press(window, "pointermove", 220, 300);
+    await nextTick();
+    expect(row.find(".swipe-panel.trailing").classes()).toContain("armed");
+    press(window, "pointerup", 220, 300);
+    await nextTick();
+
+    // Rightward: the same 80 px is not past the mark-above distance, so the
+    // panel is revealed but explicitly not ready.
+    press(row.element, "pointerdown", 300, 300);
+    press(window, "pointermove", 380, 300);
+    await nextTick();
+    expect(row.find(".swipe-panel.leading").classes()).toContain("revealed");
+    expect(row.find(".swipe-panel.leading").classes()).not.toContain("armed");
+
+    press(window, "pointermove", 460, 300);
+    await nextTick();
+    expect(row.find(".swipe-panel.leading").classes()).toContain("armed");
+
+    press(window, "pointerup", 460, 300);
     await nextTick();
   });
 
@@ -501,6 +573,117 @@ describe("reading pane", () => {
     await swipe(wrapper, -200);
 
     expect(openEntryId(wrapper)).toBe(openId);
+  });
+
+  /** The direction hint the pane draws over the article, if it is drawing one. */
+  function hint(wrapper: VueWrapper) {
+    return pane(wrapper).find(".pane-swipe-hint");
+  }
+
+  it("shows the direction of the swipe and when releasing would commit", async () => {
+    const wrapper = await mountApp();
+    await openRow(wrapper, 3);
+    const openId = openEntryId(wrapper);
+    const content = wrapper.get(".content");
+
+    // Claimed, and travelling: the hint appears, and does not yet say "ready".
+    press(content.element, "pointerdown", 300, 300);
+    press(window, "pointermove", 270, 300);
+    await nextTick();
+    expect(hint(wrapper).exists()).toBe(true);
+    expect(hint(wrapper).classes()).toContain("left");
+    expect(hint(wrapper).classes()).not.toContain("armed");
+    expect(hint(wrapper).text()).toContain("Next entry");
+
+    // Past the commit distance: now it does.
+    press(window, "pointermove", 200, 300);
+    await nextTick();
+    expect(hint(wrapper).classes()).toContain("armed");
+
+    // Reversing within the same touch reverses the hint, and drops the ready
+    // state that belonged to the other direction.
+    press(window, "pointermove", 340, 300);
+    await nextTick();
+    expect(hint(wrapper).classes()).toContain("right");
+    expect(hint(wrapper).classes()).not.toContain("armed");
+    expect(hint(wrapper).text()).toContain("Previous entry");
+
+    press(window, "pointermove", 200, 300);
+    await nextTick();
+    expect(hint(wrapper).classes()).toContain("armed");
+
+    press(window, "pointerup", 200, 300);
+    await settleBurst();
+    expect(openEntryId(wrapper)).not.toBe(openId);
+  });
+
+  it("withdraws the hint when a short swipe commits nothing", async () => {
+    const wrapper = await mountApp();
+    await openRow(wrapper, 3);
+    const openId = openEntryId(wrapper);
+    const content = wrapper.get(".content");
+
+    press(content.element, "pointerdown", 300, 300);
+    press(window, "pointermove", 270, 300);
+    await nextTick();
+    expect(hint(wrapper).exists()).toBe(true);
+
+    press(window, "pointerup", 270, 300);
+    await settleBurst();
+
+    expect(hint(wrapper).exists()).toBe(false);
+    expect(openEntryId(wrapper)).toBe(openId);
+  });
+
+  it("withdraws the hint when the gesture is cancelled", async () => {
+    const wrapper = await mountApp();
+    await openRow(wrapper, 3);
+    const content = wrapper.get(".content");
+
+    press(content.element, "pointerdown", 300, 300);
+    press(window, "pointermove", 270, 300);
+    await nextTick();
+    expect(hint(wrapper).exists()).toBe(true);
+
+    // What the browser sends when it takes the gesture over to scroll.
+    press(window, "pointercancel", 270, 300);
+    await nextTick();
+
+    expect(hint(wrapper).exists()).toBe(false);
+  });
+
+  it("says nothing toward a direction with no entry in it", async () => {
+    const wrapper = await mountApp();
+    const rows = wrapper.findAll(".entry");
+    await openRow(wrapper, rows.length - 1);
+    const openId = openEntryId(wrapper);
+    const content = wrapper.get(".content");
+
+    press(content.element, "pointerdown", 300, 300);
+    press(window, "pointermove", 200, 300);
+    await nextTick();
+
+    // Nothing next, so nothing to promise: the header's disabled step button
+    // is what says so.
+    expect(hint(wrapper).exists()).toBe(false);
+
+    press(window, "pointerup", 200, 300);
+    await settleBurst();
+    expect(openEntryId(wrapper)).toBe(openId);
+  });
+
+  it("shows no direction on a vertical drag", async () => {
+    const wrapper = await mountApp();
+    await openRow(wrapper, 1);
+
+    press(wrapper.get(".content").element, "pointerdown", 300, 300);
+    press(window, "pointermove", 304, 420);
+    await nextTick();
+
+    expect(hint(wrapper).exists()).toBe(false);
+
+    press(window, "pointerup", 304, 420);
+    await settleBurst();
   });
 
   it("scrolls rather than switching on a vertical drag", async () => {
