@@ -1,0 +1,4 @@
+/build
+# The Tauri CLI copies the Kotlin plugin API in here at build time, the same way
+# it does under `gen/android/.tauri`.
+/.tauri

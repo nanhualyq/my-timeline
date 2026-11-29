@@ -1,0 +1,21 @@
+[package]
+name = "tauri-plugin-share"
+version = "0.1.0"
+description = "Hand text to the platform's own sharing interface (Android)."
+authors = ["you"]
+edition = "2024"
+license = "MIT"
+# `links` is what lets the Tauri CLI find this plugin's Android library module
+# when it regenerates `gen/android/tauri.settings.gradle`. It has to be unique in
+# the dependency graph; the crates.io crate of this name is a different project
+# (file sharing) and is deliberately not a dependency here.
+links = "tauri-plugin-share"
+publish = false
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

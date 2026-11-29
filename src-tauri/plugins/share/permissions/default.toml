@@ -1,0 +1,16 @@
+"$schema" = "schemas/schema.json"
+
+[default]
+description = """
+This permission set allows handing text to the platform's own sharing
+interface, so the reading screen can share an entry's link or its article
+text with another application.
+
+#### Granted Permissions
+
+Allows sharing text through the platform's sharing interface.
+"""
+
+permissions = [
+  "allow-share-text",
+]

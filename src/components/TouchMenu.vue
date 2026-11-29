@@ -16,6 +16,10 @@ defineProps<{
   /** What the menu acts on, so the sheet says which row it is about. */
   title: string;
   items: MenuItem[];
+  /** What this particular sheet is for, as its accessible name: a row's
+   *  actions and the reading screen's actions are the same component but not
+   *  the same menu. */
+  label: string;
 }>();
 
 const emit = defineEmits<{
@@ -39,7 +43,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="touch-menu-overlay" @click.self="emit('close')">
-    <div class="touch-menu" role="menu" aria-label="Entry actions">
+    <div class="touch-menu" role="menu" :aria-label="label">
       <p class="touch-menu-title">{{ title }}</p>
       <button
         v-for="item in items"
@@ -48,6 +52,7 @@ onBeforeUnmount(() => {
         role="menuitem"
         class="touch-menu-item"
         :class="{ danger: item.danger }"
+        :disabled="item.disabled"
         @click="emit('select', item.key)"
       >
         {{ item.label }}
@@ -70,6 +75,10 @@ onBeforeUnmount(() => {
 }
 .touch-menu {
   width: 100%;
+  /* A sheet, not a letterbox: on a tablet or a wide window it stops growing
+     past a comfortable menu width instead of running the full width. */
+  max-width: 32rem;
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
   gap: 0.15rem;
@@ -105,6 +114,12 @@ onBeforeUnmount(() => {
 }
 .touch-menu-item.danger {
   color: #c0392b;
+}
+/* An action this state cannot perform keeps its place, so the sheet does not
+   rearrange itself between two presses: it is shown, and it does nothing. */
+.touch-menu-item:disabled {
+  color: #aaa;
+  cursor: default;
 }
 .touch-menu-cancel {
   margin-top: 0.3rem;

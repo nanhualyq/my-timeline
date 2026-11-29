@@ -31,6 +31,9 @@ const emit = defineEmits<{
   /** The open entry's star, so starring does not require leaving the article. */
   toggleStar: [];
   openLink: [url: string];
+  /** The header's action control was activated: the application owns the menu
+   *  (and the sheet it is drawn in), so this only reports the request. */
+  openMenu: [];
   /** Narrow layout only: return to the entry list. */
   close: [];
   /** Previous or next entry, on a touch layout: a swipe to either side. */
@@ -158,7 +161,25 @@ onMounted(prepareMedia);
 // the ones the mount saw.
 watch(() => props.entry?.content_html, prepareMedia, { flush: "post" });
 
-defineExpose({ scrollByScreens });
+/**
+ * The article's text, as the reader is looking at it.
+ *
+ * `innerText` rather than anything derived from `content_html`: it is the
+ * rendered text, so paragraph, heading, list and `pre` boundaries are line
+ * breaks, `<br>` counts, and markup the screen hides (scripts, stylesheets,
+ * `display:none`) contributes nothing. That is what "share the article text"
+ * means, and it is why the pane — which owns the rendered element — is where
+ * the text is read, while the payload around it is assembled in `lib/share.ts`.
+ *
+ * Empty when the pane has not rendered, which cannot happen while the menu it
+ * is requested from is reachable.
+ */
+function articleText(): string {
+  const text = contentEl.value?.innerText;
+  return typeof text === "string" ? text : "";
+}
+
+defineExpose({ scrollByScreens, articleText });
 </script>
 
 <template>
@@ -215,8 +236,10 @@ defineExpose({ scrollByScreens });
         <div class="pane-actions">
           <!-- The visible form of what the swipe does, disabled at each end.
                The reading screen is the only place a touch reader can learn the
-               swipe exists. -->
-          <div v-if="props.touch" class="pane-steps">
+               swipe exists — so a wide touch layout keeps them as shortcuts,
+               while a narrow header leaves that job to the swipe's own hint and
+               to the menu, where one more control would not fit. -->
+          <div v-if="props.touch && !props.narrow" class="pane-steps">
             <button
               type="button"
               class="btn step touch-target"
@@ -237,8 +260,10 @@ defineExpose({ scrollByScreens });
             </button>
           </div>
           <!-- On every layout: the pane is where an article is actually read,
-               so its star should not require going back to the list. Both
-               toggles are drawn as glyphs alone, the way a row draws its star. -->
+               so its star should not require going back to the list — and so it
+               is the one article action that stays in the header rather than
+               moving into the menu. Drawn as a glyph alone, the way a row draws
+               its star. -->
           <button
             type="button"
             class="icon-toggle star-toggle"
@@ -253,8 +278,10 @@ defineExpose({ scrollByScreens });
           <!-- Read state as a glyph: an open eye once the entry is read, struck
                through while it is unread. The accessible name says what
                activating it does, so the control claims no pressed state and
-               needs no text label. -->
+               needs no text label. A wide layout keeps it inline; the narrow
+               header folds it into the menu below. -->
           <button
+            v-if="!props.narrow"
             type="button"
             class="icon-toggle read-toggle"
             :class="{ 'touch-target': props.touch }"
@@ -293,11 +320,26 @@ defineExpose({ scrollByScreens });
               <path d="m2 2 20 20" />
             </svg>
           </button>
+          <!-- The rest of the pane's actions. One control on every layout: on a
+               narrow header a fifth button would leave the feed-and-date line
+               unreadable, and on a wide one this is where sharing is reachable
+               at all. The name is the menu's, not the glyph's. -->
+          <button
+            type="button"
+            class="icon-toggle menu-toggle"
+            :class="{ 'touch-target': props.touch }"
+            aria-label="Entry actions"
+            aria-haspopup="menu"
+            title="Entry actions"
+            @click="emit('openMenu')"
+          >
+            <span aria-hidden="true">&#8943;</span>
+          </button>
         </div>
       </header>
       <!-- content_html is sanitized with ammonia in the Rust backend before storage -->
       <!-- The hint is a picture of the gesture, so it is hidden from assistive
-           technology: the header's own previous and next buttons are what a
+           technology: the action menu's previous and next items are what a
            screen reader uses, and they say the same thing in words. -->
       <div class="pane-body">
         <article

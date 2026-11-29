@@ -399,6 +399,9 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
+        // Android's WebView has no `navigator.share`, so the reading screen's
+        // share actions reach `Intent.ACTION_SEND` through this one.
+        .plugin(tauri_plugin_share::init())
         .setup(|app| {
             let data_dir = app
                 .path()

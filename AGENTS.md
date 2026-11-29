@@ -184,6 +184,20 @@ until you rerun it or reinstall a `build` APK. A locally patched `tauri-cli`
 `cargo-tauri android dev`) also works but is more work; the proper fix is
 upstream: treat an empty value as booted, or check `sys.boot_completed`.
 
+**One Android library in this repo is ours: `src-tauri/plugins/share`.** It is a
+Tauri mobile plugin (a Kotlin `@Command` building `Intent.ACTION_SEND`, plus a
+Rust stub for every non-Android target), and it exists because Android's WebView
+has no `navigator.share` — measured here, `typeof navigator.share` is
+`undefined` in the app's own webview. It needs no hand edits under
+`src-tauri/gen/android`: the CLI rebuilds `gen/android/tauri.settings.gradle`
+from the dependency graph (that file is gitignored), so the workspace member in
+`src-tauri/Cargo.toml` is what puts `include ':tauri-plugin-share'` there. The
+first `tauri android build` after adding or changing it is a Gradle sync on top
+of the Rust cross-build, so it takes a couple of minutes longer than an APK
+rebuild with the plugin already in place. Its `android/build.gradle.kts` pins
+`compileSdk 37` / `minSdk 24` to the app module on purpose: a mismatch fails in
+Gradle, not in Rust, which is a much less obvious error.
+
 ### Desktop: `npm run dev`, driven by hand or by CDP
 
 ```bash

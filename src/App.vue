@@ -65,6 +65,12 @@ import { useViewport, useMediaQuery, HOVER_MEDIA_QUERY } from "./lib/viewport";
 import { createBackStack, type BackStack } from "./lib/back-stack";
 import { installBackHandler } from "./lib/android-back";
 import { isAndroid } from "./lib/platform";
+import {
+  share,
+  sharePayload,
+  shareSupported,
+  type ShareKind,
+} from "./lib/share";
 import type { MenuItem } from "./lib/menu";
 
 /** Entries per batch. A constant: the app has no settings persistence, and
@@ -111,6 +117,10 @@ const loadError = ref<string | null>(null);
 const editingFeed = ref<Feed | null>(null);
 /** The row whose long-press menu is open, and where it sits in the list. */
 const menuRow = ref<{ entry: EntryListItem; index: number } | null>(null);
+/** The reading screen's action menu is open. One sheet at a time: the row menu
+ *  and the pane menu are never both reachable, and both are the same layer for
+ *  the platform's back action. */
+const paneMenu = ref(false);
 const settingsOpen = ref(false);
 const helpOpen = ref(false);
 
@@ -187,6 +197,9 @@ function closeDrawer() {
  */
 function closeReader() {
   readerOpen.value = false;
+  // A sheet left open over a screen that is going away would be stranded: the
+  // two menus are layers of the reading screen, not of the application.
+  paneMenu.value = false;
   const id = selectedEntryId.value;
   if (id === null) return;
   void nextTick(() => listRef.value?.revealEntry(id));
@@ -244,6 +257,93 @@ function chooseRowMenu(key: string) {
   else if (key === "mark-above") markAboveRead(row.index);
 }
 
+/* --- The reading pane's action menu -------------------------------------- */
+
+/**
+ * The reading screen's actions, in one sheet.
+ *
+ * On a narrow viewport the header has room for a title, a star and one control;
+ * on a wide one the same menu is how a touch layout reaches sharing at all. The
+ * item list is the same either way — only what is drawn inline differs — because
+ * a list that changed shape between layouts would be two menus to keep in step.
+ *
+ * Share items appear only where the platform can share: an offer the application
+ * cannot honour is worse than no offer. The ends of the list keep their items and
+ * mark them unavailable, so the sheet does not rearrange itself between entries.
+ */
+const paneMenuItems = computed<MenuItem[]>(() => {
+  const entry = selectedEntry.value;
+  if (!entry) return [];
+
+  const items: MenuItem[] = [];
+  if (shareSupported()) {
+    // An entry with no link has no link to share; its text still can be.
+    if (entry.link) items.push({ key: "share-link", label: "Share link" });
+    items.push({ key: "share-article", label: "Share article text" });
+  }
+  items.push({
+    key: "read",
+    label: entry.is_read ? "Mark entry unread" : "Mark entry read",
+  });
+  items.push({
+    key: "previous",
+    label: "Previous entry",
+    disabled: !hasPreviousEntry.value,
+  });
+  items.push({
+    key: "next",
+    label: "Next entry",
+    disabled: !hasNextEntry.value,
+  });
+  return items;
+});
+
+function openPaneMenu() {
+  if (!selectedEntry.value) return;
+  paneMenu.value = true;
+}
+
+function closePaneMenu() {
+  paneMenu.value = false;
+}
+
+/**
+ * What a share would carry, read at the moment the reader asks for one.
+ *
+ * The article's text comes from the pane, which is the only thing that has the
+ * rendered article; everything else it needs the application already holds.
+ */
+function paneShareSource() {
+  return {
+    title: selectedEntry.value?.title ?? "",
+    link: selectedEntry.value?.link ?? null,
+    text: paneRef.value?.articleText() ?? "",
+  };
+}
+
+async function shareFromPane(kind: ShareKind) {
+  const payload = sharePayload(kind, paneShareSource());
+  if (!payload) return;
+  try {
+    await share(payload);
+  } catch {
+    // The reading screen is deliberately unchanged by a failed share: there is
+    // nothing here the reader could act on, and losing the article would be a
+    // worse outcome than a share that did not happen.
+  }
+}
+
+function choosePaneMenu(key: string) {
+  const entry = selectedEntry.value;
+  paneMenu.value = false;
+  if (!entry) return;
+  if (key === "share-link") void shareFromPane("link");
+  else if (key === "share-article") void shareFromPane("article");
+  else if (key === "read") toggleRead();
+  else if (key === "previous") stepEntry(-1);
+  else if (key === "next") stepEntry(1);
+}
+
 /**
  * Crossing the breakpoint has to reconcile the narrow-only state, in one
  * place: a drawer has nowhere to overlay in the wide layout, while an open
@@ -267,7 +367,7 @@ const openLayers = computed<string[]>(() => {
   const layers: string[] = [];
   if (narrow.value && drawerOpen.value) layers.push("drawer");
   if (narrow.value && readerOpen.value) layers.push("reader");
-  if (menuRow.value) layers.push("menu");
+  if (menuRow.value || paneMenu.value) layers.push("menu");
   if (settingsOpen.value || editingFeed.value !== null || helpOpen.value) {
     layers.push("dialog");
   }
@@ -282,8 +382,9 @@ function closeTopLayer() {
     helpOpen.value = false;
     return;
   }
-  if (menuRow.value) {
+  if (menuRow.value || paneMenu.value) {
     menuRow.value = null;
+    paneMenu.value = false;
     return;
   }
   if (narrow.value && readerOpen.value) {
@@ -1580,6 +1681,7 @@ onBeforeUnmount(() => {
       @toggle-read="toggleRead"
       @toggle-star="toggleStarOpenEntry"
       @open-link="openLink"
+      @open-menu="openPaneMenu"
       @close="closeReader"
       @previous="stepEntry(-1)"
       @next="stepEntry(1)"
@@ -1603,9 +1705,18 @@ onBeforeUnmount(() => {
     <TouchMenu
       v-if="menuRow"
       :title="menuRow.entry.title"
+      label="Row actions"
       :items="menuItems"
       @select="chooseRowMenu"
       @close="closeRowMenu"
+    />
+    <TouchMenu
+      v-if="paneMenu && selectedEntry"
+      :title="selectedEntry.title"
+      label="Entry actions"
+      :items="paneMenuItems"
+      @select="choosePaneMenu"
+      @close="closePaneMenu"
     />
     <!-- One stacked region for both reports, so a batch mark's undo offer and
          a refresh's progress can never cover each other. -->

@@ -5,6 +5,7 @@ import App from "../App.vue";
 import EntryList from "../components/EntryList.vue";
 import ReadingPane from "../components/ReadingPane.vue";
 import Sidebar from "../components/Sidebar.vue";
+import TouchMenu from "../components/TouchMenu.vue";
 import type { Entry } from "../api";
 import {
   FakeBackend,
@@ -554,6 +555,29 @@ describe("android back bridge", () => {
     expect(sidebar(wrapper).isVisible()).toBe(false);
 
     expect(pageBack()).toBe(false);
+  });
+
+  it("closes the reading screen's action menu before the screen", async () => {
+    android();
+    const wrapper = await mountApp();
+    await wrapper.get(".entry").trigger("click");
+    await flush();
+
+    await pane(wrapper).get(".menu-toggle").trigger("click");
+    await nextTick();
+    expect(wrapper.findComponent(TouchMenu).exists()).toBe(true);
+
+    // The sheet is the topmost layer, so it goes first and the article stays.
+    expect(pageBack()).toBe(true);
+    await nextTick();
+    expect(wrapper.findComponent(TouchMenu).exists()).toBe(false);
+    expect(pane(wrapper).isVisible()).toBe(true);
+
+    expect(pageBack()).toBe(true);
+    await nextTick();
+    await flush();
+    expect(pane(wrapper).isVisible()).toBe(false);
+    expect(list(wrapper).isVisible()).toBe(true);
   });
 
   it("reports nothing to close on the wide layout", async () => {

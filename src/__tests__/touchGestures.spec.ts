@@ -111,9 +111,34 @@ function openEntryId(wrapper: VueWrapper): number {
   return entry.id;
 }
 
-/** The pane's read toggle: a glyph and an accessible name, no visible label. */
-function readToggle(wrapper: VueWrapper) {
-  return pane(wrapper).get(".read-toggle");
+/** The pane's own menu, opened from the header's control. The read toggle and
+ *  the previous/next steps live here on a narrow viewport, so every case that
+ *  reaches them opens this first. */
+async function openPaneMenu(wrapper: VueWrapper) {
+  await pane(wrapper).get(".menu-toggle").trigger("click");
+  await nextTick();
+  return wrapper.get(".touch-menu");
+}
+
+/** The menu's item whose label names the given action, e.g. "Next entry". */
+function menuItem(wrapper: VueWrapper, label: RegExp | string) {
+  const item = wrapper
+    .findAll(".touch-menu-item")
+    .find((candidate) =>
+      typeof label === "string"
+        ? candidate.text() === label
+        : label.test(candidate.text()),
+    );
+  if (!item) {
+    throw new Error(`no menu item matching ${label}`);
+  }
+  return item;
+}
+
+/** The open entry's read state, as the menu states it. */
+async function readState(wrapper: VueWrapper): Promise<string> {
+  await openPaneMenu(wrapper);
+  return menuItem(wrapper, /^Mark entry (read|unread)$/).text();
 }
 
 beforeEach(() => {
@@ -430,32 +455,35 @@ describe("reading pane", () => {
   it("leaves the read state alone when starring", async () => {
     const wrapper = await mountApp();
     await openRow(wrapper, 1);
-    expect(readToggle(wrapper).attributes("aria-label")).toBe("Mark entry unread");
+    expect(await readState(wrapper)).toBe("Mark entry unread");
+    await nextTick();
 
     await pane(wrapper).get(".star-toggle").trigger("click");
     await flush();
 
     // Still read, so still offering to undo that.
-    expect(readToggle(wrapper).attributes("aria-label")).toBe("Mark entry unread");
+    expect(await readState(wrapper)).toBe("Mark entry unread");
   });
 
-  it("marks the open entry read and unread from the icon toggle", async () => {
+  it("marks the open entry read and unread from the menu", async () => {
     const wrapper = await mountApp();
     await openRow(wrapper, 1);
     const openId = openEntryId(wrapper);
     expect(backend.entries.find((e) => e.id === openId)?.is_read).toBe(true);
 
-    await readToggle(wrapper).trigger("click");
+    await openPaneMenu(wrapper);
+    await menuItem(wrapper, "Mark entry unread").trigger("click");
     await flush();
 
     expect(backend.entries.find((e) => e.id === openId)?.is_read).toBe(false);
-    expect(readToggle(wrapper).attributes("aria-label")).toBe("Mark entry read");
+    expect(wrapper.findComponent(TouchMenu).exists()).toBe(false);
+    expect(await readState(wrapper)).toBe("Mark entry read");
 
-    await readToggle(wrapper).trigger("click");
+    await menuItem(wrapper, "Mark entry read").trigger("click");
     await flush();
 
     expect(backend.entries.find((e) => e.id === openId)?.is_read).toBe(true);
-    expect(readToggle(wrapper).attributes("aria-label")).toBe("Mark entry unread");
+    expect(await readState(wrapper)).toBe("Mark entry unread");
   });
 
   it("opens the original article from the title", async () => {
@@ -498,11 +526,13 @@ describe("reading pane", () => {
     for (const label of ["Open original", "Mark read", "Mark unread"]) {
       expect(text).not.toContain(label);
     }
-    // Everything the action group holds is an icon: the step buttons and the
-    // two toggles. The navigation steps are the only boxed controls left.
+    // A narrow header holds two glyphs and nothing else: the star, which is the
+    // one action worth a permanent place, and the control that opens the menu
+    // the rest of them moved to.
     const actions = pane(wrapper).get(".pane-actions");
-    expect(actions.findAll(".btn").length).toBe(2);
+    expect(actions.findAll("button").length).toBe(2);
     expect(actions.findAll(".icon-toggle").length).toBe(2);
+    expect(actions.findAll(".btn").length).toBe(0);
   });
 
   it("still stars an entry whose row is no longer loaded", async () => {
@@ -702,34 +732,183 @@ describe("reading pane", () => {
   it("offers stepped navigation and disables it at each end", async () => {
     const wrapper = await mountApp();
 
-    // The newest entry: nothing before it.
+    // The newest entry: nothing before it. The narrow header draws no steps, so
+    // the menu is where their availability is stated.
     await openRow(wrapper, 0);
-    expect(
-      pane(wrapper).get('[aria-label="Previous entry"]').attributes("disabled"),
-    ).toBeDefined();
-    expect(
-      pane(wrapper).get('[aria-label="Next entry"]').attributes("disabled"),
-    ).toBeUndefined();
+    await openPaneMenu(wrapper);
+    expect(menuItem(wrapper, "Previous entry").attributes("disabled")).toBeDefined();
+    expect(menuItem(wrapper, "Next entry").attributes("disabled")).toBeUndefined();
 
     // The oldest loaded row, with nothing further to load.
     await openRow(wrapper, wrapper.findAll(".entry").length - 1);
+    await openPaneMenu(wrapper);
+    expect(menuItem(wrapper, "Next entry").attributes("disabled")).toBeDefined();
     expect(
-      pane(wrapper).get('[aria-label="Next entry"]').attributes("disabled"),
-    ).toBeDefined();
-    expect(
-      pane(wrapper).get('[aria-label="Previous entry"]').attributes("disabled"),
+      menuItem(wrapper, "Previous entry").attributes("disabled"),
     ).toBeUndefined();
   });
 
-  it("moves to the next entry from the step control", async () => {
+  it("stays put when an unavailable item is chosen", async () => {
+    const wrapper = await mountApp();
+    // The newest entry: there is no previous entry to move to.
+    await openRow(wrapper, 0);
+    const openId = openEntryId(wrapper);
+    await openPaneMenu(wrapper);
+
+    // The item is drawn unavailable, which is what stops a finger activating it;
+    // this asserts the second half of the guard — that the action itself would
+    // not move the cursor off the end if it arrived anyway.
+    expect(menuItem(wrapper, "Previous entry").attributes("disabled")).toBeDefined();
+    wrapper.findComponent(TouchMenu).vm.$emit("select", "previous");
+    await settleBurst();
+
+    expect(openEntryId(wrapper)).toBe(openId);
+  });
+
+  it("moves to the next entry from the menu", async () => {
     const wrapper = await mountApp();
     await openRow(wrapper, 1);
     const nextId = list(wrapper).props("entries")[2].id;
 
-    await pane(wrapper).get('[aria-label="Next entry"]').trigger("click");
+    await openPaneMenu(wrapper);
+    await menuItem(wrapper, "Next entry").trigger("click");
     await settleBurst();
 
     expect(openEntryId(wrapper)).toBe(nextId);
+    expect(wrapper.findComponent(TouchMenu).exists()).toBe(false);
+  });
+
+  it("keeps the step controls on a wide touch layout", async () => {
+    viewport.set({ narrow: false, coarseNarrow: false, coarse: true });
+    const wrapper = await mountApp();
+    await openRow(wrapper, 1);
+
+    // A wide layout has the room, so the shortcuts survive beside the menu that
+    // also carries them.
+    expect(pane(wrapper).find(".pane-steps").exists()).toBe(true);
+    expect(pane(wrapper).find(".read-toggle").exists()).toBe(true);
+    expect(pane(wrapper).find(".menu-toggle").exists()).toBe(true);
+  });
+
+  /**
+   * The share actions are the reason the menu exists, and the ones this
+   * machine cannot otherwise reach: `navigator.share` does not exist here (see
+   * `lib/share.ts`), so what is asserted is the payload handed to the native
+   * command — the only part of the trip a test can see.
+   */
+  describe("sharing", () => {
+    function android() {
+      vi.stubGlobal("navigator", {
+        userAgent:
+          "Mozilla/5.0 (Linux; Android 16; Medium_Phone_API_37.0) " +
+          "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Mobile Safari/537.36",
+      });
+    }
+
+    function shareCalls() {
+      return backend.calls.filter((call) => call.cmd === "plugin:share|share_text");
+    }
+
+    it("offers both shares above the reading actions", async () => {
+      android();
+      const wrapper = await mountApp();
+      await openRow(wrapper, 1);
+
+      await openPaneMenu(wrapper);
+
+      expect(
+        wrapper.findAll(".touch-menu-item").map((item) => item.text()),
+      ).toEqual([
+        "Share link",
+        "Share article text",
+        "Mark entry unread",
+        "Previous entry",
+        "Next entry",
+      ]);
+      // The sheet names the entry it acts on and says which menu it is.
+      expect(wrapper.get(".touch-menu").attributes("aria-label")).toBe(
+        "Entry actions",
+      );
+    });
+
+    it("shares the link as the URL alone", async () => {
+      android();
+      const wrapper = await mountApp();
+      await openRow(wrapper, 1);
+      const openId = openEntryId(wrapper);
+      const entry = backend.entries.find((e) => e.id === openId)!;
+
+      await openPaneMenu(wrapper);
+      await menuItem(wrapper, "Share link").trigger("click");
+      await flush();
+
+      expect(shareCalls()).toEqual([
+        {
+          cmd: "plugin:share|share_text",
+          args: { subject: entry.title, text: entry.link },
+        },
+      ]);
+      // The share is not an edit: the sheet is gone and the entry unchanged.
+      expect(wrapper.findComponent(TouchMenu).exists()).toBe(false);
+      expect(backend.entries.find((e) => e.id === openId)?.is_read).toBe(true);
+      expect(openEntryId(wrapper)).toBe(openId);
+    });
+
+    it("shares the article's text with its title and URL", async () => {
+      android();
+      const wrapper = await mountApp();
+      await openRow(wrapper, 1);
+      const openId = openEntryId(wrapper);
+      const entry = backend.entries.find((e) => e.id === openId)!;
+
+      // jsdom implements no `innerText` at all, so the rendered article is
+      // stubbed: what this case proves is that the pane reads *that* property
+      // and passes it through untouched, not how Chromium computes it (that
+      // measurement is on the device).
+      Object.defineProperty(wrapper.get(".content").element, "innerText", {
+        value: "First paragraph.\n\nSecond paragraph.",
+      });
+
+      await openPaneMenu(wrapper);
+      await menuItem(wrapper, "Share article text").trigger("click");
+      await flush();
+
+      expect(shareCalls()[0].args).toEqual({
+        subject: entry.title,
+        text: `${entry.title}\n\nFirst paragraph.\n\nSecond paragraph.\n\n${entry.link}`,
+      });
+    });
+
+    it("omits the link share for an entry with no link", async () => {
+      android();
+      const wrapper = await mountApp();
+      const target = list(wrapper).props("entries")[1];
+      backend.entries.find((e) => e.id === target.id)!.link = null;
+      await openRow(wrapper, 1);
+
+      await openPaneMenu(wrapper);
+
+      expect(menuItem(wrapper, "Share article text").exists()).toBe(true);
+      expect(
+        wrapper.findAll(".touch-menu-item").some((item) => item.text() === "Share link"),
+      ).toBe(false);
+    });
+
+    it("offers no share action where the platform cannot share", async () => {
+      // The default jsdom user agent is a desktop one: there is no sharing
+      // interface behind the command, so the menu must not pretend otherwise.
+      const wrapper = await mountApp();
+      await openRow(wrapper, 1);
+
+      await openPaneMenu(wrapper);
+
+      const labels = wrapper.findAll(".touch-menu-item").map((item) => item.text());
+      expect(labels).toEqual([
+        "Mark entry unread",
+        "Previous entry",
+        "Next entry",
+      ]);
+    });
   });
 
   it("does not offer the steps on a pointer layout", async () => {
