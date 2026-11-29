@@ -15,6 +15,15 @@
 # geometry regardless of the ini. See the Android section of AGENTS.md.
 set -euo pipefail
 
+# These scripts drive the Windows SDK (LOCALAPPDATA, cygpath, junctions, Win32
+# window calls), so WSL's bash cannot run them — `npm run …` goes through
+# scripts/run-bash.mjs for exactly that reason. Say so instead of letting `set -u`
+# report `LOCALAPPDATA: unbound variable`.
+if [ -z "${LOCALAPPDATA:-}" ]; then
+  echo "LOCALAPPDATA is unset: run this from Git Bash on Windows (or npm run …, which finds it for you)" >&2
+  exit 1
+fi
+
 avd="${AVD_NAME:-Medium_Phone_API_37.0}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$LOCALAPPDATA/Android/Sdk}}"

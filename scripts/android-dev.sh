@@ -9,6 +9,15 @@
 #   npm run android:dev:shim            # or: ./scripts/android-dev.sh --no-watch
 set -euo pipefail
 
+# These scripts drive the Windows SDK (LOCALAPPDATA, cygpath, junctions, Win32
+# window calls), so WSL's bash cannot run them — `npm run …` goes through
+# scripts/run-bash.mjs for exactly that reason. Say so instead of letting `set -u`
+# report `LOCALAPPDATA: unbound variable`.
+if [ -z "${LOCALAPPDATA:-}" ]; then
+  echo "LOCALAPPDATA is unset: run this from Git Bash on Windows (or npm run …, which finds it for you)" >&2
+  exit 1
+fi
+
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 shadow="${ANDROID_SDK_SHIM:-$LOCALAPPDATA/android-sdk-shim}"
 

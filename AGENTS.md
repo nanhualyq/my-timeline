@@ -128,6 +128,14 @@ connected, sets up/refreshes the shadow SDK, exports `ANDROID_HOME` to it and
 bare CLI, so it still hangs here — and would let the CLI launch the emulator
 itself, with the auto-scaled off-screen window described above.
 
+Both npm entries go through `scripts/run-bash.mjs`, which resolves *Git* Bash by
+absolute path. npm runs scripts with `cmd.exe`, so a bare `bash` is whatever PATH
+says: `C:\Windows\System32\bash.exe` is the WSL launcher, and when System32
+precedes Git's `bin` the script runs as Linux bash, where `LOCALAPPDATA`,
+`cygpath` and Win32 junctions do not exist (`LOCALAPPDATA: unbound variable`).
+Set `GIT_BASH` to point at another `bash.exe`, `RUN_BASH_VERBOSE=1` to see which
+one is used.
+
 `scripts/android-sdk-shim.sh` compiles `scripts/adb-shim` (a Rust `adb` wrapper)
 and lays out that shadow SDK: `platform-tools` is a real directory holding the
 real binary as `adb-real.exe` plus the shim as `adb.exe`, and every other
