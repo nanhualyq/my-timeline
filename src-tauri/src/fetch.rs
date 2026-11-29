@@ -1,5 +1,6 @@
 use crate::db;
 use crate::rowdetail;
+use crate::sanitize;
 use chrono::Utc;
 use feed_rs::parser as feed_parser;
 use rusqlite::Connection;
@@ -161,7 +162,9 @@ pub fn parse_feed(bytes: &[u8]) -> Result<ParsedFeed, String> {
                 .and_then(|c| c.body.clone())
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| summary_html.clone());
-            let content_html = ammonia::clean(&raw);
+            // One policy for every ingest path: media allowlist, `srcset`, and
+            // the `http`→`https` upgrade a release Android build needs.
+            let content_html = sanitize::entry_html(&raw);
             // A summary is literally an abstract, so it makes the better snippet;
             // content is only the fallback when the feed offers none.
             let excerpt = {
@@ -305,6 +308,40 @@ mod tests {
         let second = &parsed.entries[1];
         assert_eq!(second.guid, "https://fixture.example/2", "guid falls back to link");
         assert!(second.published_at.is_none());
+    }
+
+    const MEDIA_FIXTURE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Media Feed</title>
+    <link>https://media.example/</link>
+    <item>
+      <title>Clip</title>
+      <link>https://media.example/1</link>
+      <guid isPermaLink="false">m-1</guid>
+      <description>&lt;p&gt;&lt;img src="http://img.example/shot.jpg"&gt;&lt;video autoplay&gt;&lt;source src="https://cdn.example/t.webm" type="video/webm"&gt;&lt;/video&gt;&lt;/p&gt;</description>
+    </item>
+  </channel>
+</rss>"#;
+
+    #[test]
+    fn ingest_keeps_a_feeds_media_and_upgrades_its_http_resources() {
+        let parsed = parse_feed(MEDIA_FIXTURE.as_bytes()).unwrap();
+        let entry = &parsed.entries[0];
+        let html = &entry.content_html;
+        assert!(html.contains("<video"), "{html}");
+        assert!(
+            html.contains(r#"<source src="https://cdn.example/t.webm" type="video/webm">"#),
+            "{html}"
+        );
+        assert!(html.contains(r#"src="https://img.example/shot.jpg"#), "{html}");
+        assert!(!html.contains("autoplay"), "{html}");
+        // The row cover is derived through the same rule, so a feed that still
+        // points at `http` does not leave a cleartext cover in the list either.
+        assert_eq!(
+            entry.image_url.as_deref(),
+            Some("https://img.example/shot.jpg")
+        );
     }
 
     const DETAIL_FIXTURE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>

@@ -164,6 +164,11 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     // touches rows whose excerpt is still NULL, so it self-terminates and is
     // safe to call on every open.
     backfill_row_details(conn)?;
+    // Entries stored before the resource-URL policy existed cannot be repaired
+    // by re-fetching (the raw feed HTML was never kept), so their stored URLs
+    // are upgraded in place once. Guarded by `app_meta`, not by a condition on
+    // the rows: the work is a full pass over the stored HTML.
+    upgrade_stored_media_urls(conn)?;
     Ok(())
 }
 
@@ -923,6 +928,50 @@ pub fn upsert_entry(
         ],
     )?;
     Ok(())
+}
+
+/// Key in `app_meta` marking the one-time upgrade of stored resource URLs.
+const MEDIA_URLS_UPGRADED: &str = "media_urls_upgraded";
+
+/// Upgrade the resource URLs of entries stored before `sanitize` started doing
+/// it: `http` images, `srcset` candidates, media sources and covers become
+/// `https`, so an entry stored earlier renders on a release Android build.
+///
+/// Only rows that still hold an upgradable URL are parsed, and a row is written
+/// back only when the result differs, so this is a single bounded pass.
+fn upgrade_stored_media_urls(conn: &Connection) -> Result<usize, rusqlite::Error> {
+    if meta_get(conn, MEDIA_URLS_UPGRADED)?.is_some() {
+        return Ok(0);
+    }
+    let rows: Vec<(i64, String, Option<String>)> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, content_html, image_url FROM entries
+             WHERE content_html LIKE '%http://%' OR image_url LIKE 'http://%'",
+        )?;
+        let mapped = stmt.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))
+        })?;
+        mapped.collect::<Result<Vec<_>, _>>()?
+    };
+    let mut changed = 0usize;
+    let tx = conn.unchecked_transaction()?;
+    for (id, content_html, image_url) in &rows {
+        let upgraded_html = crate::sanitize::entry_html(content_html);
+        let upgraded_image = image_url
+            .as_deref()
+            .map(|url| crate::sanitize::upgrade_url(url).into_owned());
+        if &upgraded_html == content_html && upgraded_image.as_deref() == image_url.as_deref() {
+            continue;
+        }
+        tx.execute(
+            "UPDATE entries SET content_html = ?1, image_url = ?2 WHERE id = ?3",
+            params![upgraded_html, upgraded_image, id],
+        )?;
+        changed += 1;
+    }
+    tx.commit()?;
+    meta_set(conn, MEDIA_URLS_UPGRADED, "1")?;
+    Ok(changed)
 }
 
 /// Derive `excerpt` and `image_url` for entries that predate those columns,
@@ -1826,6 +1875,80 @@ mod tests {
 
         // Second run finds nothing left to do.
         assert_eq!(backfill_row_details(&conn).unwrap(), 0);
+    }
+
+    #[test]
+    fn stored_resource_urls_are_upgraded_once_without_touching_reading_state() {
+        let conn = open_memory().unwrap();
+        let f = insert_feed(&conn, "urls");
+        insert_entry(
+            &conn,
+            f,
+            "g1",
+            "Old",
+            None,
+            "<p><a href=\"http://link.example/post\">p</a><img src=\"http://img.example/a.jpg\"><video><source src=\"http://cdn.example/t.webm\"></video></p>",
+            Some("2026-01-01T00:00:00Z"),
+        )
+        .unwrap();
+        insert_entry(
+            &conn,
+            f,
+            "g2",
+            "Already secure",
+            None,
+            "<p><img src=\"https://img.example/b.jpg\"></p>",
+            None,
+        )
+        .unwrap();
+        conn.execute("UPDATE entries SET image_url = 'http://img.example/a.jpg' WHERE id = 1", [])
+            .unwrap();
+        set_read(&conn, 1, true).unwrap();
+        set_starred(&conn, 1, true).unwrap();
+        // The marker is written on every open, so clear it: these rows now look
+        // exactly like an entry stored before the policy existed.
+        conn.execute(
+            "DELETE FROM app_meta WHERE key = ?1",
+            params![MEDIA_URLS_UPGRADED],
+        )
+        .unwrap();
+        let untouched: String = conn
+            .query_row("SELECT content_html FROM entries WHERE id = 2", [], |r| r.get(0))
+            .unwrap();
+
+        assert_eq!(upgrade_stored_media_urls(&conn).unwrap(), 1);
+
+        let html: String = conn
+            .query_row("SELECT content_html FROM entries WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert!(html.contains(r#"src="https://img.example/a.jpg""#), "{html}");
+        assert!(html.contains(r#"src="https://cdn.example/t.webm""#), "{html}");
+        assert!(
+            html.contains(r#"href="http://link.example/post""#),
+            "link targets are the reader's business, not this pass's: {html}"
+        );
+        let image: Option<String> = conn
+            .query_row("SELECT image_url FROM entries WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(image.as_deref(), Some("https://img.example/a.jpg"));
+        assert_eq!(
+            conn.query_row("SELECT content_html FROM entries WHERE id = 2", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap(),
+            untouched,
+            "a row with nothing to upgrade is not rewritten"
+        );
+        let rows = list_all_entries(&conn, "all", EntryScope::All).unwrap();
+        let old = rows.iter().find(|r| r.id == 1).unwrap();
+        assert!(old.is_read && old.is_starred, "reading state must survive");
+
+        // The pass runs once; a second call neither repeats it nor rewrites.
+        assert_eq!(upgrade_stored_media_urls(&conn).unwrap(), 0);
+        let again: String = conn
+            .query_row("SELECT content_html FROM entries WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(again, html);
     }
 
     #[test]

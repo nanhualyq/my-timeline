@@ -152,7 +152,10 @@ pub fn resolve_url(candidate: &str, bases: &[&str]) -> Option<String> {
 
 fn http_url(url: Url) -> Option<String> {
     match url.scheme() {
-        "http" | "https" => Some(url.to_string()),
+        // A cover renders in the entry list, outside the reading pane, so it
+        // needs the same upgrade: a release Android build refuses cleartext
+        // requests no matter which element asked for them.
+        "http" | "https" => Some(crate::sanitize::upgrade_url(&url.to_string()).into_owned()),
         _ => None,
     }
 }
@@ -272,7 +275,13 @@ mod tests {
         );
         assert_eq!(
             resolve_url("http://plain.example/a.png", &[]).as_deref(),
-            Some("http://plain.example/a.png")
+            Some("https://plain.example/a.png"),
+            "a cover renders outside the reading pane too, so it is upgraded as well"
+        );
+        assert_eq!(
+            resolve_url("http://plain.example:8080/a.png", &[]).as_deref(),
+            Some("http://plain.example:8080/a.png"),
+            "an explicit port keeps its scheme: TLS cannot be assumed there"
         );
     }
 

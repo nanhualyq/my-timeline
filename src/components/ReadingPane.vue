@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import type { Entry, Feed } from "../api";
 import { useHorizontalDrag } from "../lib/gestures";
 
@@ -102,6 +102,31 @@ watch(
   },
   { flush: "post" },
 );
+
+/**
+ * Make the entry's own media usable without making it intrusive.
+ *
+ * A publisher's `<video>` often ships without `controls`, which in a webview is
+ * an element only a script could start, and with a `preload` of its own that
+ * would download the whole file the moment the entry is opened. The sanitizer
+ * drops `autoplay` and `preload` for that reason, so all that is left is to
+ * give the element controls, keep it inline on a touch device, and let the
+ * reader decide when it plays.
+ */
+function prepareMedia() {
+  const root = contentEl.value;
+  if (!root) return;
+  for (const el of root.querySelectorAll("video, audio")) {
+    el.setAttribute("controls", "");
+    el.setAttribute("preload", "metadata");
+    el.setAttribute("playsinline", "");
+  }
+}
+
+onMounted(prepareMedia);
+// The pane is reused for the next entry, so the elements that need this are not
+// the ones the mount saw.
+watch(() => props.entry?.content_html, prepareMedia, { flush: "post" });
 
 defineExpose({ scrollByScreens });
 </script>
@@ -300,7 +325,9 @@ defineExpose({ scrollByScreens });
      swipe. Text selection is unaffected by `touch-action`. */
   touch-action: pan-y;
 }
-.content :deep(img) {
+.content :deep(img),
+.content :deep(video),
+.content :deep(audio) {
   max-width: 100%;
 }
 .content :deep(a) {

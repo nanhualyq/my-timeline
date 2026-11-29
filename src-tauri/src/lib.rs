@@ -3,6 +3,7 @@ mod fetch;
 mod opml;
 mod reader;
 mod rowdetail;
+mod sanitize;
 mod sync;
 mod webdav;
 
