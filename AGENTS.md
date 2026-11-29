@@ -230,6 +230,26 @@ Notes for this app:
 - Two webview instances with *identical* arguments (plain `npm run dev` next to a
   release install) coexist fine; only differing arguments fail.
 
+**Stopping the dev build by image name stops the reader's release install too.**
+The debug executable is `src-tauri/target/debug/my-timeline.exe` and the packaged
+one is `my-timeline.exe`: same image name, different path, so
+`taskkill /IM my-timeline.exe /F` — or `pkill -f my-timeline`, or
+`Stop-Process -Name my-timeline` — ends every copy on the machine, including a
+release install someone is using. Stop it through the CLI instead: Ctrl-C in the
+`npm run dev` terminal ends `tauri dev`, its `cargo run` child, and vite together.
+If the window has to go on its own, close it, or pick the PID by path:
+
+```powershell
+Get-Process my-timeline | Select-Object Id, Path            # which one is which
+Get-Process my-timeline | Where-Object { $_.Path -like '*\target\debug\*' } | Stop-Process
+```
+
+Killing only the window is also half a stop in the other direction: `tauri dev`,
+its `cargo run` child, and vite are three processes, so the window going away
+leaves the CLI and the dev server running and the terminal still busy. The same
+name-matching hazard applies to `node.exe` (vite) and `msedgewebview2.exe` (the
+webview every WebView2 application on the machine shares).
+
 ### Picking the layer — all rows verified against WebView2 runtime 158.0.4370.45
 
 Each tool only proves its own layer: a green jsdom test says nothing about
