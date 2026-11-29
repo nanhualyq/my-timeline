@@ -135,46 +135,46 @@ defineExpose({ scrollByScreens });
   <section class="reading-pane">
     <template v-if="entry">
       <header class="pane-header" :class="{ 'narrow-header': props.narrow }">
-        <button
-          v-if="showsBackControl"
-          type="button"
-          class="btn back touch-target"
-          aria-label="Back to entry list"
-          @click="emit('close')"
-        >
-          <span aria-hidden="true">&#8592;</span>
-        </button>
-        <!-- On a platform with its own back action the first slot is free, and
-             how much of the selection is still unread is worth more than a
-             second back button. Plain text, not a control. -->
-        <p v-else-if="showsUnread" class="pane-unread" :aria-label="unreadLabel">
-          {{ unreadText }}
-        </p>
-        <!-- The visible form of what the swipe does, disabled at each end.
-             The reading screen is the only place a touch reader can learn the
-             swipe exists. -->
-        <div v-if="props.touch" class="pane-steps">
+        <!-- The header's lead slot: the narrow layout's way back, or the
+             selection's unread figure. On a narrow layout this is the header
+             grid's first cell, so it stays one element whether it holds a
+             control or only text. -->
+        <div v-if="showsBackControl || showsUnread" class="pane-lead">
           <button
+            v-if="showsBackControl"
             type="button"
-            class="btn step touch-target"
-            aria-label="Previous entry"
-            :disabled="!props.hasPrevious"
-            @click="emit('previous')"
+            class="btn back touch-target"
+            aria-label="Back to entry list"
+            @click="emit('close')"
           >
-            &#8249;
+            <span aria-hidden="true">&#8592;</span>
           </button>
-          <button
-            type="button"
-            class="btn step touch-target"
-            aria-label="Next entry"
-            :disabled="!props.hasNext"
-            @click="emit('next')"
-          >
-            &#8250;
-          </button>
+          <!-- On a platform with its own back action the first slot is free, and
+               how much of the selection is still unread is worth more than a
+               second back button. Plain text, not a control. -->
+          <p v-else class="pane-unread" :aria-label="unreadLabel">
+            {{ unreadText }}
+          </p>
         </div>
         <div class="pane-meta">
-          <h2 class="pane-title">{{ entry.title }}</h2>
+          <!-- The title is the link to the original article: a reader who wants
+               the publisher's page taps the thing whose name they are already
+               reading. Kept as an anchor with a real href so the platform's own
+               link actions (copy the address, open from a context menu) still
+               apply; the click goes through `openLink`, which is what hands the
+               URL to the external browser. -->
+          <h2 class="pane-title">
+            <a
+              v-if="entry.link"
+              class="pane-title-link"
+              :href="entry.link"
+              target="_blank"
+              rel="noopener noreferrer"
+              @click.prevent="emit('openLink', entry.link)"
+              >{{ entry.title }}</a
+            >
+            <template v-else>{{ entry.title }}</template>
+          </h2>
           <p class="pane-sub">
             <span v-if="feed">{{ feed.title }}</span>
             <span v-if="entry.published_at">
@@ -183,11 +183,35 @@ defineExpose({ scrollByScreens });
           </p>
         </div>
         <div class="pane-actions">
+          <!-- The visible form of what the swipe does, disabled at each end.
+               The reading screen is the only place a touch reader can learn the
+               swipe exists. -->
+          <div v-if="props.touch" class="pane-steps">
+            <button
+              type="button"
+              class="btn step touch-target"
+              aria-label="Previous entry"
+              :disabled="!props.hasPrevious"
+              @click="emit('previous')"
+            >
+              &#8249;
+            </button>
+            <button
+              type="button"
+              class="btn step touch-target"
+              aria-label="Next entry"
+              :disabled="!props.hasNext"
+              @click="emit('next')"
+            >
+              &#8250;
+            </button>
+          </div>
           <!-- On every layout: the pane is where an article is actually read,
-               so its star should not require going back to the list. -->
+               so its star should not require going back to the list. Both
+               toggles are drawn as glyphs alone, the way a row draws its star. -->
           <button
             type="button"
-            class="btn star-toggle"
+            class="icon-toggle star-toggle"
             :class="{ starred: entry.is_starred, 'touch-target': props.touch }"
             :aria-label="entry.is_starred ? 'Unstar entry' : 'Star entry'"
             :title="entry.is_starred ? 'Unstar' : 'Star'"
@@ -196,22 +220,48 @@ defineExpose({ scrollByScreens });
           >
             {{ entry.is_starred ? "★" : "☆" }}
           </button>
-          <a
-            v-if="entry.link"
-            class="btn"
-            :href="entry.link"
-            target="_blank"
-            rel="noopener noreferrer"
-            @click.prevent="emit('openLink', entry.link)"
-          >
-            Open original
-          </a>
+          <!-- Read state as a glyph: an open eye once the entry is read, struck
+               through while it is unread. The accessible name says what
+               activating it does, so the control claims no pressed state and
+               needs no text label. -->
           <button
-            class="btn"
+            type="button"
+            class="icon-toggle read-toggle"
+            :class="{ 'touch-target': props.touch }"
             :aria-label="entry.is_read ? 'Mark entry unread' : 'Mark entry read'"
+            :title="entry.is_read ? 'Mark unread' : 'Mark read'"
             @click="emit('toggleRead')"
           >
-            Mark {{ entry.is_read ? "unread" : "read" }}
+            <svg
+              v-if="entry.is_read"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.75"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+              focusable="false"
+            >
+              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+            <svg
+              v-else
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.75"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+              focusable="false"
+            >
+              <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" />
+              <path d="M6.61 6.61A13.5 13.5 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
+              <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+              <path d="m2 2 20 20" />
+            </svg>
           </button>
         </div>
       </header>
@@ -244,22 +294,67 @@ defineExpose({ scrollByScreens });
   border-bottom: 1px solid #ddd;
   flex-shrink: 0;
 }
-/* Narrow: the header is a screen header, so it wraps instead of squeezing the
-   title to nothing beside the actions. */
+/* Narrow: the same three slots, laid out as a grid rather than as a wrapping
+   flex row, so the title can own a full-width line while the controls ride
+   along the meta line instead of taking a row of their own. `.pane-meta` is a
+   plain div, so `display: contents` promotes its two children to grid items
+   without costing any accessibility semantics. */
 .narrow-header {
-  flex-wrap: wrap;
-  row-gap: 0.4rem;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 0.5rem;
+  row-gap: 0.15rem;
+  padding: 0.5rem 0.75rem;
 }
 .narrow-header .pane-meta {
-  flex: 1 1 12rem;
+  display: contents;
+}
+.narrow-header .pane-title {
+  grid-row: 1;
+  grid-column: 1 / -1;
+  margin-bottom: 0;
+}
+.narrow-header .pane-lead {
+  grid-row: 2;
+  grid-column: 1;
+}
+.narrow-header .pane-sub {
+  grid-row: 2;
+  grid-column: 2;
   min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .narrow-header .pane-actions {
-  flex-wrap: wrap;
+  grid-row: 2;
+  grid-column: 3;
+}
+.pane-meta {
+  /* The title and its meta line are the flexible part of the header: whatever
+     width the controls do not need is theirs. */
+  flex: 1;
+  min-width: 0;
 }
 .pane-title {
-  margin: 0 0 0.25rem;
-  font-size: 1.1rem;
+  margin: 0 0 0.15rem;
+  font-size: 1.05rem;
+  line-height: 1.3;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* The title is the original-article link, but it is a heading first: no link
+   decoration until the pointer or the focus ring is on it. */
+.pane-title-link {
+  color: inherit;
+  text-decoration: none;
+}
+.pane-title-link:focus-visible {
+  outline: 2px solid #2d7ff9;
+  outline-offset: 2px;
+  border-radius: 2px;
+  text-decoration: underline;
 }
 .pane-sub {
   margin: 0;
@@ -268,9 +363,21 @@ defineExpose({ scrollByScreens });
 }
 .pane-actions {
   display: flex;
-  gap: 0.5rem;
+  align-items: center;
+  gap: 0.25rem;
   flex-shrink: 0;
 }
+.pane-lead {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.pane-steps {
+  display: flex;
+  gap: 0.25rem;
+}
+/* The back control and the step buttons keep their box: they are screen
+   navigation, not article actions. */
 .btn {
   border: 1px solid #ccc;
   background: #f5f5f5;
@@ -281,10 +388,32 @@ defineExpose({ scrollByScreens });
   color: inherit;
   text-decoration: none;
 }
-.star-toggle {
+/* A pane toggle is its glyph and nothing else — the box the old text buttons
+   carried is what this change exists to give back to the article. The hit area
+   is kept by padding, and by the 44px touch rule in App.vue. */
+.icon-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: none;
+  padding: 0.35rem;
+  border-radius: 6px;
+  min-width: 2rem;
+  min-height: 2rem;
+  cursor: pointer;
+  color: inherit;
   font-size: 1rem;
   line-height: 1;
-  min-width: 2.25rem;
+}
+.icon-toggle svg {
+  width: 1.1em;
+  height: 1.1em;
+  display: block;
+}
+.icon-toggle:focus-visible {
+  outline: 2px solid #2d7ff9;
+  outline-offset: 1px;
 }
 .star-toggle.starred {
   color: #d4a017;
@@ -297,15 +426,8 @@ defineExpose({ scrollByScreens });
 .pane-unread {
   /* Where the back control would be, on a platform that has its own: the
      sidebar badge's shape, muted like the pane's subtitle, and deliberately
-     not sized for a fingertip because it does nothing when tapped. It does
-     take the step buttons' height, so its text sits on their centre line
-     instead of drifting down beside them. */
+     not sized for a fingertip because it does nothing when tapped. */
   margin: 0;
-  flex-shrink: 0;
-  align-self: flex-start;
-  display: flex;
-  align-items: center;
-  min-height: 2.75rem;
   white-space: nowrap;
   font-size: 0.85rem;
   color: #777;
@@ -314,6 +436,17 @@ defineExpose({ scrollByScreens });
   .btn:hover {
     background: #eaeaea;
   }
+  .pane-title-link:hover {
+    text-decoration: underline;
+  }
+  .icon-toggle:hover {
+    background: #eaeaea;
+  }
+}
+/* Press feedback for both pointer types: a finger gets no hover, and a tap on a
+   borderless glyph otherwise looks like it did nothing. */
+.icon-toggle:active {
+  background: #ddd;
 }
 .content {
   padding: 1rem 1.25rem;

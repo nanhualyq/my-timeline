@@ -1577,7 +1577,6 @@ body {
    measured on the emulator, the header buttons were 28 CSS px tall. */
 :root[data-input="touch"] .list-header button,
 :root[data-input="touch"] .pane-header button,
-:root[data-input="touch"] .pane-actions .btn,
 :root[data-input="touch"] .dialog button,
 :root[data-input="touch"] .settings-btn,
 :root[data-input="touch"] .row-menu-trigger,

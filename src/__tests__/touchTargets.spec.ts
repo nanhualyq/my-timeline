@@ -187,6 +187,23 @@ describe("touch layout controls", () => {
     expect(figure.classes()).not.toContain("touch-target");
   });
 
+  it("sizes both of the reading screen's icon toggles for a fingertip", async () => {
+    const wrapper = await mountApp();
+    await wrapper.get(".entry").trigger("click");
+    await flush();
+
+    // Borderless glyphs still need a 44px hit area; the class is what the
+    // unscoped touch rule in App.vue keys on, so it can be asserted here.
+    const star = pane(wrapper).get(".star-toggle");
+    const read = pane(wrapper).get(".read-toggle");
+    expect(star.classes()).toContain("touch-target");
+    expect(read.classes()).toContain("touch-target");
+
+    // The purpose travels in the accessible name, not in a visible label.
+    expect(read.attributes("aria-label")).toMatch(/^Mark entry (read|unread)$/);
+    expect(read.text()).toBe("");
+  });
+
   it("keeps the wide layout's controls compact", async () => {
     desktop();
     const wrapper = await mountApp();

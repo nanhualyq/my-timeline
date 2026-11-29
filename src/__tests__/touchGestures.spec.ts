@@ -21,6 +21,7 @@ const harness = vi.hoisted(() => ({
     invoke: (_cmd: string, _args?: Record<string, unknown>): Promise<unknown> =>
       Promise.resolve(null),
   },
+  openUrl: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -35,7 +36,9 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
   save: async () => null,
 }));
 
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: async () => undefined }));
+vi.mock("@tauri-apps/plugin-opener", () => ({
+  openUrl: (url: string) => harness.openUrl(url),
+}));
 
 let viewport: InstalledViewport;
 let backend: FakeBackend;
@@ -89,8 +92,14 @@ function openEntryId(wrapper: VueWrapper): number {
   return entry.id;
 }
 
+/** The pane's read toggle: a glyph and an accessible name, no visible label. */
+function readToggle(wrapper: VueWrapper) {
+  return pane(wrapper).get(".read-toggle");
+}
+
 beforeEach(() => {
   FakeIntersectionObserver.reset();
+  harness.openUrl.mockClear();
   vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
   stubScrollGeometry(false);
   // A phone: narrow, coarse pointer, no hovering.
@@ -349,13 +358,79 @@ describe("reading pane", () => {
   it("leaves the read state alone when starring", async () => {
     const wrapper = await mountApp();
     await openRow(wrapper, 1);
-    expect(pane(wrapper).text()).toContain("Mark unread");
+    expect(readToggle(wrapper).attributes("aria-label")).toBe("Mark entry unread");
 
     await pane(wrapper).get(".star-toggle").trigger("click");
     await flush();
 
     // Still read, so still offering to undo that.
-    expect(pane(wrapper).text()).toContain("Mark unread");
+    expect(readToggle(wrapper).attributes("aria-label")).toBe("Mark entry unread");
+  });
+
+  it("marks the open entry read and unread from the icon toggle", async () => {
+    const wrapper = await mountApp();
+    await openRow(wrapper, 1);
+    const openId = openEntryId(wrapper);
+    expect(backend.entries.find((e) => e.id === openId)?.is_read).toBe(true);
+
+    await readToggle(wrapper).trigger("click");
+    await flush();
+
+    expect(backend.entries.find((e) => e.id === openId)?.is_read).toBe(false);
+    expect(readToggle(wrapper).attributes("aria-label")).toBe("Mark entry read");
+
+    await readToggle(wrapper).trigger("click");
+    await flush();
+
+    expect(backend.entries.find((e) => e.id === openId)?.is_read).toBe(true);
+    expect(readToggle(wrapper).attributes("aria-label")).toBe("Mark entry unread");
+  });
+
+  it("opens the original article from the title", async () => {
+    const wrapper = await mountApp();
+    await openRow(wrapper, 1);
+    const openId = openEntryId(wrapper);
+    const link = backend.entries.find((e) => e.id === openId)?.link;
+    expect(link, "the seed entry has a link").toBeTruthy();
+
+    // The title carries the real URL, so the platform's own link actions work.
+    const title = pane(wrapper).get(".pane-title-link");
+    expect(title.attributes("href")).toBe(link);
+    expect(title.text()).toBe(backend.entries.find((e) => e.id === openId)?.title);
+
+    await title.trigger("click");
+    await flush();
+
+    expect(harness.openUrl).toHaveBeenCalledWith(link);
+    expect(openEntryId(wrapper)).toBe(openId);
+  });
+
+  it("shows a plain title when the entry has no link", async () => {
+    const wrapper = await mountApp();
+    // Clear the link of the entry about to be opened, not of some other row:
+    // the list is newest-first, so row index and array index differ.
+    const target = list(wrapper).props("entries")[1];
+    backend.entries.find((e) => e.id === target.id)!.link = null;
+    await openRow(wrapper, 1);
+
+    expect(pane(wrapper).find(".pane-title-link").exists()).toBe(false);
+    expect(pane(wrapper).get(".pane-title").text()).toBe(target.title);
+    expect(pane(wrapper).text()).not.toContain("Open original");
+  });
+
+  it("carries no text-labelled action in the header", async () => {
+    const wrapper = await mountApp();
+    await openRow(wrapper, 1);
+
+    const text = pane(wrapper).get(".pane-header").text();
+    for (const label of ["Open original", "Mark read", "Mark unread"]) {
+      expect(text).not.toContain(label);
+    }
+    // Everything the action group holds is an icon: the step buttons and the
+    // two toggles. The navigation steps are the only boxed controls left.
+    const actions = pane(wrapper).get(".pane-actions");
+    expect(actions.findAll(".btn").length).toBe(2);
+    expect(actions.findAll(".icon-toggle").length).toBe(2);
   });
 
   it("still stars an entry whose row is no longer loaded", async () => {
