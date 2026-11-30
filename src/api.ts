@@ -217,6 +217,9 @@ export interface ImportOutcome {
 }
 export interface ExportOutcome {
   feeds_exported: number;
+  /** Subscriptions this application collects itself. They are not written to
+   * the document, because another reader could not collect them. */
+  sources_skipped: number;
   /** The rendered document; the frontend writes it where the picker pointed. */
   xml: string;
 }

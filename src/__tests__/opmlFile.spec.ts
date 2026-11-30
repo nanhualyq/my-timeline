@@ -165,6 +165,25 @@ describe("settings dialog OPML actions", () => {
     expect(wrapper.get(".dialog-notice").text()).toContain("3 feeds");
   });
 
+  it("says how many collected subscriptions were left out of the file", async () => {
+    harness.save.mockResolvedValue("/tmp/out.opml");
+    harness.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "export_opml") {
+        return { feeds_exported: 3, sources_skipped: 2, xml: OPML };
+      }
+      return null;
+    });
+
+    const wrapper = mountDialog();
+    const buttons = wrapper.findAll(".row.opml button");
+    await buttons[1].trigger("click");
+    await flush();
+
+    const notice = wrapper.get(".dialog-notice").text();
+    expect(notice).toContain("3 feeds");
+    expect(notice).toContain("2 source(s) kept in this app");
+  });
+
   it("writes nothing when the save dialog is cancelled", async () => {
     harness.save.mockResolvedValue(null);
     const wrapper = mountDialog();

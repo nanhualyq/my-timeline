@@ -179,7 +179,12 @@ async function doExport() {
     if (!destination) return;
     const outcome = await exportOpml();
     await writeOpmlText(destination, outcome.xml);
-    notice.value = `Exported ${outcome.feeds_exported} feeds`;
+    // A collected subscription cannot travel to another reader, so the file is
+    // smaller than the library. Say so, or the file looks like it lost rows.
+    const omitted = outcome.sources_skipped
+      ? `; ${outcome.sources_skipped} source(s) kept in this app`
+      : "";
+    notice.value = `Exported ${outcome.feeds_exported} feeds${omitted}`;
   } catch (e) {
     opmlError.value = String(e);
   }

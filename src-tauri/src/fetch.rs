@@ -119,6 +119,74 @@ pub async fn fetch_bytes(url: &str) -> Result<(Vec<u8>, String), FetchError> {
     Ok((bytes, final_url))
 }
 
+/// What either ingestion path knows about one entry before the shared rules run.
+///
+/// A feed supplies these from `feed-rs`; a collector supplies them from whatever
+/// it collected. Everything that decides how an entry looks and what it is worth
+/// — the sanitising policy, the list snippet, the cover — happens in
+/// [`finish_entry`], so a second ingestion path cannot produce a row that renders
+/// differently for no visible reason.
+pub struct EntryParts<'a> {
+    /// The entry's identity. For a feed it is the publisher's GUID (or its link);
+    /// for a collector, whatever that source decided it should be. It has to stay
+    /// stable across collections, or the same article is stored twice.
+    pub guid: &'a str,
+    /// The publisher's title, when it gave one worth showing.
+    pub title: Option<&'a str>,
+    pub link: Option<&'a str>,
+    /// The publisher's own abstract, before any tag stripping. Preferred as the
+    /// list snippet, because an abstract is exactly what a snippet is for.
+    pub summary_html: &'a str,
+    /// The body. Used when it carries anything, with the summary standing in
+    /// when it does not.
+    pub body_html: &'a str,
+    pub published_at: Option<String>,
+    /// A cover found in structured metadata. The body is searched when this is
+    /// `None`.
+    pub declared_cover: Option<String>,
+    /// Where relative references in the body resolve against, most specific first.
+    pub bases: &'a [&'a str],
+}
+
+/// Apply the shared ingest rules to one entry.
+pub fn finish_entry(parts: EntryParts<'_>) -> ParsedEntry {
+    // Prefer full content, fall back to summary.
+    let raw = if parts.body_html.trim().is_empty() {
+        parts.summary_html
+    } else {
+        parts.body_html
+    };
+    // One policy for every ingest path: media allowlist, `srcset`, and the
+    // `http`→`https` upgrade a release Android build needs.
+    let content_html = sanitize::entry_html(raw);
+    // A summary is literally an abstract, so it makes the better snippet;
+    // content is only the fallback when the source offers none.
+    let excerpt = {
+        let from_summary = rowdetail::excerpt_from_html(parts.summary_html);
+        if from_summary.is_empty() {
+            rowdetail::excerpt_from_html(&content_html)
+        } else {
+            from_summary
+        }
+    };
+    let image_url = parts
+        .declared_cover
+        .or_else(|| rowdetail::cover_from_html(&content_html, parts.bases));
+    let title = match parts.title {
+        Some(title) if !title.trim().is_empty() => title.to_string(),
+        _ => "(no title)".to_string(),
+    };
+    ParsedEntry {
+        guid: parts.guid.to_string(),
+        title,
+        link: parts.link.map(str::to_string),
+        content_html,
+        excerpt,
+        image_url,
+        published_at: parts.published_at,
+    }
+}
+
 /// Parse feed bytes with feed-rs and sanitize entry HTML with ammonia (ingest-time).
 pub fn parse_feed(bytes: &[u8]) -> Result<ParsedFeed, String> {
     // Custom id generator: when a feed entry has no GUID, fall back to its link
@@ -147,48 +215,18 @@ pub fn parse_feed(bytes: &[u8]) -> Result<ParsedFeed, String> {
             } else {
                 link.clone().unwrap_or_default()
             }; // feed-rs already applies the link fallback via the id generator above
-            let title = e
-                .title
-                .as_ref()
-                .map(|t| t.content.clone())
-                .filter(|t| !t.trim().is_empty())
-                .unwrap_or_else(|| "(no title)".to_string());
-            // The publisher's own abstract, before any tag stripping.
-            let summary_html = e.summary.as_ref().map(|s| s.content.clone()).unwrap_or_default();
-            // Prefer full content, fall back to summary.
-            let raw = e
-                .content
-                .as_ref()
-                .and_then(|c| c.body.clone())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| summary_html.clone());
-            // One policy for every ingest path: media allowlist, `srcset`, and
-            // the `http`→`https` upgrade a release Android build needs.
-            let content_html = sanitize::entry_html(&raw);
-            // A summary is literally an abstract, so it makes the better snippet;
-            // content is only the fallback when the feed offers none.
-            let excerpt = {
-                let from_summary = rowdetail::excerpt_from_html(&summary_html);
-                if from_summary.is_empty() {
-                    rowdetail::excerpt_from_html(&content_html)
-                } else {
-                    from_summary
-                }
-            };
-            let image_url = rowdetail::cover_from_entry(&e, &content_html, site_url.as_deref());
-            let published = e
-                .published
-                .or(e.updated)
-                .map(|dt| dt.to_rfc3339());
-            ParsedEntry {
-                guid,
-                title,
-                link,
-                content_html,
-                excerpt,
-                image_url,
-                published_at: published,
-            }
+            let bodies = e.content.as_ref().and_then(|c| c.body.as_deref());
+            let bases = rowdetail::bases_for(&e, site_url.as_deref());
+            finish_entry(EntryParts {
+                guid: &guid,
+                title: e.title.as_ref().map(|t| t.content.as_str()),
+                link: link.as_deref(),
+                summary_html: e.summary.as_ref().map(|s| s.content.as_str()).unwrap_or(""),
+                body_html: bodies.unwrap_or(""),
+                published_at: e.published.or(e.updated).map(|dt| dt.to_rfc3339()),
+                declared_cover: rowdetail::declared_cover(&e, site_url.as_deref()),
+                bases: &bases,
+            })
         })
         .filter(|e| !e.guid.is_empty())
         .collect();
@@ -235,6 +273,25 @@ pub fn store_feed(conn: &Connection, url: &str, parsed: &ParsedFeed) -> Result<S
     })
 }
 
+/// The parsed entries for `url`: collected by a source this build provides, or
+/// fetched and parsed as a feed.
+///
+/// This is the only place the two ingestion paths meet, and both end in the same
+/// `ParsedFeed`, so everything below — sanitising, snippets, covers, storage,
+/// identity pairing — is written once.
+async fn parsed_from(url: &str) -> Result<ParsedFeed, FetchError> {
+    match crate::sources::resolve(url) {
+        Ok(resolved) => resolved.source.collect(&resolved.url).await,
+        Err(crate::sources::ResolveError::NotCustom) => {
+            let (bytes, _final_url) = fetch_bytes(url).await?;
+            parse_feed(&bytes).map_err(FetchError::plain)
+        }
+        // A subscription whose source this build does not provide: permanent, and
+        // not a network problem, so it says what it is.
+        Err(crate::sources::ResolveError::Rejected(message)) => Err(FetchError::plain(message)),
+    }
+}
+
 /// Fetch + parse + store for one feed, recording success/failure on the feed
 /// row. Returns how many entries the store added.
 pub async fn fetch_and_store(
@@ -243,8 +300,7 @@ pub async fn fetch_and_store(
     url: &str,
 ) -> Result<u32, FetchError> {
     let result = async {
-        let (bytes, _final_url) = fetch_bytes(url).await?;
-        let parsed = parse_feed(&bytes).map_err(FetchError::plain)?;
+        let parsed = parsed_from(url).await?;
         let guard = conn
             .lock()
             .map_err(|e| FetchError::plain(e.to_string()))?;
@@ -405,10 +461,95 @@ mod tests {
         assert_eq!(parsed.entries[2].excerpt, "Plain description, no images.");
     }
 
+    /// The rules a collector relies on, exercised without a feed: no title, no
+    /// published time, and a cover that only the body knows about.
+    #[test]
+    fn entry_parts_without_title_or_date_still_produce_a_row() {
+        let bases = ["https://site.example/posts/1"];
+        let entry = finish_entry(EntryParts {
+            guid: "https://site.example/posts/1",
+            title: None,
+            link: Some("https://site.example/posts/1"),
+            summary_html: "",
+            body_html: r#"<p>Body text</p><img src="/cover.jpg">"#,
+            published_at: None,
+            declared_cover: None,
+            bases: &bases,
+        });
+
+        assert_eq!(entry.title, "(no title)");
+        assert_eq!(entry.published_at, None);
+        assert_eq!(entry.excerpt, "Body text");
+        assert_eq!(
+            entry.image_url.as_deref(),
+            Some("https://site.example/cover.jpg"),
+            "a relative body image resolves against the entry's own address"
+        );
+    }
+
+    #[test]
+    fn a_declared_cover_beats_the_body_image() {
+        let bases = ["https://site.example/posts/1"];
+        let entry = finish_entry(EntryParts {
+            guid: "g",
+            title: Some("T"),
+            link: Some("https://site.example/posts/1"),
+            summary_html: "",
+            body_html: r#"<img src="https://img.example/inline.jpg">"#,
+            published_at: None,
+            declared_cover: Some("https://img.example/declared.jpg".into()),
+            bases: &bases,
+        });
+        assert_eq!(
+            entry.image_url.as_deref(),
+            Some("https://img.example/declared.jpg")
+        );
+    }
+
     #[test]
     fn rejects_non_feed_bytes() {
         assert!(parse_feed(b"<html><body>not a feed</body></html>").is_err());
         assert!(!looks_like_feed(b"<html><body>not a feed</body></html>"));
+    }
+
+    /// The refresh path does not know what a source is: a subscription whose URL
+    /// names one is collected and stored through exactly the same door as a feed.
+    #[tokio::test]
+    async fn a_custom_source_is_collected_through_the_same_store() {
+        let conn = std::sync::Mutex::new(open_memory().unwrap());
+        let url = crate::sources::fixture::URL;
+        let feed_id = {
+            let guard = conn.lock().unwrap();
+            db::insert_or_update_feed(&guard, url, "Fixture Source", None).unwrap()
+        };
+
+        let added = fetch_and_store(&conn, feed_id, url).await.unwrap();
+
+        assert_eq!(added, 2, "both collected entries are new");
+        let guard = conn.lock().unwrap();
+        assert_eq!(db::count_feed_entries(&guard, feed_id).unwrap(), 2);
+        let feed = db::get_feed(&guard, feed_id).unwrap().unwrap();
+        assert!(feed.last_error.is_none(), "{:?}", feed.last_error);
+        assert!(feed.last_fetched_at.is_some(), "a collection counts as a fetch");
+    }
+
+    #[tokio::test]
+    async fn a_failed_collection_is_recorded_on_the_feed_row() {
+        let conn = std::sync::Mutex::new(open_memory().unwrap());
+        let url = crate::sources::fixture::BROKEN_URL;
+        let feed_id = {
+            let guard = conn.lock().unwrap();
+            db::insert_or_update_feed(&guard, url, "Fixture Source", None).unwrap()
+        };
+
+        let error = fetch_and_store(&conn, feed_id, url).await.unwrap_err();
+
+        assert!(error.message.contains("fixture source is broken"), "{}", error.message);
+        assert_eq!(error.status, None, "no response was involved");
+        let guard = conn.lock().unwrap();
+        let feed = db::get_feed(&guard, feed_id).unwrap().unwrap();
+        assert_eq!(feed.last_error.as_deref(), Some("fixture source is broken"));
+        assert_eq!(db::count_feed_entries(&guard, feed_id).unwrap(), 0);
     }
 
     #[test]

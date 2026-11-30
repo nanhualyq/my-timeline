@@ -1,5 +1,6 @@
 use crate::db::{self, FeedDto};
 use crate::fetch::{self, fetch_and_store};
+use crate::sources;
 use rusqlite::Connection;
 use std::sync::{Arc, Mutex};
 
@@ -61,6 +62,13 @@ pub async fn add_feed(conn: SharedConn, url: &str) -> Result<AddFeedResult, Stri
     if url.is_empty() {
         return Err("URL is empty".into());
     }
+    // A custom source is addressed by a URL that is not an address to fetch, so
+    // it is settled before the feed checks below get to see it.
+    match sources::resolve(url) {
+        Ok(resolved) => return add_source(conn, resolved).await,
+        Err(sources::ResolveError::Rejected(message)) => return Err(message),
+        Err(sources::ResolveError::NotCustom) => {}
+    }
     // Light validation up front so a bare string fails fast.
     let parsed_url = url::Url::parse(url).map_err(|e| format!("invalid URL: {e}"))?;
     if parsed_url.scheme() != "http" && parsed_url.scheme() != "https" {
@@ -92,6 +100,27 @@ pub async fn add_feed(conn: SharedConn, url: &str) -> Result<AddFeedResult, Stri
         }
         Err(e) => Err(format!("failed to fetch URL: {e}")),
     }
+}
+
+/// Add a subscription collected by a source this build provides.
+///
+/// The source's canonical URL is what gets stored, so a reader who writes the
+/// same source two different ways refreshes one subscription rather than gaining
+/// a second that holds half its read state.
+async fn add_source(
+    conn: SharedConn,
+    resolved: sources::Resolved,
+) -> Result<AddFeedResult, String> {
+    let existing_id = {
+        let guard = conn.lock().map_err(|e| e.to_string())?;
+        db::feed_id_by_url(&guard, &resolved.url).map_err(|e| e.to_string())?
+    };
+    let parsed = resolved
+        .source
+        .collect(&resolved.url)
+        .await
+        .map_err(|e| format!("failed to collect {}: {e}", resolved.url))?;
+    finish_add(&conn, &resolved.url, parsed, existing_id).await
 }
 
 async fn finish_add(
@@ -203,6 +232,16 @@ mod tests {
         Arc::new(Mutex::new(open_memory().unwrap()))
     }
 
+    /// The message of a failed add. `AddFeedResult` carries no `Debug` (it holds a
+    /// `FeedDto`, which is serialized rather than formatted), so `unwrap_err`
+    /// is not available here.
+    fn add_error(result: Result<AddFeedResult, String>) -> String {
+        match result {
+            Ok(_) => panic!("expected the add to be refused"),
+            Err(message) => message,
+        }
+    }
+
     #[tokio::test]
     async fn add_direct_feed_url_creates_subscription() {
         let base = serve(vec![("/feed.xml", FEED_A.to_string())]);
@@ -254,6 +293,101 @@ mod tests {
             db::list_all_entries(&guard, "all", db::EntryScope::All).unwrap().len(),
             0,
             "no entries created"
+        );
+    }
+
+    #[tokio::test]
+    async fn add_custom_source_creates_a_subscription_without_fetching_it_as_a_feed() {
+        let conn = shared();
+        let result = add_feed(conn.clone(), sources::fixture::URL).await.unwrap();
+
+        match result {
+            AddFeedResult::Added(feed) => {
+                assert_eq!(feed.url, sources::fixture::URL);
+                assert_eq!(feed.unread_count, 2, "the first collection is stored");
+            }
+            AddFeedResult::Existing(_) => panic!("expected a new subscription"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_second_spelling_of_a_source_refreshes_rather_than_duplicating() {
+        let conn = shared();
+        add_feed(conn.clone(), sources::fixture::URL).await.unwrap();
+
+        // Different case in the host and in the path: the source owns both.
+        let second = add_feed(conn.clone(), "timeline://FIXTURE/Feed").await.unwrap();
+
+        assert!(matches!(second, AddFeedResult::Existing(_)), "one subscription, refreshed");
+        let guard = conn.lock().unwrap();
+        assert_eq!(db::list_feeds(&guard).unwrap().len(), 1);
+        assert_eq!(
+            db::list_all_entries(&guard, "all", db::EntryScope::All).unwrap().len(),
+            2,
+            "re-collecting added nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unknown_source_is_refused_and_names_what_this_build_provides() {
+        let conn = shared();
+        let error = add_error(add_feed(conn.clone(), "timeline://example/news").await);
+        assert!(error.contains("unknown source"), "{error}");
+        assert!(error.contains("bbc"), "{error}");
+        let guard = conn.lock().unwrap();
+        assert_eq!(db::list_feeds(&guard).unwrap().len(), 0, "nothing was created");
+    }
+
+    #[tokio::test]
+    async fn a_parameter_on_a_source_url_is_refused() {
+        let conn = shared();
+        let error = add_error(add_feed(conn.clone(), "timeline://fixture/feed?limit=10").await);
+        assert!(error.contains("takes no parameters"), "{error}");
+        let guard = conn.lock().unwrap();
+        assert_eq!(db::list_feeds(&guard).unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_failing_collection_creates_nothing() {
+        let conn = shared();
+        let error = add_error(add_feed(conn.clone(), sources::fixture::BROKEN_URL).await);
+        assert!(error.contains("failed to collect"), "{error}");
+        assert!(error.contains("fixture source is broken"), "{error}");
+        let guard = conn.lock().unwrap();
+        assert_eq!(db::list_feeds(&guard).unwrap().len(), 0, "nothing to subscribe to");
+    }
+
+    /// A subscription created by a newer build arrives through sync naming a
+    /// source this build does not provide. It is not a network failure, it is not
+    /// removed, and it does not stop the feeds beside it.
+    #[tokio::test]
+    async fn a_subscription_this_build_cannot_collect_fails_alone() {
+        let base = serve(vec![("/feed.xml", FEED_A.to_string())]);
+        let conn = shared();
+        let (unknown_id, good_id) = {
+            let guard = conn.lock().unwrap();
+            let unknown = db::insert_or_update_feed(&guard, "timeline://newer/news", "Newer", None)
+                .unwrap();
+            let good = db::insert_or_update_feed(&guard, &format!("{base}/feed.xml"), "Feed A", None)
+                .unwrap();
+            (unknown, good)
+        };
+
+        let failed = refresh_feed(conn.clone(), unknown_id).await.unwrap();
+        let error = failed.error.unwrap_or_default();
+        assert!(error.contains("unknown source"), "{error}");
+        assert!(error.contains("bbc"), "names what this build provides: {error}");
+        assert_eq!(failed.http_status, None, "nothing was requested");
+
+        let worked = refresh_feed(conn.clone(), good_id).await.unwrap();
+        assert!(worked.error.is_none(), "{:?}", worked.error);
+        assert_eq!(worked.new_entries, 1);
+
+        let guard = conn.lock().unwrap();
+        let feed = db::get_feed(&guard, unknown_id).unwrap().unwrap();
+        assert!(
+            feed.last_error.unwrap_or_default().contains("unknown source"),
+            "the reason is on the row the reader can open"
         );
     }
 

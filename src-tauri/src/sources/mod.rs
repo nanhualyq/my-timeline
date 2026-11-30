@@ -1,0 +1,279 @@
+//! Custom sources: subscriptions whose entries are collected by code in this
+//! build rather than read from a publisher feed.
+//!
+//! A source is addressed by a URL, `{scheme}://<source>/<path>`, and that URL is
+//! the subscription's whole identity — it is what `feeds.url` stores, what the
+//! sync document pairs read and star marks by, and what OPML would carry if it
+//! could. Three rules follow from that and none of them is decorative:
+//!
+//! * **The URL carries no parameters.** A variant of a source is a path
+//!   (`timeline://bbc/zhongwen/trad`), so each variant is a subscription in its
+//!   own right, with its own interval and its own unread count. A query string
+//!   is refused rather than dropped: silently ignoring `?limit=10` looks exactly
+//!   like a setting that took effect.
+//! * **A source's name and paths are permanent.** An existing subscription names
+//!   them, and two installations only agree on what a mark belongs to because
+//!   they derive the same string. A source that must stop keeps its name and
+//!   returns a fixed failure instead of being deleted from the registry.
+//! * **A source decides what identifies an entry.** The publisher's GUID is not
+//!   trustworthy everywhere, so a collector derives identity itself and freezes
+//!   that rule: changing it re-stores every article as new and drops its read
+//!   state on every device.
+//!
+//! Sources are compiled in on purpose. A source has to decide what to collect and
+//! what makes two collected entries the same article, and no configuration format
+//! expresses that without becoming a scripting language.
+
+use crate::fetch::{FetchError, ParsedFeed};
+use std::future::Future;
+use std::pin::Pin;
+use url::Url;
+
+pub mod bbc;
+
+/// The scheme a custom-source subscription's URL begins with.
+pub const SCHEME: &str = "timeline";
+
+/// A collection in flight. Boxed because sources are used behind a trait object
+/// and `async fn` in a trait is not object-safe.
+pub type Collecting<'a> = Pin<Box<dyn Future<Output = Result<ParsedFeed, FetchError>> + Send + 'a>>;
+
+/// One source this build provides.
+pub trait Source: Sync {
+    /// The name between the scheme and the first path segment.
+    fn name(&self) -> &'static str;
+    /// The paths this source offers, in the canonical form used in URLs.
+    fn paths(&self) -> &'static [&'static str];
+    /// The canonical path when this source offers `path`, otherwise `None`.
+    ///
+    /// The source owns this decision because it owns the meaning of the path: a
+    /// source whose paths are site sections can fold case, while one whose path
+    /// is free text (a search term, a user handle) must not.
+    fn canonical_path(&self, path: &str) -> Option<String>;
+    /// Collect the subscription named by `canonical`.
+    fn collect<'a>(&'a self, canonical: &'a str) -> Collecting<'a>;
+}
+
+/// Every source this build provides. Adding a site is one file and one line here.
+static BBC: bbc::Bbc = bbc::Bbc;
+
+// The tests need a subscription that exists without an upstream: every real
+// source is network-backed, and a test that reached the internet is a test that
+// fails in a train. It is registered only in the test build, so nothing can
+// subscribe to it in a real one.
+#[cfg(test)]
+static FIXTURE: fixture::Fixture = fixture::Fixture;
+#[cfg(not(test))]
+static SOURCES: &[&dyn Source] = &[&BBC];
+#[cfg(test)]
+static SOURCES: &[&dyn Source] = &[&BBC, &FIXTURE];
+
+#[cfg(test)]
+pub mod fixture {
+    //! A source that answers from a fixed document instead of the network.
+
+    use super::{Collecting, Source};
+    use crate::fetch::{self, FetchError};
+
+    /// The subscription address the fixture claims.
+    pub const URL: &str = "timeline://fixture/feed";
+    /// A path whose collection fails, for the failure paths of refresh and add.
+    pub const BROKEN_URL: &str = "timeline://fixture/broken";
+
+    const PATHS: &[&str] = &["feed", "broken"];
+
+    const FEED: &str = r#"<?xml version="1.0"?>
+<rss version="2.0"><channel><title>Fixture Source</title><link>https://fixture.example/</link>
+<item><title>F1</title><link>https://fixture.example/1</link><guid>f-1</guid>
+  <description>&lt;p&gt;First&lt;/p&gt;</description></item>
+<item><title>F2</title><link>https://fixture.example/2</link><guid>f-2</guid>
+  <description>&lt;p&gt;Second&lt;/p&gt;</description></item>
+</channel></rss>"#;
+
+    pub struct Fixture;
+
+    impl Source for Fixture {
+        fn name(&self) -> &'static str {
+            "fixture"
+        }
+
+        fn paths(&self) -> &'static [&'static str] {
+            PATHS
+        }
+
+        fn canonical_path(&self, path: &str) -> Option<String> {
+            let path = path.trim_matches('/').to_ascii_lowercase();
+            PATHS.contains(&path.as_str()).then_some(path)
+        }
+
+        fn collect<'a>(&'a self, canonical: &'a str) -> Collecting<'a> {
+            Box::pin(async move {
+                if canonical == BROKEN_URL {
+                    return Err(FetchError::plain("fixture source is broken"));
+                }
+                fetch::parse_feed(FEED.as_bytes()).map_err(FetchError::plain)
+            })
+        }
+    }
+}
+
+/// What a custom-source URL resolved to.
+pub struct Resolved {
+    pub source: &'static dyn Source,
+    /// The canonical URL. This, not the reader's input, is what a subscription
+    /// stores — otherwise two spellings of one source would be two subscriptions
+    /// holding half its read state each.
+    pub url: String,
+}
+
+/// Why a URL is not a usable custom source.
+#[derive(Debug)]
+pub enum ResolveError {
+    /// Not a custom-source URL at all: the caller should treat it as a feed URL.
+    NotCustom,
+    /// A custom-source URL this build will not act on, and the message to show
+    /// the reader. Unlike [`NotCustom`](ResolveError::NotCustom) this is not a
+    /// fallback: the input was meant as a source and cannot be used as one.
+    Rejected(String),
+}
+
+/// Resolve a user-supplied URL to the source that claims it.
+pub fn resolve(input: &str) -> Result<Resolved, ResolveError> {
+    let parsed = Url::parse(input.trim()).map_err(|_| ResolveError::NotCustom)?;
+    if parsed.scheme() != SCHEME {
+        return Err(ResolveError::NotCustom);
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(ResolveError::Rejected(format!(
+            "a {SCHEME}:// source takes no parameters; a variant of a source is a path, e.g. {}",
+            example_url()
+        )));
+    }
+    // A non-special scheme keeps its host as written, so the case is folded here
+    // rather than assumed. `timeline:bbc/top` (no authority) has no host at all.
+    let Some(name) = parsed.host_str().filter(|h| !h.is_empty()).map(str::to_ascii_lowercase)
+    else {
+        return Err(ResolveError::Rejected(format!(
+            "a custom source URL looks like {SCHEME}://<source>/<path>, e.g. {}",
+            example_url()
+        )));
+    };
+    let Some(source) = SOURCES.iter().copied().find(|s| s.name() == name) else {
+        return Err(ResolveError::Rejected(format!(
+            "unknown source \"{name}\"; this build provides: {}",
+            names()
+        )));
+    };
+    let path = parsed.path().trim_matches('/');
+    let Some(canonical_path) = source.canonical_path(path) else {
+        return Err(ResolveError::Rejected(format!(
+            "source \"{}\" has no path \"{path}\"; it provides: {}",
+            source.name(),
+            source.paths().join(", ")
+        )));
+    };
+    Ok(Resolved {
+        source,
+        url: format!("{SCHEME}://{}/{canonical_path}", source.name()),
+    })
+}
+
+/// Whether `url` addresses a custom source at all, claimed by this build or not.
+///
+/// OPML uses this to leave such subscriptions out of an export; a reader cannot
+/// collect them, so writing one into the file would only create a dead
+/// subscription on the other side.
+pub fn is_custom_url(url: &str) -> bool {
+    Url::parse(url.trim())
+        .map(|parsed| parsed.scheme() == SCHEME)
+        .unwrap_or(false)
+}
+
+fn names() -> String {
+    SOURCES.iter().map(|s| s.name()).collect::<Vec<_>>().join(", ")
+}
+
+/// One URL that this build would accept, for the error messages that have to
+/// show the shape rather than describe it.
+fn example_url() -> String {
+    match SOURCES.first() {
+        Some(source) => format!("{SCHEME}://{}/{}", source.name(), source.paths().first().unwrap_or(&"")),
+        None => format!("{SCHEME}://<source>/<path>"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rejection(input: &str) -> String {
+        match resolve(input) {
+            Ok(resolved) => panic!("{input} resolved to {}", resolved.url),
+            Err(ResolveError::Rejected(message)) => message,
+            Err(ResolveError::NotCustom) => panic!("{input} was not seen as a custom-source URL"),
+        }
+    }
+
+    #[test]
+    fn a_claimed_url_resolves_to_its_source_and_canonical_form() {
+        let resolved = resolve("timeline://bbc/zhongwen/trad").unwrap();
+        assert_eq!(resolved.source.name(), "bbc");
+        assert_eq!(resolved.url, "timeline://bbc/zhongwen/trad");
+    }
+
+    #[test]
+    fn two_spellings_canonicalise_to_one_url() {
+        // Non-special schemes keep their host as written, and the path is the
+        // source's to fold, so this is the pair that proves both halves.
+        let shouting = resolve("timeline://BBC/Zhongwen/Trad").unwrap();
+        let plain = resolve("timeline://bbc/zhongwen/trad").unwrap();
+        assert_eq!(shouting.url, plain.url);
+    }
+
+    #[test]
+    fn parameters_are_refused_rather_than_dropped() {
+        let message = rejection("timeline://bbc/zhongwen/trad?limit=10");
+        assert!(message.contains("takes no parameters"), "{message}");
+        assert!(message.contains("is a path"), "{message}");
+    }
+
+    #[test]
+    fn a_fragment_is_refused_too() {
+        let message = rejection("timeline://bbc/zhongwen/trad#top");
+        assert!(message.contains("takes no parameters"), "{message}");
+    }
+
+    #[test]
+    fn an_unknown_source_names_what_this_build_provides() {
+        let message = rejection("timeline://example/news");
+        assert!(message.contains("unknown source"), "{message}");
+        assert!(message.contains("bbc"), "{message}");
+    }
+
+    #[test]
+    fn an_unknown_path_names_the_paths_its_source_offers() {
+        let message = rejection("timeline://bbc/zhongwen/xx");
+        assert!(message.contains("no path"), "{message}");
+        assert!(message.contains("zhongwen/trad"), "{message}");
+    }
+
+    #[test]
+    fn a_url_without_an_authority_says_what_the_shape_is() {
+        let message = rejection("timeline:bbc");
+        assert!(message.contains("timeline://<source>/<path>"), "{message}");
+    }
+
+    #[test]
+    fn a_feed_url_is_not_a_custom_source() {
+        assert!(matches!(
+            resolve("https://fixture.example/rss"),
+            Err(ResolveError::NotCustom)
+        ));
+    }
+
+    #[test]
+    fn an_unclaimed_custom_url_is_still_recognised_as_one() {
+        assert!(is_custom_url("timeline://example/news"));
+        assert!(!is_custom_url("https://fixture.example/rss"));
+    }
+}

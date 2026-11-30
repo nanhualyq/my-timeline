@@ -6,6 +6,7 @@ mod opml;
 mod reader;
 mod rowdetail;
 mod sanitize;
+mod sources;
 mod sync;
 mod webdav;
 
@@ -124,7 +125,9 @@ fn import_opml(app: tauri::AppHandle, xml: String) -> Result<opml::ImportOutcome
 }
 
 /// Render all subscriptions (with folder grouping) as OPML text. The frontend
-/// writes it wherever the platform's file picker pointed.
+/// writes it wherever the platform's file picker pointed. Subscriptions this
+/// application collects itself are not in the document; the outcome says how
+/// many were left out.
 #[tauri::command]
 fn export_opml(app: tauri::AppHandle) -> Result<opml::ExportOutcome, String> {
     let conn = shared_conn(&app)?;
@@ -133,6 +136,7 @@ fn export_opml(app: tauri::AppHandle) -> Result<opml::ExportOutcome, String> {
     Ok(opml::ExportOutcome {
         xml: exported.xml,
         feeds_exported: exported.feeds_exported,
+        sources_skipped: exported.sources_skipped,
     })
 }
 

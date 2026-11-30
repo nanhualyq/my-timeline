@@ -8,7 +8,7 @@ Lets users migrate subscriptions to and from other RSS readers by importing and 
 
 ### Requirement: User can import an OPML file
 
-The system SHALL let the user choose an `.opml` file and import it: top-level and nested outlines that carry a feed URL SHALL become subscriptions, and outlines without a feed URL that contain feed outlines SHALL become folders; since folders are flat, feeds from nested folder outlines SHALL be assigned to their top-level ancestor folder. The import SHALL report how many feeds were added and how many were skipped. The file SHALL be chosen through the platform's file picker, and the system SHALL accept whatever reference the picker returns — a filesystem path or, where the platform provides one, an opaque document reference — without requiring the reader to copy or move the file first.
+The system SHALL let the user choose an `.opml` file and import it: top-level and nested outlines that carry a feed URL SHALL become subscriptions, and outlines without a feed URL that contain feed outlines SHALL become folders; since folders are flat, feeds from nested folder outlines SHALL be assigned to their top-level ancestor folder. An outline whose URL names a source the application collects itself SHALL become a subscription to that source, and an outline whose URL names a source this build does not provide SHALL be skipped and reported as skipped, rather than stored as a subscription that can never be fetched. The import SHALL report how many feeds were added and how many were skipped. The file SHALL be chosen through the platform's file picker, and the system SHALL accept whatever reference the picker returns — a filesystem path or, where the platform provides one, an opaque document reference — without requiring the reader to copy or move the file first.
 
 #### Scenario: Importing a fresh OPML file
 
@@ -19,6 +19,16 @@ The system SHALL let the user choose an `.opml` file and import it: top-level an
 
 - **WHEN** the user imports an OPML file where a folder outline contains another folder outline containing feeds
 - **THEN** the feeds are assigned to the top-level ancestor folder, since folders are flat
+
+#### Scenario: Importing a hand-written custom source
+
+- **WHEN** the user imports an OPML file whose outline URL names a source this build provides
+- **THEN** a subscription to that source is created under the source's canonical URL, with no entries until the next refresh
+
+#### Scenario: Importing a custom source this build does not provide
+
+- **WHEN** the user imports an OPML file whose outline URL names a source this build does not provide, alongside outlines that are ordinary feeds
+- **THEN** the ordinary feeds are created, no subscription is created for the unknown source, and the import reports it as skipped
 
 #### Scenario: Importing an invalid file
 
@@ -55,7 +65,7 @@ Import SHALL only create folder and feed records. It SHALL NOT fetch any feed; e
 
 ### Requirement: User can export an OPML file
 
-The system SHALL let the user export all subscriptions as an `.opml` file, with each feed placed inside an outline for its folder; uncategorized feeds SHALL be exported as top-level feed outlines. The exported file SHALL be valid OPML that can be re-imported without loss of folder grouping. The destination SHALL be chosen through the platform's file picker, and the system SHALL write through the reference the picker returns, including opaque document references on platforms that provide them, and SHALL report an error naming the destination when the write fails.
+The system SHALL let the user export their feed subscriptions as an `.opml` file, with each feed placed inside an outline for its folder; uncategorized feeds SHALL be exported as top-level feed outlines. Subscriptions to sources the application collects itself SHALL NOT be exported, because another reader cannot collect them, and a folder holding only such subscriptions SHALL NOT be written, because an import cannot restore it. The export SHALL state how many subscriptions were left out for that reason, so a smaller file is never silent. The exported file SHALL be valid OPML that can be re-imported without loss of folder grouping. The destination SHALL be chosen through the platform's file picker, and the system SHALL write through the reference the picker returns, including opaque document references on platforms that provide them, and SHALL report an error naming the destination when the write fails.
 
 #### Scenario: Exporting subscriptions with folders
 
@@ -64,8 +74,18 @@ The system SHALL let the user export all subscriptions as an `.opml` file, with 
 
 #### Scenario: Round-trip export then import
 
-- **WHEN** the user exports their subscriptions and re-imports the file into an empty application state
+- **WHEN** the user exports their feed subscriptions and re-imports the file into an empty application state
 - **THEN** the same folders, folder grouping, and feed URLs are present afterwards
+
+#### Scenario: A custom source is left out and counted
+
+- **WHEN** the user exports a subscription set holding two feeds and one subscription collected by the application
+- **THEN** the file contains the two feeds, the subscription is absent from it, and the export reports that one subscription was not exported
+
+#### Scenario: A folder holding only custom sources is not written
+
+- **WHEN** the user exports a subscription set where folder "BBC" holds one subscription collected by the application and nothing else
+- **THEN** no "BBC" outline appears in the file
 
 #### Scenario: Exporting through a platform document picker
 
@@ -76,3 +96,4 @@ The system SHALL let the user export all subscriptions as an `.opml` file, with 
 
 - **WHEN** the destination the picker returns cannot be written
 - **THEN** the user sees an error message naming the destination and the subscriptions are unchanged
+

@@ -82,16 +82,14 @@ pub fn excerpt_from_html(html: &str) -> String {
     truncate_at_word_boundary(&plain_text(html), EXCERPT_MAX_CHARS)
 }
 
-/// The entry's cover image: the URL of the most explicitly declared image.
+/// The cover the feed declares in its own metadata, ignoring the body.
 ///
 /// Precedence follows how deliberately a feed points at "the entry's image":
-/// a `media:thumbnail` is exactly that, `media:content` and image enclosures are
-/// attachments, and the first `<img>` in the body is a heuristic tried last.
-pub fn cover_from_entry(
-    entry: &Entry,
-    content_html: &str,
-    feed_site_url: Option<&str>,
-) -> Option<String> {
+/// a `media:thumbnail` is exactly that, while `media:content` and image
+/// enclosures are attachments. The first `<img>` in the body is the heuristic
+/// tried after these, by whoever assembles the entry (`fetch::finish_entry`),
+/// so the body is not searched twice.
+pub fn declared_cover(entry: &Entry, feed_site_url: Option<&str>) -> Option<String> {
     let bases = bases_for(entry, feed_site_url);
     let thumbnails = entry
         .media
@@ -117,7 +115,7 @@ pub fn cover_from_entry(
         .filter(|l| l.rel.as_deref() == Some("enclosure"))
         .filter(|l| l.media_type.as_deref().is_some_and(is_image_type))
         .find_map(|l| resolve_url(&l.href, &bases));
-    enclosure.or_else(|| cover_from_html(content_html, &bases))
+    enclosure
 }
 
 /// First `<img>` in `html`, resolved against `bases`. Used as the last-resort
@@ -164,9 +162,9 @@ fn is_image_type(media_type: &str) -> bool {
     media_type.to_ascii_lowercase().starts_with("image/")
 }
 
-/// Where relative image references can be resolved against, most specific
+/// Where relative references in an entry's body resolve against, most specific
 /// first: the entry's own base, its link, then the feed's site address.
-fn bases_for<'a>(entry: &'a Entry, feed_site_url: Option<&'a str>) -> Vec<&'a str> {
+pub fn bases_for<'a>(entry: &'a Entry, feed_site_url: Option<&'a str>) -> Vec<&'a str> {
     let mut bases = Vec::new();
     if let Some(base) = entry.base.as_deref() {
         bases.push(base);
@@ -302,7 +300,7 @@ mod tests {
     }
 
     #[test]
-    fn cover_prefers_media_thumbnail() {
+    fn declared_cover_prefers_media_thumbnail() {
         let entry = parse_entry(
             r#"<item><title>T</title><guid>g</guid>
                <media:thumbnail url="https://img.example/thumb.jpg"/>
@@ -310,56 +308,47 @@ mod tests {
                <description>&lt;img src="https://img.example/inline.jpg"/&gt;</description>
             </item>"#,
         );
-        let html = ammonia::clean("<img src=\"https://img.example/inline.jpg\">");
         assert_eq!(
-            cover_from_entry(&entry, &html, Some("https://site.example/")).as_deref(),
+            declared_cover(&entry, Some("https://site.example/")).as_deref(),
             Some("https://img.example/thumb.jpg")
         );
     }
 
     #[test]
-    fn cover_falls_back_to_image_media_content() {
+    fn declared_cover_falls_back_to_image_media_content() {
         let entry = parse_entry(
             r#"<item><title>T</title><guid>g</guid>
                <media:content url="https://img.example/content.jpg" type="image/jpeg"/>
-               <description>&lt;img src="https://img.example/inline.jpg"/&gt;</description>
             </item>"#,
         );
-        let html = ammonia::clean("<img src=\"https://img.example/inline.jpg\">");
         assert_eq!(
-            cover_from_entry(&entry, &html, None).as_deref(),
+            declared_cover(&entry, None).as_deref(),
             Some("https://img.example/content.jpg")
         );
     }
 
     #[test]
-    fn cover_falls_back_to_image_enclosure() {
+    fn declared_cover_falls_back_to_image_enclosure() {
         let entry = parse_entry(
             r#"<item><title>T</title><guid>g</guid>
                <enclosure url="https://img.example/enclosure.png" type="image/png" length="1"/>
-               <description>&lt;img src="https://img.example/inline.jpg"/&gt;</description>
             </item>"#,
         );
-        let html = ammonia::clean("<img src=\"https://img.example/inline.jpg\">");
         assert_eq!(
-            cover_from_entry(&entry, &html, None).as_deref(),
+            declared_cover(&entry, None).as_deref(),
             Some("https://img.example/enclosure.png")
         );
     }
 
     #[test]
-    fn cover_falls_back_to_first_image_in_content() {
-        let entry = parse_entry(r#"<item><title>T</title><guid>g</guid></item>"#);
-        let html = ammonia::clean("<p>x</p><img src=\"/first.jpg\"><img src=\"/second.jpg\">");
-        assert_eq!(
-            cover_from_entry(&entry, &html, Some("https://site.example/blog/")).as_deref(),
-            Some("https://site.example/first.jpg")
+    fn nothing_declared_yields_no_cover() {
+        // Declared covers never look at the body: the body is the last resort,
+        // applied by `fetch::finish_entry` after this returns None.
+        let entry = parse_entry(
+            r#"<item><title>T</title><guid>g</guid>
+               <description>&lt;img src="https://img.example/inline.jpg"/&gt;</description>
+            </item>"#,
         );
-    }
-
-    #[test]
-    fn no_image_material_yields_no_cover() {
-        let entry = parse_entry(r#"<item><title>T</title><guid>g</guid></item>"#);
-        assert_eq!(cover_from_entry(&entry, "<p>text only</p>", None), None);
+        assert_eq!(declared_cover(&entry, Some("https://site.example/")), None);
     }
 }

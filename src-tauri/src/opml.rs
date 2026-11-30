@@ -16,11 +16,14 @@ pub struct ImportOutcome {
     pub folders_created: i64,
 }
 
-/// The rendered document plus its feed count (not sent to the frontend as-is).
+/// The rendered document plus what it left out (not sent to the frontend as-is).
 #[derive(Debug, Clone)]
 pub struct Exported {
     pub xml: String,
     pub feeds_exported: i64,
+    /// Subscriptions the application collects itself: another reader could not
+    /// collect them, so they are not written.
+    pub sources_skipped: i64,
 }
 
 /// Serializable result of an export: the rendered document, so the frontend
@@ -30,6 +33,9 @@ pub struct Exported {
 pub struct ExportOutcome {
     pub xml: String,
     pub feeds_exported: i64,
+    /// How many subscriptions were left out because this application collects
+    /// them. Reported so a smaller file is never silent.
+    pub sources_skipped: i64,
 }
 
 /// A feed outline found in the document, with the folder it belongs to.
@@ -44,7 +50,8 @@ struct PendingFeed {
 /// Import an OPML document. Merge-only: an already-subscribed URL is skipped
 /// (its folder assignment and entries are untouched); new feeds are inserted
 /// with the title from the outline. Creates folders on demand. Performs no
-/// fetching — entries only arrive through a later manual refresh.
+/// fetching — entries only arrive through a later manual refresh, including for
+/// a subscription this application collects itself.
 pub fn import_opml(conn: &Connection, xml: &str) -> Result<ImportOutcome, String> {
     let doc = roxmltree::Document::parse(xml).map_err(|e| format!("invalid OPML: {e}"))?;
     let root = doc.root_element();
@@ -68,7 +75,23 @@ pub fn import_opml(conn: &Connection, xml: &str) -> Result<ImportOutcome, String
     };
 
     for feed in pending {
-        if db::feed_id_by_url(&tx, &feed.url)
+        // A collected subscription is not a feed URL: it is stored under the
+        // source's canonical form, so an outline written with different case still
+        // refreshes the subscription that exists. One naming a source this build
+        // does not provide is skipped — storing it would leave a subscription here
+        // that can never be collected.
+        let url = if crate::sources::is_custom_url(&feed.url) {
+            match crate::sources::resolve(&feed.url) {
+                Ok(resolved) => resolved.url,
+                Err(_) => {
+                    outcome.feeds_skipped += 1;
+                    continue;
+                }
+            }
+        } else {
+            feed.url.clone()
+        };
+        if db::feed_id_by_url(&tx, &url)
             .map_err(|e| e.to_string())?
             .is_some()
         {
@@ -95,11 +118,11 @@ pub fn import_opml(conn: &Connection, xml: &str) -> Result<ImportOutcome, String
             .as_deref()
             .map(str::trim)
             .filter(|t| !t.is_empty())
-            .unwrap_or(feed.url.as_str())
+            .unwrap_or(url.as_str())
             .to_string();
         tx.execute(
             "INSERT INTO feeds (url, title, site_url, folder_id) VALUES (?1, ?2, ?3, ?4)",
-            params![feed.url, title, feed.site_url, folder_id],
+            params![url, title, feed.site_url, folder_id],
         )
         .map_err(|e| e.to_string())?;
         outcome.feeds_added += 1;
@@ -160,12 +183,25 @@ fn load_folder_names(conn: &Connection) -> Result<HashMap<String, i64>, String> 
     .collect()
 }
 
-/// Render all subscriptions as OPML. Each folder becomes an outline wrapping
+/// Render the feed subscriptions as OPML. Each folder becomes an outline wrapping
 /// its feeds; uncategorized feeds are exported as top-level feed outlines.
 /// Empty folders are omitted because import cannot restore them.
+///
+/// Subscriptions this application collects itself are left out: another reader
+/// has no way to collect them, so writing one into the file would only create a
+/// dead subscription at the other end. They are counted, and a folder left holding
+/// nothing is omitted for the same reason an empty one is.
 pub fn export_opml(conn: &Connection) -> Result<Exported, String> {
     let folders = db::list_folders(conn)?;
     let all_feeds = db::list_feeds(conn).map_err(|e| e.to_string())?;
+
+    // Counted across the whole library, so a folder that disappears entirely is
+    // still accounted for in the report.
+    let sources_skipped = all_feeds
+        .iter()
+        .filter(|feed| crate::sources::is_custom_url(&feed.url))
+        .count() as i64;
+    let exportable = |feed: &&db::FeedDto| !crate::sources::is_custom_url(&feed.url);
 
     let mut out = String::new();
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
@@ -175,26 +211,31 @@ pub fn export_opml(conn: &Connection) -> Result<Exported, String> {
 
     let mut feeds_exported = 0i64;
     for folder in &folders {
-        if folder.feeds.is_empty() {
+        let feeds: Vec<&db::FeedDto> = folder.feeds.iter().filter(exportable).collect();
+        if feeds.is_empty() {
             continue;
         }
         out.push_str(&format!(
             "    <outline text=\"{}\">\n",
             escape(&folder.name)
         ));
-        for feed in &folder.feeds {
+        for feed in feeds {
             out.push_str(&feed_outline(feed, "      "));
             feeds_exported += 1;
         }
         out.push_str("    </outline>\n");
     }
-    for feed in all_feeds.iter().filter(|f| f.folder_id.is_none()) {
+    for feed in all_feeds.iter().filter(|f| f.folder_id.is_none()).filter(exportable) {
         out.push_str(&feed_outline(feed, "    "));
         feeds_exported += 1;
     }
 
     out.push_str("  </body>\n</opml>\n");
-    Ok(Exported { xml: out, feeds_exported })
+    Ok(Exported {
+        xml: out,
+        feeds_exported,
+        sources_skipped,
+    })
 }
 
 fn feed_outline(feed: &db::FeedDto, indent: &str) -> String {
@@ -294,6 +335,45 @@ mod tests {
     }
 
     #[test]
+    fn import_creates_a_subscription_for_a_source_this_build_claims_without_fetching() {
+        let conn = open_memory().unwrap();
+        let opml = r#"<opml version="2.0"><body>
+            <outline text="BBC 中文">
+              <outline text="BBC trad" xmlUrl="timeline://BBC/Zhongwen/Trad"/>
+            </outline>
+          </body></opml>"#;
+
+        let outcome = import_opml(&conn, opml).unwrap();
+
+        assert_eq!(outcome.feeds_added, 1);
+        let feeds = db::list_feeds(&conn).unwrap();
+        assert_eq!(feeds[0].url, "timeline://bbc/zhongwen/trad", "stored canonically");
+        assert_eq!(feeds[0].title, "BBC trad");
+        assert_eq!(
+            db::count_feed_entries(&conn, feeds[0].id).unwrap(),
+            0,
+            "import creates the subscription only; entries arrive on a refresh"
+        );
+    }
+
+    #[test]
+    fn import_skips_a_source_this_build_does_not_provide_and_keeps_the_rest() {
+        let conn = open_memory().unwrap();
+        let opml = r#"<opml version="2.0"><body>
+            <outline text="K" xmlUrl="https://a.example/feed"/>
+            <outline text="N" xmlUrl="timeline://newer/news"/>
+          </body></opml>"#;
+
+        let outcome = import_opml(&conn, opml).unwrap();
+
+        assert_eq!(outcome.feeds_added, 1);
+        assert_eq!(outcome.feeds_skipped, 1, "reported, not stored");
+        let feeds = db::list_feeds(&conn).unwrap();
+        assert_eq!(feeds.len(), 1);
+        assert_eq!(feeds[0].url, "https://a.example/feed");
+    }
+
+    #[test]
     fn import_creates_no_folder_when_all_its_feeds_are_skipped() {
         let conn = open_memory().unwrap();
         db::insert_or_update_feed(&conn, "https://theverge.com/rss.xml", "Old", None).unwrap();
@@ -319,6 +399,43 @@ mod tests {
         assert!(import_opml(&conn, "<opml version=\"2.0\"></opml>").is_err(), "missing body");
         assert_eq!(db::list_feeds(&conn).unwrap().len(), 0, "nothing created on rejection");
         assert_eq!(db::list_folders(&conn).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn export_leaves_out_a_subscription_this_app_collects_and_says_how_many() {
+        let conn = open_memory().unwrap();
+        db::insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        db::insert_or_update_feed(&conn, "https://b.example/feed", "B", None).unwrap();
+        db::insert_or_update_feed(&conn, "timeline://bbc/zhongwen/trad", "BBC 中文", None).unwrap();
+
+        let exported = export_opml(&conn).unwrap();
+
+        assert_eq!(exported.feeds_exported, 2);
+        assert_eq!(exported.sources_skipped, 1, "reported, so a smaller file is not silent");
+        assert!(
+            !exported.xml.contains("timeline://"),
+            "another reader cannot collect it: {}",
+            exported.xml
+        );
+    }
+
+    #[test]
+    fn export_writes_no_outline_for_a_folder_holding_only_collected_subscriptions() {
+        let conn = open_memory().unwrap();
+        let bbc = db::create_folder(&conn, "BBC").unwrap();
+        let source = db::insert_or_update_feed(&conn, "timeline://bbc/zhongwen/trad", "BBC 中文", None)
+            .unwrap();
+        db::move_feed_to_folder(&conn, source, Some(bbc.id)).unwrap();
+
+        let exported = export_opml(&conn).unwrap();
+
+        assert_eq!(exported.feeds_exported, 0);
+        assert_eq!(exported.sources_skipped, 1);
+        assert!(
+            !exported.xml.contains("BBC"),
+            "an outline import cannot restore is worse than none: {}",
+            exported.xml
+        );
     }
 
     #[test]
