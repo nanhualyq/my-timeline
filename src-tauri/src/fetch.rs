@@ -91,13 +91,30 @@ fn describe(error: &dyn std::error::Error) -> String {
 
 /// Fetch a URL and return its bytes plus the final URL after redirects.
 pub async fn fetch_bytes(url: &str) -> Result<(Vec<u8>, String), FetchError> {
+    fetch_bytes_with(url, &[]).await
+}
+
+/// The same, with request headers of the caller's choosing.
+///
+/// A collector that reads an API rather than a feed sometimes has to send one:
+/// Douban's mobile API answers `400` unless the request names its own site as
+/// `Referer`. The timeout, the user agent and the rule that a refusal arrives as
+/// a [`FetchError`] carrying its status stay here rather than being copied into
+/// the source, because every ingest path has to fail the same way.
+pub async fn fetch_bytes_with(
+    url: &str,
+    headers: &[(&str, &str)],
+) -> Result<(Vec<u8>, String), FetchError> {
     let client = reqwest::Client::builder()
         .timeout(FETCH_TIMEOUT)
         .user_agent("my-timeline-rss/0.1")
         .build()
         .map_err(|e| FetchError::plain(e.to_string()))?;
-    let resp = client
-        .get(url)
+    let mut request = client.get(url);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let resp = request
         .send()
         .await
         .map_err(|e| FetchError::plain(format!("request failed: {}", describe(&e))))?;
@@ -510,6 +527,52 @@ mod tests {
     fn rejects_non_feed_bytes() {
         assert!(parse_feed(b"<html><body>not a feed</body></html>").is_err());
         assert!(!looks_like_feed(b"<html><body>not a feed</body></html>"));
+    }
+
+    /// A local server that answers with the request head it received, so a test
+    /// can assert what actually went over the wire. The one in `reader.rs`
+    /// answers by path instead, which cannot show a header at all.
+    fn echo_server() -> String {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let body = String::from_utf8_lossy(&buf[..n]).to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn extra_headers_reach_the_wire() {
+        let base = echo_server();
+        let (bytes, _) = fetch_bytes_with(&base, &[("Referer", "https://m.douban.com/movie/")])
+            .await
+            .unwrap();
+        let head = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+        assert!(
+            head.contains("referer: https://m.douban.com/movie/"),
+            "the referer is what Douban refuses a request for: {head}"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_headers_are_sent_that_nobody_asked_for() {
+        let base = echo_server();
+        let (bytes, _) = fetch_bytes(&base).await.unwrap();
+        let head = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+        assert!(!head.contains("referer:"), "{head}");
     }
 
     /// The refresh path does not know what a source is: a subscription whose URL

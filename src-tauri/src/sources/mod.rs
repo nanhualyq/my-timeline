@@ -30,6 +30,7 @@ use std::pin::Pin;
 use url::Url;
 
 pub mod bbc;
+pub mod douban;
 
 /// The scheme a custom-source subscription's URL begins with.
 pub const SCHEME: &str = "timeline";
@@ -50,12 +51,23 @@ pub trait Source: Sync {
     /// source whose paths are site sections can fold case, while one whose path
     /// is free text (a search term, a user handle) must not.
     fn canonical_path(&self, path: &str) -> Option<String>;
+    /// How this source's paths are written, for the error that refuses one.
+    ///
+    /// [`paths`](Source::paths) can only list a finite set, and a source whose
+    /// paths continue with a value (`movie_hot/8`) has one that is not finite, so
+    /// a source like that states the shape here instead of enumerating. The
+    /// default is the plain list, which is honest for a source with no such
+    /// continuation.
+    fn path_help(&self) -> String {
+        self.paths().join(", ")
+    }
     /// Collect the subscription named by `canonical`.
     fn collect<'a>(&'a self, canonical: &'a str) -> Collecting<'a>;
 }
 
 /// Every source this build provides. Adding a site is one file and one line here.
 static BBC: bbc::Bbc = bbc::Bbc;
+static DOUBAN: douban::Douban = douban::Douban;
 
 // The tests need a subscription that exists without an upstream: every real
 // source is network-backed, and a test that reached the internet is a test that
@@ -64,9 +76,9 @@ static BBC: bbc::Bbc = bbc::Bbc;
 #[cfg(test)]
 static FIXTURE: fixture::Fixture = fixture::Fixture;
 #[cfg(not(test))]
-static SOURCES: &[&dyn Source] = &[&BBC];
+static SOURCES: &[&dyn Source] = &[&BBC, &DOUBAN];
 #[cfg(test)]
-static SOURCES: &[&dyn Source] = &[&BBC, &FIXTURE];
+static SOURCES: &[&dyn Source] = &[&BBC, &DOUBAN, &FIXTURE];
 
 #[cfg(test)]
 pub mod fixture {
@@ -169,7 +181,7 @@ pub fn resolve(input: &str) -> Result<Resolved, ResolveError> {
         return Err(ResolveError::Rejected(format!(
             "source \"{}\" has no path \"{path}\"; it provides: {}",
             source.name(),
-            source.paths().join(", ")
+            source.path_help()
         )));
     };
     Ok(Resolved {
@@ -255,6 +267,32 @@ mod tests {
         let message = rejection("timeline://bbc/zhongwen/xx");
         assert!(message.contains("no path"), "{message}");
         assert!(message.contains("zhongwen/trad"), "{message}");
+    }
+
+    #[test]
+    fn a_douban_list_resolves_to_its_canonical_form() {
+        let resolved = resolve("timeline://douban/tv_hot").unwrap();
+        assert_eq!(resolved.source.name(), "douban");
+        assert_eq!(resolved.url, "timeline://douban/tv_hot");
+
+        let threshold = resolve("timeline://douban/movie_hot/9.0").unwrap();
+        assert_eq!(threshold.url, "timeline://douban/movie_hot/9");
+    }
+
+    #[test]
+    fn an_unknown_value_in_a_douban_path_states_the_range() {
+        let message = rejection("timeline://douban/movie_hot/11");
+        assert!(message.contains("movie_hot[/<min>]"), "{message}");
+        assert!(message.contains("0 to 10"), "{message}");
+        assert!(message.contains("one decimal place"), "{message}");
+    }
+
+    #[test]
+    fn the_unknown_source_error_names_every_source_this_build_has() {
+        let message = rejection("timeline://example/news");
+        for name in ["bbc", "douban"] {
+            assert!(message.contains(name), "{message}");
+        }
     }
 
     #[test]
