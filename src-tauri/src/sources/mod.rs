@@ -207,6 +207,30 @@ fn names() -> String {
     SOURCES.iter().map(|s| s.name()).collect::<Vec<_>>().join(", ")
 }
 
+/// Every URL this build will subscribe to as a custom source, for the input that
+/// adds a subscription to offer as candidates.
+///
+/// Only [`Source::paths`] is read, never [`Source::path_help`]: `paths` is by
+/// construction the set [`Source::canonical_path`] accepts with nothing after it,
+/// so every string here subscribes. A source whose path space continues with a
+/// value (`movie_hot/8`) is therefore offered in its plain form, which is a URL it
+/// accepts, rather than as a template that `resolve` would refuse.
+///
+/// Derived from the registry and not written down anywhere else, so a source added
+/// to (or removed from) this build changes the offers with no second edit — the
+/// failure this avoids is suggesting a URL the application then rejects.
+pub fn suggestions() -> Vec<String> {
+    SOURCES
+        .iter()
+        .flat_map(|source| {
+            source
+                .paths()
+                .iter()
+                .map(move |path| format!("{SCHEME}://{}/{path}", source.name()))
+        })
+        .collect()
+}
+
 /// One URL that this build would accept, for the error messages that have to
 /// show the shape rather than describe it.
 fn example_url() -> String {
@@ -325,5 +349,53 @@ mod tests {
     fn an_unclaimed_custom_url_is_still_recognised_as_one() {
         assert!(is_custom_url("timeline://example/news"));
         assert!(!is_custom_url("https://fixture.example/rss"));
+    }
+
+    #[test]
+    fn every_offered_url_is_one_this_build_accepts_unchanged() {
+        // The point of offering a URL is that submitting it works, so resolving it
+        // has to succeed *and* leave it alone: a suggestion that canonicalises to
+        // something else is a suggestion that is not the subscription it names.
+        let offered = suggestions();
+        assert!(!offered.is_empty(), "this build provides sources");
+        for url in &offered {
+            let resolved = resolve(url).unwrap_or_else(|_| panic!("{url} is offered but refused"));
+            assert_eq!(&resolved.url, url, "{url} is offered in a form that changes");
+        }
+    }
+
+    #[test]
+    fn the_offers_are_exactly_the_paths_the_names_this_build_has() {
+        let offered = suggestions();
+        let mut hosts: Vec<String> = offered
+            .iter()
+            .map(|url| Url::parse(url).unwrap().host_str().unwrap().to_string())
+            .collect();
+        hosts.sort();
+        hosts.dedup();
+        let mut provided: Vec<String> =
+            SOURCES.iter().map(|s| s.name().to_string()).collect();
+        provided.sort();
+        assert_eq!(hosts, provided, "no source is missing and none is invented");
+
+        // Every offer is one of the offering source's own paths — not a path from
+        // another source, and not one the source never claimed.
+        for url in &offered {
+            let parsed = Url::parse(url).unwrap();
+            let name = parsed.host_str().unwrap();
+            let path = parsed.path().trim_matches('/');
+            let source = SOURCES.iter().find(|s| s.name() == name).unwrap();
+            assert!(
+                source.paths().contains(&path),
+                "{url} names a path {name} does not offer"
+            );
+        }
+
+        // One offer per path, no duplicates: two spellings of one URL would show
+        // as two identical rows in the input's list.
+        let mut unique = offered.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), offered.len(), "{offered:?}");
     }
 }

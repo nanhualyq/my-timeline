@@ -218,6 +218,15 @@ async fn add_feed(app: tauri::AppHandle, url: String) -> Result<db::FeedDto, Str
     }
 }
 
+/// The `timeline://` URLs this build can subscribe to, for the add-feed input to
+/// offer as candidates. Read straight from the compiled-in source registry, so the
+/// offers and the URLs `add_feed` accepts cannot disagree; no database and no
+/// network, because a suggestion list is not worth a fetch either.
+#[tauri::command]
+fn list_source_urls() -> Vec<String> {
+    sources::suggestions()
+}
+
 /// Refresh one feed. The run — which feeds, in what order, and how many at a
 /// time — is the frontend's decision; this command fetches exactly the feed it
 /// is given and reports what came of it.
@@ -453,6 +462,7 @@ pub fn run() {
             sync_state,
             remove_feed,
             add_feed,
+            list_source_urls,
             refresh_feed,
             starred_feed_ids,
             load_refresh_settings,

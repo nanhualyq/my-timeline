@@ -15,6 +15,7 @@ import {
   importOpml,
   importSyncDocument,
   loadRefreshSettings,
+  listSourceUrls,
   loadSyncConfig,
   saveRefreshSettings,
   saveSyncConfig,
@@ -103,6 +104,12 @@ const lastCheckLabel = computed(() => {
 const newUrl = ref("");
 const addError = ref<string | null>(null);
 const addBusy = ref(false);
+
+/** The `timeline://` subscriptions this build can create, offered as candidates
+ *  for the input. Loaded once when the dialog opens, and left empty when the
+ *  call fails: a suggestion list that could not be fetched must not read as
+ *  "adding a feed is broken", and the input works without it. */
+const sourceUrls = ref<string[]>([]);
 
 async function submitAdd() {
   const url = newUrl.value.trim();
@@ -351,6 +358,15 @@ const releaseKeyboard = blockKeyboard();
 onMounted(() => {
   document.addEventListener("keydown", onKey);
   void loadSync();
+  void listSourceUrls()
+    .then((urls) => {
+      // A bridge that does not answer with a list leaves no candidates rather
+      // than breaking the section.
+      if (Array.isArray(urls)) sourceUrls.value = urls;
+    })
+    .catch(() => {
+      sourceUrls.value = [];
+    });
   void loadRefreshSettings()
     .then((saved) => {
       // A bridge that does not answer with a stored setting leaves the default
@@ -381,9 +397,15 @@ onBeforeUnmount(() => {
             <input
               v-model="newUrl"
               type="url"
-              placeholder="Feed URL…"
+              list="add-feed-urls"
+              placeholder="Feed or timeline:// URL…"
               :disabled="busy || addBusy"
             />
+            <!-- The candidates are this build's own custom sources, so the
+                 dropdown can only offer a URL that submitting it accepts. -->
+            <datalist id="add-feed-urls">
+              <option v-for="url in sourceUrls" :key="url" :value="url" />
+            </datalist>
             <button type="submit" :disabled="busy || addBusy || !newUrl.trim()">
               Add
             </button>

@@ -193,6 +193,13 @@ export function addFeed(url: string): Promise<Feed> {
   return shared(invoke<Feed>("add_feed", { url }));
 }
 
+/** The `timeline://` subscriptions this build can create, for the add-feed
+ * input's candidate list. Read from the source registry in the application, so
+ * a suggested URL is one `addFeed` accepts. */
+export function listSourceUrls(): Promise<string[]> {
+  return invoke<string[]>("list_source_urls");
+}
+
 export function refreshFeed(feedId: number): Promise<FeedRefresh> {
   return invoke<FeedRefresh>("refresh_feed", { feedId });
 }
