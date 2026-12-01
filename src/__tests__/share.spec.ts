@@ -49,13 +49,21 @@ describe("share payloads", () => {
     expect(sharePayload("link", source({ link: null }))).toBeNull();
   });
 
-  it("puts the title first and the URL last in an article share", () => {
+  it("puts the title first and the article's text after it in an article share", () => {
     const payload = sharePayload("article", source());
 
-    expect(payload).not.toBeNull();
-    const lines = payload!.text.split("\n\n");
-    expect(lines[0]).toBe("A title");
-    expect(lines[lines.length - 1]).toBe("https://example.test/1");
+    expect(payload).toEqual({
+      subject: "A title",
+      text: "A title\n\nFirst paragraph.\n\nSecond paragraph.",
+    });
+  });
+
+  it("keeps the URL out of an article share", () => {
+    // The URL is the link share's content; a message that already ends in the
+    // article's text does not need it appended again.
+    const payload = sharePayload("article", source());
+
+    expect(payload!.text).not.toContain("https://example.test/1");
   });
 
   it("keeps the article's paragraphs apart", () => {
@@ -66,7 +74,7 @@ describe("share payloads", () => {
     expect(payload!.text).toContain("First paragraph.\n\nSecond paragraph.");
   });
 
-  it("still shares an entry without a link", () => {
+  it("shares the title and text for an entry that has no link", () => {
     const payload = sharePayload("article", source({ link: null }));
 
     expect(payload).toEqual({
@@ -75,13 +83,10 @@ describe("share payloads", () => {
     });
   });
 
-  it("falls back to the title and URL when the article renders no text", () => {
+  it("falls back to the title alone when the article renders no text", () => {
     const payload = sharePayload("article", source({ text: "   " }));
 
-    expect(payload).toEqual({
-      subject: "A title",
-      text: "A title\n\nhttps://example.test/1",
-    });
+    expect(payload).toEqual({ subject: "A title", text: "A title" });
   });
 
   it("does not present an empty message for a bare entry", () => {

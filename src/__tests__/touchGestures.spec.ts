@@ -854,7 +854,7 @@ describe("reading pane", () => {
       expect(openEntryId(wrapper)).toBe(openId);
     });
 
-    it("shares the article's text with its title and URL", async () => {
+    it("shares the article's text with its title and without its URL", async () => {
       android();
       const wrapper = await mountApp();
       await openRow(wrapper, 1);
@@ -873,9 +873,11 @@ describe("reading pane", () => {
       await menuItem(wrapper, "Share article text").trigger("click");
       await flush();
 
+      // The URL is the link share's content, so the article share stops at the
+      // text even though this entry has a link.
       expect(shareCalls()[0].args).toEqual({
         subject: entry.title,
-        text: `${entry.title}\n\nFirst paragraph.\n\nSecond paragraph.\n\n${entry.link}`,
+        text: `${entry.title}\n\nFirst paragraph.\n\nSecond paragraph.`,
       });
     });
 

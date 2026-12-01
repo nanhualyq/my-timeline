@@ -52,9 +52,10 @@ export function shareSupported(): boolean {
  * - A link share is the URL and nothing else, so a chat application renders its
  *   own link card instead of a wall of article text. The title travels as the
  *   subject, which mail applications show and most targets ignore.
- * - An article share is the title, then the article's text, then the URL last so
- *   a recipient can open the source. With no readable text it is still a share —
- *   title and URL — rather than an empty message.
+ * - An article share is the title, then the article's text, and nothing else:
+ *   the URL is what the link share carries, and appending it here duplicates
+ *   that action and ends a clean message on a bare URL. With no readable text
+ *   the share is the title alone, rather than an empty message.
  *
  * `null` for a link share of an entry that has no link is what keeps the action
  * out of the menu: an offer that cannot be honoured is worse than no offer.
@@ -70,7 +71,6 @@ export function sharePayload(
   const body = source.text.trim();
   const parts = [source.title];
   if (body) parts.push(body);
-  if (source.link) parts.push(source.link);
   return { subject: source.title, text: parts.join("\n\n") };
 }
 
