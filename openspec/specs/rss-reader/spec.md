@@ -104,7 +104,7 @@ The system SHALL expose a feed row's actions — edit, refresh, and remove — t
 
 The system SHALL provide an edit dialog for a feed, opened from its row menu, containing a folder assignment control that moves the feed between folders or to uncategorized, a custom title input, a minimum-interval control, and read-only status information (feed URL, last fetched time, last fetch error). A custom title SHALL persist across refreshes — subsequent fetches SHALL NOT overwrite it — and clearing the custom title SHALL revert the displayed title to the feed-provided one. Removal SHALL NOT be part of the dialog.
 
-The minimum-interval control SHALL take a whole number greater than zero and a unit chosen from a fixed set — hours, days, weeks, months, years — and SHALL open showing the value the feed currently carries. A subscription that has not been given one SHALL carry one hour. A month SHALL count as thirty days and a year as three hundred and sixty-five days. Saving the dialog with the interval unchanged SHALL leave it as it was, and the control SHALL NOT offer a value the application cannot represent.
+The minimum-interval control SHALL take a whole number greater than zero and a unit chosen from a fixed set — minutes, hours, days, weeks, months, years — and SHALL open showing the value the feed currently carries. A subscription that has not been given one SHALL carry one hour. A minute SHALL be the shortest expressible interval, so one minute is accepted and anything shorter is refused. A month SHALL count as thirty days and a year as three hundred and sixty-five days. Saving the dialog with the interval unchanged SHALL leave it as it was, and the control SHALL NOT offer a value the application cannot represent.
 
 #### Scenario: Assigning a folder from the dialog
 
@@ -140,6 +140,16 @@ The minimum-interval control SHALL take a whole number greater than zero and a u
 
 - **WHEN** the user sets the minimum interval to one day and reopens the dialog
 - **THEN** the control shows one day rather than an equivalent count of minutes or hours
+
+#### Scenario: A sub-hour interval can be chosen
+
+- **WHEN** the user sets the minimum interval to five minutes and reopens the dialog
+- **THEN** the control shows five minutes, and the stored interval is five minutes
+
+#### Scenario: One minute is the shortest accepted interval
+
+- **WHEN** the user enters one minute and saves
+- **THEN** the interval is stored, and the dialog shows when the feed may next be fetched
 
 #### Scenario: A value the application cannot represent is refused
 

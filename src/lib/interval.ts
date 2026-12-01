@@ -10,10 +10,12 @@
  *
  * The unit therefore exists only here. Because every conversion is a fixed
  * number of minutes, `(n, unit)` round-trips exactly: `fromMinutes` takes the
- * largest unit that divides the stored minutes evenly.
+ * largest unit that divides the stored minutes evenly. A minute is the smallest
+ * unit, which is the same as saying the unit table now covers every value the
+ * column can hold.
  */
 
-export type IntervalUnit = "hour" | "day" | "week" | "month" | "year";
+export type IntervalUnit = "minute" | "hour" | "day" | "week" | "month" | "year";
 
 export interface IntervalUnitSpec {
   id: IntervalUnit;
@@ -33,27 +35,30 @@ export const INTERVAL_UNITS: readonly IntervalUnitSpec[] = [
   { id: "week", label: "week(s)", minutes: 10_080 },
   { id: "day", label: "day(s)", minutes: 1_440 },
   { id: "hour", label: "hour(s)", minutes: 60 },
+  { id: "minute", label: "minute(s)", minutes: 1 },
 ];
 
-/** Hours are the smallest unit offered, so this is the shortest interval the
- *  form can express and the shortest the backend accepts. */
-export const MIN_INTERVAL_MINUTES = 60;
+/** The shortest interval the form can express and the shortest the backend
+ *  accepts: one minute, which is also the stored unit, so nothing representable
+ *  in the column is out of reach of the form. */
+export const MIN_INTERVAL_MINUTES = 1;
 
-const HOUR = INTERVAL_UNITS[INTERVAL_UNITS.length - 1];
+const MINUTE = INTERVAL_UNITS[INTERVAL_UNITS.length - 1];
 
 /** The minutes a value means in a unit. */
 export function toMinutes(value: number, unit: IntervalUnit): number {
   const spec = INTERVAL_UNITS.find((candidate) => candidate.id === unit);
-  if (!spec) return value * HOUR.minutes;
+  if (!spec) return value * MINUTE.minutes;
   return value * spec.minutes;
 }
 
 /**
  * The value and unit to display for a stored interval.
  *
- * A stored number no unit divides evenly is shown in hours, rounded up: the
- * form only ever writes multiples of a unit, so this is about values written by
- * something else, and refusing to open the dialog would be worse than rounding.
+ * Every whole number of minutes divides evenly by a minute, so the loop finds
+ * the largest unit for every value the column can hold. Only a fraction, or a
+ * value below one, falls through — and is shown as one minute rather than
+ * refusing to open the dialog.
  */
 export function fromMinutes(minutes: number): { value: number; unit: IntervalUnit } {
   for (const spec of INTERVAL_UNITS) {
@@ -61,7 +66,7 @@ export function fromMinutes(minutes: number): { value: number; unit: IntervalUni
       return { value: minutes / spec.minutes, unit: spec.id };
     }
   }
-  return { value: Math.max(1, Math.ceil(minutes / HOUR.minutes)), unit: HOUR.id };
+  return { value: 1, unit: MINUTE.id };
 }
 
 /**

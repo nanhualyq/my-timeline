@@ -887,8 +887,11 @@ const PANEL_DELAY_MS = 400;
 /** How long a clean summary stays before it withdraws. */
 const SUMMARY_LINGER_MS = 4000;
 
-/** How often the schedule looks for feeds whose content has gone stale. */
-const AUTO_TICK_MS = 60_000;
+/** How often the schedule looks for feeds whose content has gone stale. Two
+ *  ticks per shortest interval (a minute), so a due feed is picked up within one
+ *  tick rather than a whole interval late. A tick with nothing due sends no
+ *  request. */
+const AUTO_TICK_MS = 30_000;
 
 /** The saved setting. Defaults match the backend's, so a library that has
  *  never saved one behaves like a fresh install. */
@@ -1517,7 +1520,7 @@ function onScheduleSaved(settings: RefreshSettings) {
 }
 
 /** The check the timer runs: only while the app is visible, and only for feeds
- *  whose own minimum interval has passed. Cheap enough to run every minute,
+ *  whose own minimum interval has passed. Cheap enough to run twice a minute,
  *  because a tick with nothing due sends no request at all. */
 function scheduledCheck() {
   if (!refreshSettings.value.enabled) return;

@@ -171,6 +171,23 @@ describe("the timer", () => {
     }
   });
 
+  /// The timer has to be finer than the shortest interval, or a one-minute feed
+  /// would be noticed as late as an hour-based one.
+  it("picks up a feed whose minute has passed on the next tick", async () => {
+    vi.useFakeTimers();
+    try {
+      const twoMinutesAgo = new Date(Date.now() - 2 * 60_000).toISOString();
+      await mountUpdating({ lastFetchedAt: twoMinutesAgo, interval: 1 });
+      expect(calls("refresh_feed"), "nothing before the first tick").toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      expect(calls("refresh_feed")).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("leaves a feed inside its interval alone", async () => {
     vi.useFakeTimers();
     try {
@@ -404,6 +421,27 @@ describe("the feed edit dialog's interval", () => {
     const wrapper = mountDialog({ min_interval_minutes: 525600 });
 
     expect(shown(wrapper)).toEqual({ value: "1", unit: "year" });
+  });
+
+  it("reopens a stored five minutes as five minutes", () => {
+    const wrapper = mountDialog({ min_interval_minutes: 5 });
+
+    expect(shown(wrapper)).toEqual({ value: "5", unit: "minute" });
+  });
+
+  it("stores one minute, the shortest interval there is", async () => {
+    const wrapper = mountDialog();
+    await wrapper.get(".interval-value").setValue("1");
+    await wrapper.get(".interval-unit").setValue("minute");
+
+    await wrapper.findAll(".dialog-actions button")[1].trigger("click");
+    await flush();
+
+    const sent = calls("set_feed_interval");
+    expect(sent).toHaveLength(1);
+    expect(sent[0].args).toEqual({ feedId: 3, minutes: 1 });
+    expect(backend.feeds[2].min_interval_minutes).toBe(1);
+    expect(wrapper.find(".dialog-error").exists()).toBe(false);
   });
 
   it("sends the interval in minutes and only when it changed", async () => {

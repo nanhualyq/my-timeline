@@ -45,6 +45,21 @@ export const RATE_LIMIT_STATUSES: readonly number[] = [429, 503];
 /** Up to a minute of per-feed spread on top of the interval. */
 export const DUE_JITTER_MS = 60_000;
 
+/**
+ * The window the per-feed spread is taken inside: the full minute for an
+ * interval of four minutes or more, a quarter of the interval below that.
+ *
+ * A fixed minute would double a one-minute interval, so the shortest interval
+ * the form offers could never mean what it says. The quarter leaves the spread
+ * visible at every interval and keeps its purpose — a batch of feeds imported
+ * together does not share a due time for the rest of its life.
+ */
+export function jitterWindowMs(minIntervalMinutes: number): number {
+  const intervalMs = minIntervalMinutes * 60_000;
+  if (!Number.isFinite(intervalMs) || intervalMs <= 0) return 0;
+  return Math.min(DUE_JITTER_MS, intervalMs / 4);
+}
+
 /** A feed the run could consider fetching. */
 export interface RefreshTarget {
   feedId: number;
@@ -142,11 +157,13 @@ export function hostOf(url: string): string {
 /**
  * The per-feed offset on top of the interval. Derived from the id so a batch of
  * feeds added from one import does not share a due time for the rest of its
- * life.
+ * life, and bounded by `jitterWindowMs` so it never swamps the interval itself.
  */
-export function jitterFor(feedId: number): number {
+export function jitterFor(feedId: number, minIntervalMinutes: number): number {
+  const window = jitterWindowMs(minIntervalMinutes);
+  if (window <= 0) return 0;
   const widened = Math.abs(Math.trunc(feedId)) * 2654435761;
-  return widened % DUE_JITTER_MS;
+  return widened % window;
 }
 
 /** Whether a feed's content is older than its own minimum interval. */
@@ -156,7 +173,7 @@ export function isDue(target: RefreshTarget, now: number): boolean {
   // often it may be fetched, and a floor cannot apply to a feed nobody has
   // asked for yet.
   if (!Number.isFinite(stamp)) return true;
-  const age = target.minIntervalMinutes * 60_000 + jitterFor(target.feedId);
+  const age = target.minIntervalMinutes * 60_000 + jitterFor(target.feedId, target.minIntervalMinutes);
   return now - stamp >= age;
 }
 
@@ -164,7 +181,7 @@ export function isDue(target: RefreshTarget, now: number): boolean {
 export function dueAt(target: RefreshTarget): number | null {
   const stamp = target.lastFetchedAt === null ? NaN : Date.parse(target.lastFetchedAt);
   if (!Number.isFinite(stamp)) return null;
-  return stamp + target.minIntervalMinutes * 60_000 + jitterFor(target.feedId);
+  return stamp + target.minIntervalMinutes * 60_000 + jitterFor(target.feedId, target.minIntervalMinutes);
 }
 
 /** The targets a check or a bulk refresh may fetch, in their original order. */

@@ -3,12 +3,15 @@ import {
   backoffFor,
   createRefreshRunner,
   DEFAULT_CONCURRENCY,
+  dueAt,
   dueTargets,
+  DUE_JITTER_MS,
   hostOf,
   interleaveByHost,
   isDue,
   isRateLimited,
   jitterFor,
+  jitterWindowMs,
   nextDueAt,
   RATE_LIMIT_DELAYS_MS,
   RATE_LIMIT_STATUSES,
@@ -103,12 +106,43 @@ describe("due eligibility", () => {
 
   it("never schedules a feed before its jittered offset has passed", () => {
     const feedId = 7;
-    const jitter = jitterFor(feedId);
+    const jitter = jitterFor(feedId, 30);
     const justInside = new Date(now - (30 * 60_000 + jitter) + 1000).toISOString();
     const justOutside = new Date(now - (30 * 60_000 + jitter) - 1000).toISOString();
 
     expect(isDue(target(feedId, "https://a.example/7", justInside), now)).toBe(false);
     expect(isDue(target(feedId, "https://a.example/7", justOutside), now)).toBe(true);
+  });
+
+  /// The spread exists to separate feeds, not to lengthen a short interval: a
+  /// fixed minute of it would make "every minute" mean "every two".
+  it("keeps the spread inside the interval it belongs to", () => {
+    const minute = jitterWindowMs(1);
+    expect(minute).toBe(15_000);
+    expect(jitterWindowMs(4)).toBe(DUE_JITTER_MS);
+    expect(jitterWindowMs(1440)).toBe(DUE_JITTER_MS);
+    expect(jitterWindowMs(0)).toBe(0);
+
+    for (const feedId of [1, 2, 3, 7, 42, 1001]) {
+      expect(jitterFor(feedId, 1)).toBeLessThan(15_000);
+      expect(jitterFor(feedId, 1440)).toBeLessThan(DUE_JITTER_MS);
+    }
+
+    // Still derived from the id, so two feeds keep different due times.
+    expect(jitterFor(1, 30)).not.toBe(jitterFor(2, 30));
+  });
+
+  it("leaves a one-minute feed due about a minute after its fetch", () => {
+    const feedId = 3;
+    const spread = jitterFor(feedId, 1);
+    expect(spread).toBeLessThan(15_000);
+
+    const at = new Date(now - (60_000 + spread)).toISOString();
+    const short = new Date(now - (60_000 + spread) + 1).toISOString();
+
+    expect(isDue(target(feedId, "https://a.example/3", at, 1), now)).toBe(true);
+    expect(isDue(target(feedId, "https://a.example/3", short, 1), now)).toBe(false);
+    expect(dueAt(target(feedId, "https://a.example/3", at, 1))).toBe(now);
   });
 
   it("keeps only the eligible targets, in their original order", () => {
@@ -125,8 +159,10 @@ describe("due eligibility", () => {
 
   it("is due exactly at its own interval and a minute short of it", () => {
     const feedId = 1;
-    const at = new Date(now - (30 * 60_000 + jitterFor(feedId))).toISOString();
-    const short = new Date(now - (30 * 60_000 + jitterFor(feedId)) + 60_000).toISOString();
+    const at = new Date(now - (30 * 60_000 + jitterFor(feedId, 30))).toISOString();
+    const short = new Date(
+      now - (30 * 60_000 + jitterFor(feedId, 30)) + 60_000,
+    ).toISOString();
 
     expect(isDue(target(feedId, "https://a.example/1", at), now)).toBe(true);
     expect(isDue(target(feedId, "https://a.example/1", short), now)).toBe(false);

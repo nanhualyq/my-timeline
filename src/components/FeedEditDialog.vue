@@ -71,7 +71,7 @@ async function save() {
     return;
   }
   if (minutes < MIN_INTERVAL_MINUTES) {
-    error.value = "The shortest interval is one hour.";
+    error.value = "The shortest interval is one minute.";
     return;
   }
   saving.value = true;

@@ -74,9 +74,10 @@ const COLUMN_MIGRATIONS: &[&str] = &[
 /// The interval a subscription is given when nobody has chosen one.
 pub const DEFAULT_MIN_INTERVAL_MINUTES: i64 = 60;
 
-/// The shortest interval a subscription may be given. Hours are the smallest
-/// unit the edit dialog offers, so anything below one hour is not representable.
-pub const MIN_MIN_INTERVAL_MINUTES: i64 = 60;
+/// The shortest interval a subscription may be given: one minute, the smallest
+/// unit the edit dialog offers and the unit the column stores. Anything shorter
+/// is not representable, so it is refused rather than rounded up.
+pub const MIN_MIN_INTERVAL_MINUTES: i64 = 1;
 
 /// Indexes that depend on migrated columns.
 const POST_MIGRATION: &str = "
@@ -1514,7 +1515,7 @@ pub fn set_feed_title(conn: &Connection, feed_id: i64, title: Option<&str>) -> R
 pub fn set_feed_interval(conn: &Connection, feed_id: i64, minutes: i64) -> Result<(), String> {
     if minutes < MIN_MIN_INTERVAL_MINUTES {
         return Err(format!(
-            "an interval of {minutes} minutes is shorter than the one-hour minimum"
+            "an interval of {minutes} minutes is shorter than the one-minute minimum"
         ));
     }
     let ctr = next_counter(conn).map_err(|e| e.to_string())?;
@@ -3083,18 +3084,25 @@ mod tests {
     }
 
     #[test]
-    fn an_interval_shorter_than_an_hour_is_refused() {
+    fn an_interval_shorter_than_a_minute_is_refused() {
         let conn = open_memory().unwrap();
         let feed = insert_feed(&conn, "a");
 
         assert!(set_feed_interval(&conn, feed, 0).is_err());
-        assert!(set_feed_interval(&conn, feed, 30).is_err());
         assert!(set_feed_interval(&conn, feed, -60).is_err());
         assert_eq!(
             get_feed(&conn, feed).unwrap().unwrap().min_interval_minutes,
             DEFAULT_MIN_INTERVAL_MINUTES,
             "a refused value leaves the stored one alone"
         );
+
+        // A minute is the floor, not an hour: the column stores minutes and the
+        // dialog offers them, so a sub-hour interval is an ordinary value.
+        set_feed_interval(&conn, feed, 1).unwrap();
+        assert_eq!(get_feed(&conn, feed).unwrap().unwrap().min_interval_minutes, 1);
+        set_feed_interval(&conn, feed, 30).unwrap();
+        assert_eq!(get_feed(&conn, feed).unwrap().unwrap().min_interval_minutes, 30);
+
         assert!(set_feed_interval(&conn, 999, 60).is_err(), "unknown feed rejected");
     }
 

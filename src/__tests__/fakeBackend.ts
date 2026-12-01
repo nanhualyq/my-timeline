@@ -234,7 +234,7 @@ export class FakeBackend {
         const feed = this.feeds.find((f) => f.id === args.feedId);
         if (!feed) throw new Error(`feed ${String(args.feedId)} not found`);
         const minutes = args.minutes as number;
-        if (minutes < 60) throw new Error("interval shorter than one hour");
+        if (minutes < 1) throw new Error("interval shorter than one minute");
         feed.min_interval_minutes = minutes;
         return null;
       }
