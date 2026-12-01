@@ -31,6 +31,7 @@ use url::Url;
 
 pub mod bbc;
 pub mod douban;
+pub mod dxy;
 
 /// The scheme a custom-source subscription's URL begins with.
 pub const SCHEME: &str = "timeline";
@@ -68,6 +69,7 @@ pub trait Source: Sync {
 /// Every source this build provides. Adding a site is one file and one line here.
 static BBC: bbc::Bbc = bbc::Bbc;
 static DOUBAN: douban::Douban = douban::Douban;
+static DXY: dxy::Dxy = dxy::Dxy;
 
 // The tests need a subscription that exists without an upstream: every real
 // source is network-backed, and a test that reached the internet is a test that
@@ -76,9 +78,9 @@ static DOUBAN: douban::Douban = douban::Douban;
 #[cfg(test)]
 static FIXTURE: fixture::Fixture = fixture::Fixture;
 #[cfg(not(test))]
-static SOURCES: &[&dyn Source] = &[&BBC, &DOUBAN];
+static SOURCES: &[&dyn Source] = &[&BBC, &DOUBAN, &DXY];
 #[cfg(test)]
-static SOURCES: &[&dyn Source] = &[&BBC, &DOUBAN, &FIXTURE];
+static SOURCES: &[&dyn Source] = &[&BBC, &DOUBAN, &DXY, &FIXTURE];
 
 #[cfg(test)]
 pub mod fixture {
@@ -280,6 +282,16 @@ mod tests {
     }
 
     #[test]
+    fn a_dxy_list_resolves_to_its_canonical_form() {
+        let resolved = resolve("timeline://dxy/articles").unwrap();
+        assert_eq!(resolved.source.name(), "dxy");
+        assert_eq!(resolved.url, "timeline://dxy/articles");
+
+        let shouting = resolve("timeline://DXY/Articles").unwrap();
+        assert_eq!(shouting.url, resolved.url);
+    }
+
+    #[test]
     fn an_unknown_value_in_a_douban_path_states_the_range() {
         let message = rejection("timeline://douban/movie_hot/11");
         assert!(message.contains("movie_hot[/<min>]"), "{message}");
@@ -290,7 +302,7 @@ mod tests {
     #[test]
     fn the_unknown_source_error_names_every_source_this_build_has() {
         let message = rejection("timeline://example/news");
-        for name in ["bbc", "douban"] {
+        for name in ["bbc", "douban", "dxy"] {
             assert!(message.contains(name), "{message}");
         }
     }
