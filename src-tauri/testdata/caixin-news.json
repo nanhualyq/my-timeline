@@ -1,0 +1,636 @@
+{
+ "count": 3,
+ "datas": [
+  {
+   "attr": 5,
+   "audioUrl": "https://audio.caixin.com/caixin/037/EtNb6gUiWGyoQgDrVASB.mp3",
+   "cate": "100300007;100300241;102511037",
+   "channelDesc": "政经频道",
+   "channelId": 131,
+   "channelUrl": "http://china.caixin.com",
+   "comm": {
+    "aid": "100",
+    "tid": "102511037"
+   },
+   "desc": "14年敛财1.44亿元 蒙古族女高官王莉霞一审被判无期",
+   "edit": {
+    "desc": "",
+    "head": "",
+    "link": "",
+    "name": "文｜财新 冯华妹",
+    "rank": ""
+   },
+   "form": {
+    "txt": "要闻",
+    "url": "https://china.caixin.com/news/index.html"
+   },
+   "freeDuration": "0",
+   "freeTime": "",
+   "keyword": "王莉霞",
+   "link": "https://china.caixin.com/2026-12-02/102511037.html",
+   "nid": 102511037,
+   "pict": {
+    "imgs": [
+     {
+      "txt": "",
+      "url": "https://img.caixin.com/2026-12-02/179620602592149.jpg"
+     }
+    ],
+    "num": 1
+   },
+   "prio": 70,
+   "referId": -1,
+   "relationNews": [
+    {
+     "attr": 5,
+     "audioUrl": "",
+     "cate": "100300007;100300241;102450395",
+     "channelDesc": "政经频道",
+     "channelId": 131,
+     "channelUrl": "http://china.caixin.com",
+     "comm": null,
+     "desc": "从市长到主席边升官边敛财 62岁正省级女高官王莉霞将受审",
+     "edit": null,
+     "form": null,
+     "freeDuration": "0",
+     "freeTime": "",
+     "keyword": "",
+     "link": "https://china.caixin.com/2026-06-03/102450395.html",
+     "nid": 102450395,
+     "pict": null,
+     "prio": 0,
+     "referId": 0,
+     "relationNews": [],
+     "sub2Desc": "",
+     "sub2Url": "",
+     "subDesc": "要闻",
+     "subUrl": "https://china.caixin.com/news/",
+     "summ": "检方指控其涉嫌受贿始于陕西铜川止于内蒙古，将在黑龙江大庆中院受审；官方通报曾指其贪慕虚荣、追求享乐等",
+     "tags": [],
+     "time": "2026-06-03 11:20:43",
+     "type": 0,
+     "video": ""
+    },
+    {
+     "attr": 5,
+     "audioUrl": "",
+     "cate": "100300007;100300241;102413915",
+     "channelDesc": "政经频道",
+     "channelId": 131,
+     "channelUrl": "http://china.caixin.com",
+     "comm": null,
+     "desc": "严重背离“两个维护” 内蒙古自治区原主席王莉霞被“双开”并移送司法",
+     "edit": null,
+     "form": null,
+     "freeDuration": "24",
+     "freeTime": "",
+     "keyword": "",
+     "link": "https://china.caixin.com/2026-02-12/102413915.html",
+     "nid": 102413915,
+     "pict": null,
+     "prio": 0,
+     "referId": 0,
+     "relationNews": [],
+     "sub2Desc": "",
+     "sub2Url": "",
+     "subDesc": "要闻",
+     "subUrl": "https://china.caixin.com/news/",
+     "summ": "曾深耕陕西31年，2016年跨省份交流至内蒙古后曾两度补位蒙古族女高官布小林；官方通报指其落实中共中央决策部署阳奉阴违、自行其是等",
+     "tags": [],
+     "time": "2026-02-12 13:53:12",
+     "type": 0,
+     "video": ""
+    },
+    {
+     "attr": 5,
+     "audioUrl": "",
+     "cate": "100300007;100756646;102371024",
+     "channelDesc": "政经频道",
+     "channelId": 131,
+     "channelUrl": "http://china.caixin.com",
+     "comm": null,
+     "desc": "人事观察｜包钢代理内蒙古自治区政府主席 前任王莉霞已落马",
+     "edit": null,
+     "form": null,
+     "freeDuration": "0",
+     "freeTime": "",
+     "keyword": "",
+     "link": "https://china.caixin.com/2025-10-13/102371024.html",
+     "nid": 102371024,
+     "pict": null,
+     "prio": 0,
+     "referId": 0,
+     "relationNews": [],
+     "sub2Desc": "",
+     "sub2Url": "",
+     "subDesc": "人事观察",
+     "subUrl": "https://china.caixin.com/ups_and_downs/",
+     "summ": "是二十届中央候补委员，仕途从未离开内蒙古，曾在自治区四个地级市盟历练；内蒙古政府一把手再度由本土官员担任",
+     "tags": [
+      {
+       "txt": "卢东亮",
+       "url": "304020515"
+      },
+      {
+       "txt": "云光中",
+       "url": "304140653"
+      },
+      {
+       "txt": "韦韬",
+       "url": "301032595"
+      },
+      {
+       "txt": "人事观察",
+       "url": "BQ01.00000224"
+      },
+      {
+       "txt": "金湘军",
+       "url": "304141297"
+      }
+     ],
+     "time": "2025-10-13 11:48:59",
+     "type": 0,
+     "video": ""
+    },
+    {
+     "attr": 5,
+     "audioUrl": "",
+     "cate": "100300007;100300241;102358954",
+     "channelDesc": "政经频道",
+     "channelId": 131,
+     "channelUrl": "http://china.caixin.com",
+     "comm": null,
+     "desc": "王莉霞辞去内蒙古主席 自治区会议强调“拒腐防变”",
+     "edit": null,
+     "form": null,
+     "freeDuration": "0",
+     "freeTime": "",
+     "keyword": "",
+     "link": "https://china.caixin.com/2025-09-04/102358954.html",
+     "nid": 102358954,
+     "pict": null,
+     "prio": 0,
+     "referId": 0,
+     "relationNews": [],
+     "sub2Desc": "",
+     "sub2Url": "",
+     "subDesc": "要闻",
+     "subUrl": "https://china.caixin.com/news/",
+     "summ": "此前因与多名医生聚餐饮酒出人命的魏栓师，此前官宣落马的贾振国和王莉霞被终止内蒙古十四届人大代表资格",
+     "tags": [],
+     "time": "2025-09-04 19:44:36",
+     "type": 0,
+     "video": ""
+    },
+    {
+     "attr": 5,
+     "audioUrl": "",
+     "cate": "100300007;100300241;102354396",
+     "channelDesc": "政经频道",
+     "channelId": 131,
+     "channelUrl": "http://china.caixin.com",
+     "comm": null,
+     "desc": "从助教到内蒙古主席 61岁女高官王莉霞落马｜蛇年重磅打虎回顾",
+     "edit": null,
+     "form": null,
+     "freeDuration": "0",
+     "freeTime": "",
+     "keyword": "",
+     "link": "https://china.caixin.com/2025-08-22/102354396.html",
+     "nid": 102354396,
+     "pict": null,
+     "prio": 0,
+     "referId": 0,
+     "relationNews": [],
+     "sub2Desc": "",
+     "sub2Url": "",
+     "subDesc": "要闻",
+     "subUrl": "https://china.caixin.com/news/",
+     "summ": "曾深耕陕西31年，2016年跨省份交流至内蒙古后曾两度补位蒙古族女高官布小林，先后当选十九届中央候补委员和二十届中央委员",
+     "tags": [
+      {
+       "txt": "苹果公司",
+       "url": "BQ01.00000206"
+      },
+      {
+       "txt": "陕西",
+       "url": "BQ02.000005951"
+      },
+      {
+       "txt": "内蒙古党委",
+       "url": "BQ02.000003312"
+      },
+      {
+       "txt": "官员落马",
+       "url": "BQ02.000001212"
+      },
+      {
+       "txt": "内蒙古",
+       "url": "BQ02.000002093"
+      }
+     ],
+     "time": "2025-08-22 17:09:15",
+     "type": 0,
+     "video": ""
+    }
+   ],
+   "sub2Desc": "webapp接口",
+   "sub2Url": "https://other.caixin.com/webapp/",
+   "subDesc": "要闻",
+   "subUrl": "https://other.caixin.com/news/",
+   "summ": "王莉霞曾被指严重背离“两个维护”，落实中共中央决策部署阳奉阴违、自行其是，贪慕虚荣、追求享乐等",
+   "tags": [],
+   "time": "2026-12-02 18:08:52",
+   "type": 0,
+   "video": ""
+  },
+  {
+   "attr": 5,
+   "audioUrl": "https://audio.caixin.com/caixin/951/xgoOQ2TWQufUiUZAU0sd.mp3",
+   "cate": "100300007;100756646;102510951",
+   "channelDesc": "政经频道",
+   "channelId": 131,
+   "channelUrl": "http://china.caixin.com",
+   "comm": {
+    "aid": "100",
+    "tid": "102510951"
+   },
+   "desc": "人事观察｜内蒙古党委换届 64岁王伟中当选书记",
+   "edit": {
+    "desc": "",
+    "head": "",
+    "link": "",
+    "name": "文｜财新 林韵诗",
+    "rank": ""
+   },
+   "form": {
+    "txt": "人事观察",
+    "url": "https://china.caixin.com/ups_and_downs/index.html"
+   },
+   "freeDuration": "0",
+   "freeTime": "",
+   "keyword": "王伟中",
+   "link": "https://china.caixin.com/2026-12-02/102510951.html",
+   "nid": 102510951,
+   "pict": {
+    "imgs": [
+     {
+      "txt": "",
+      "url": "https://img.caixin.com/2026-12-02/179619505372750.jpg"
+     }
+    ],
+    "num": 1
+   },
+   "prio": 70,
+   "referId": -1,
+   "relationNews": [
+    {
+     "attr": 5,
+     "audioUrl": "",
+     "cate": "100300007;100756646;102373193",
+     "channelDesc": "政经频道",
+     "channelId": 131,
+     "channelUrl": "http://china.caixin.com",
+     "comm": null,
+     "desc": "人事观察｜内蒙古高层调整就位 王伟中包钢分别当选人大常委会主任和政府主席",
+     "edit": null,
+     "form": null,
+     "freeDuration": "0",
+     "freeTime": "",
+     "keyword": "",
+     "link": "https://china.caixin.com/2025-10-18/102373193.html",
+     "nid": 102373193,
+     "pict": null,
+     "prio": 0,
+     "referId": 0,
+     "relationNews": [],
+     "sub2Desc": "",
+     "sub2Url": "",
+     "subDesc": "人事观察",
+     "subUrl": "https://china.caixin.com/ups_and_downs/",
+     "summ": "王伟中出身水利专业，2014年参与山西官场“救火”，此后历任广东、内蒙古；包钢仕途从未离开内蒙古，曾在四个地级市盟历练",
+     "tags": [
+      {
+       "txt": "卢东亮",
+       "url": "304020515"
+      },
+      {
+       "txt": "云光中",
+       "url": "304140653"
+      },
+      {
+       "txt": "王伟中",
+       "url": "BQ02.000003201"
+      },
+      {
+       "txt": "韦韬",
+       "url": "301032595"
+      },
+      {
+       "txt": "内蒙古",
+       "url": "BQ02.000002093"
+      },
+      {
+       "txt": "人事观察",
+       "url": "BQ01.00000224"
+      },
+      {
+       "txt": "孟凡利",
+       "url": "304156262"
+      },
+      {
+       "txt": "人民网股份有限公司",
+       "url": "200088760"
+      }
+     ],
+     "time": "2025-10-18 18:06:05",
+     "type": 0,
+     "video": ""
+    },
+    {
+     "attr": 5,
+     "audioUrl": "",
+     "cate": "100300007;100756646;102367764",
+     "channelDesc": "政经频道",
+     "channelId": 131,
+     "channelUrl": "http://china.caixin.com",
+     "comm": null,
+     "desc": "人事观察｜内蒙古党委书记调整 广东省长王伟中北上接棒孙绍骋",
+     "edit": null,
+     "form": null,
+     "freeDuration": "0",
+     "freeTime": "",
+     "keyword": "",
+     "link": "https://china.caixin.com/2025-09-30/102367764.html",
+     "nid": 102367764,
+     "pict": null,
+     "prio": 0,
+     "referId": 0,
+     "relationNews": [],
+     "sub2Desc": "",
+     "sub2Url": "",
+     "subDesc": "人事观察",
+     "subUrl": "https://china.caixin.com/ups_and_downs/",
+     "summ": "王伟中出身水利专业，2014年参与山西官场“救火”，此后历任广东、内蒙古",
+     "tags": [
+      {
+       "txt": "孙绍骋",
+       "url": "BQ02.000003090"
+      },
+      {
+       "txt": "王伟中",
+       "url": "BQ02.000003201"
+      },
+      {
+       "txt": "广东",
+       "url": "BQ02.000005938"
+      },
+      {
+       "txt": "内蒙古",
+       "url": "BQ02.000002093"
+      },
+      {
+       "txt": "人事观察",
+       "url": "BQ01.00000224"
+      }
+     ],
+     "time": "2025-09-30 10:03:56",
+     "type": 0,
+     "video": ""
+    },
+    {
+     "attr": 5,
+     "audioUrl": "",
+     "cate": "100300007;100756646;101822096",
+     "channelDesc": "政经频道",
+     "channelId": 131,
+     "channelUrl": "http://china.caixin.com",
+     "comm": null,
+     "desc": "人事观察︱马兴瑞任新疆书记 王伟中候任广东省长",
+     "edit": null,
+     "form": null,
+     "freeDuration": "0",
+     "freeTime": "",
+     "keyword": "",
+     "link": "https://china.caixin.com/2021-12-25/101822096.html",
+     "nid": 101822096,
+     "pict": null,
+     "prio": 0,
+     "referId": 0,
+     "relationNews": [],
+     "sub2Desc": "",
+     "sub2Url": "",
+     "subDesc": "人事观察",
+     "subUrl": "https://china.caixin.com/ups_and_downs/",
+     "summ": "中央政治局委员陈全国不再兼任新疆书记",
+     "tags": [
+      {
+       "txt": "广东省",
+       "url": "401200001"
+      },
+      {
+       "txt": "采矿业",
+       "url": "B"
+      },
+      {
+       "txt": "驻马店市",
+       "url": "401200419"
+      },
+      {
+       "txt": "人事",
+       "url": "BQ02.000001032"
+      },
+      {
+       "txt": "航天长征化学工程股份有限公司",
+       "url": "200279528"
+      },
+      {
+       "txt": "专业技术服务业",
+       "url": "74"
+      }
+     ],
+     "time": "2021-12-25 19:20:28",
+     "type": 0,
+     "video": ""
+    },
+    {
+     "attr": 5,
+     "audioUrl": "",
+     "cate": "100300007;100756646;101200973",
+     "channelDesc": "政经频道",
+     "channelId": 131,
+     "channelUrl": "http://china.caixin.com",
+     "comm": null,
+     "desc": "人事观察｜深圳书记王伟中任广东省委副书记",
+     "edit": null,
+     "form": null,
+     "freeDuration": "6",
+     "freeTime": "",
+     "keyword": "",
+     "link": "https://china.caixin.com/2018-12-15/101200973.html",
+     "nid": 101200973,
+     "pict": null,
+     "prio": 0,
+     "referId": 0,
+     "relationNews": [],
+     "sub2Desc": "",
+     "sub2Url": "",
+     "subDesc": "人事观察",
+     "subUrl": "https://china.caixin.com/ups_and_downs/",
+     "summ": "广东省副省长叶贞琴任省委常委；此前广东省委原副书记任学锋转任重庆市委副书记，省委原常委、统战部原部长曾志权被查",
+     "tags": [
+      {
+       "txt": "采矿业",
+       "url": "B"
+      },
+      {
+       "txt": "人事",
+       "url": "BQ02.000001032"
+      },
+      {
+       "txt": "深圳市",
+       "url": "401200026"
+      },
+      {
+       "txt": "人事观察",
+       "url": "BQ01.00000224"
+      }
+     ],
+     "time": "2018-12-15 11:59:08",
+     "type": 0,
+     "video": ""
+    },
+    {
+     "attr": 5,
+     "audioUrl": "",
+     "cate": "100300007;100318661;101359406",
+     "channelDesc": "政经频道",
+     "channelId": 131,
+     "channelUrl": "http://china.caixin.com",
+     "comm": null,
+     "desc": "广东省委领导层调整 王伟中任副书记叶贞琴任常委",
+     "edit": null,
+     "form": null,
+     "freeDuration": "48",
+     "freeTime": "",
+     "keyword": "",
+     "link": "https://china.caixin.com/2018-12-14/101359406.html",
+     "nid": 101359406,
+     "pict": null,
+     "prio": 0,
+     "referId": 0,
+     "relationNews": [],
+     "sub2Desc": "",
+     "sub2Url": "",
+     "subDesc": "政经当日快讯",
+     "subUrl": "https://china.caixin.com/latest_china/",
+     "summ": "近日，中央批准：王伟中任广东省委副书记，叶贞琴任广东省委委员、常委",
+     "tags": [],
+     "time": "2018-12-14 18:59:06",
+     "type": 0,
+     "video": ""
+    }
+   ],
+   "sub2Desc": "webapp接口",
+   "sub2Url": "https://other.caixin.com/webapp/",
+   "subDesc": "要闻",
+   "subUrl": "https://other.caixin.com/news/",
+   "summ": "交流干部唐毅、本土干部苏和，由内蒙古政府副主席跻身内蒙古党委常委，旋即分任党委政法委书记、党委秘书长",
+   "tags": [
+    {
+     "txt": "何淳宽",
+     "url": "30201148920"
+    },
+    {
+     "txt": "于会文",
+     "url": "304154650"
+    },
+    {
+     "txt": "王本强",
+     "url": "30201155367"
+    },
+    {
+     "txt": "王伟中",
+     "url": "BQ02.000003201"
+    },
+    {
+     "txt": "苏和",
+     "url": "30201145736"
+    },
+    {
+     "txt": "王子联",
+     "url": "30201140499"
+    },
+    {
+     "txt": "姜国杰",
+     "url": "30201153683"
+    },
+    {
+     "txt": "人事观察",
+     "url": "BQ01.00000224"
+    },
+    {
+     "txt": "伊力扎提·艾合买提江",
+     "url": "304190279"
+    },
+    {
+     "txt": "任维",
+     "url": "304207516"
+    }
+   ],
+   "time": "2026-12-02 14:56:01",
+   "type": 0,
+   "video": ""
+  },
+  {
+   "attr": 5,
+   "audioUrl": "https://audio.caixin.com/caixin/685/yPb7hchgbj8WPUJ9KNZS.mp3",
+   "cate": "100300001;101585108;102332701;102510685",
+   "channelDesc": "金融频道",
+   "channelId": 125,
+   "channelUrl": "http://finance.caixin.com",
+   "comm": {
+    "aid": "100",
+    "tid": "102510685"
+   },
+   "desc": "财经早知道｜习近平同金正恩会谈：坚定维护各自战略利益和地区和平稳定大局",
+   "edit": {
+    "desc": "",
+    "head": "",
+    "link": "",
+    "name": "",
+    "rank": ""
+   },
+   "form": {
+    "txt": "每日推荐",
+    "url": "https://finance.caixin.com/zzd/index.html"
+   },
+   "freeDuration": "0",
+   "freeTime": "",
+   "keyword": "",
+   "link": "https://finance.caixin.com/2026-12-02/102510685.html",
+   "nid": 102510685,
+   "pict": null,
+   "prio": 70,
+   "referId": -1,
+   "relationNews": [],
+   "sub2Desc": "webapp接口",
+   "sub2Url": "https://other.caixin.com/webapp/",
+   "subDesc": "要闻",
+   "subUrl": "https://other.caixin.com/news/",
+   "summ": "推荐：美国知名投资人沃伦·巴菲特逝世；英伟达携供应链巨头 推进5000亿美元算力基建计划；苹果回应iPhone Duo内屏开裂不换机",
+   "tags": [
+    {
+     "txt": "财经早知道",
+     "url": "BQ02.000007557"
+    }
+   ],
+   "time": "2026-12-02 06:53:27",
+   "type": 0,
+   "video": ""
+  }
+ ],
+ "maxes": 1000,
+ "start": 1,
+ "version": "20240115"
+}

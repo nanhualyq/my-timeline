@@ -1,0 +1,331 @@
+{
+ "count": 2,
+ "datas": [
+  {
+   "attr": 5,
+   "audioUrl": "https://audio.caixin.com/caixin/591/32ZaOjzxw9D87HY3QTet.mp3",
+   "cate": "100300264;101811736;102510591",
+   "channelDesc": "图片频道",
+   "channelId": 143,
+   "channelUrl": "http://photos.caixin.com",
+   "comm": {
+    "aid": "100",
+    "tid": "102510591"
+   },
+   "desc": "图集｜菲律宾持续爆发抗议集会 抵制美菲合作建立大型AI产业枢纽",
+   "edit": {
+    "desc": "",
+    "head": "",
+    "link": "",
+    "name": "",
+    "rank": ""
+   },
+   "form": {
+    "txt": "视线",
+    "url": "https://photos.caixin.com/sx/index.html"
+   },
+   "freeDuration": "0",
+   "freeTime": "",
+   "keyword": "抗议 AI",
+   "link": "https://photos.caixin.com/2026-12-01/102510591.html",
+   "nid": 102510591,
+   "pict": {
+    "imgs": [
+     {
+      "txt": "",
+      "url": "https://img.caixin.com/2026-12-01/179613077121411.jpg"
+     },
+     {
+      "txt": "",
+      "url": "https://img.caixin.com/2026-12-01/179613077401930.jpg"
+     },
+     {
+      "txt": "",
+      "url": "https://img.caixin.com/2026-12-01/179613077860463.jpg"
+     },
+     {
+      "txt": "",
+      "url": "https://img.caixin.com/2026-12-01/179613078164220.jpg"
+     }
+    ],
+    "num": 7
+   },
+   "prio": 90,
+   "referId": -1,
+   "relationNews": [
+    {
+     "attr": 5,
+     "audioUrl": "",
+     "cate": "100300264;101811736;102508022",
+     "channelDesc": "图片频道",
+     "channelId": 143,
+     "channelUrl": "http://photos.caixin.com",
+     "comm": null,
+     "desc": "图集｜德国Z世代掀起73城抗议 要教育不要国防军",
+     "edit": null,
+     "form": null,
+     "freeDuration": "0",
+     "freeTime": "",
+     "keyword": "",
+     "link": "https://photos.caixin.com/2026-11-23/102508022.html",
+     "nid": 102508022,
+     "pict": null,
+     "prio": 0,
+     "referId": 0,
+     "relationNews": [],
+     "sub2Desc": "",
+     "sub2Url": "",
+     "subDesc": "视线",
+     "subUrl": "https://photos.caixin.com/sx/",
+     "summ": "",
+     "tags": [],
+     "time": "2026-11-23 17:48:35",
+     "type": 0,
+     "video": ""
+    },
+    {
+     "attr": 5,
+     "audioUrl": "",
+     "cate": "100300264;101811736;102507723",
+     "channelDesc": "图片频道",
+     "channelId": 143,
+     "channelUrl": "http://photos.caixin.com",
+     "comm": null,
+     "desc": "视线｜“逆袭网红学霸”身亡、高考查处111人违规 韩国如何应对AI作弊",
+     "edit": null,
+     "form": null,
+     "freeDuration": "0",
+     "freeTime": "",
+     "keyword": "",
+     "link": "https://photos.caixin.com/2026-11-23/102507723.html",
+     "nid": 102507723,
+     "pict": null,
+     "prio": 0,
+     "referId": 0,
+     "relationNews": [],
+     "sub2Desc": "",
+     "sub2Url": "",
+     "subDesc": "视线",
+     "subUrl": "https://photos.caixin.com/sx/",
+     "summ": "",
+     "tags": [],
+     "time": "2026-11-23 09:22:15",
+     "type": 0,
+     "video": ""
+    },
+    {
+     "attr": 5,
+     "audioUrl": "",
+     "cate": "100300264;101811736;102500526",
+     "channelDesc": "图片频道",
+     "channelId": 143,
+     "channelUrl": "http://photos.caixin.com",
+     "comm": null,
+     "desc": "视线｜AI冲击下的横店：摄影棚近80%空置，游客218元可“全资进组”",
+     "edit": null,
+     "form": null,
+     "freeDuration": "0",
+     "freeTime": "",
+     "keyword": "",
+     "link": "https://photos.caixin.com/2026-11-03/102500526.html",
+     "nid": 102500526,
+     "pict": null,
+     "prio": 0,
+     "referId": 0,
+     "relationNews": [],
+     "sub2Desc": "",
+     "sub2Url": "",
+     "subDesc": "视线",
+     "subUrl": "https://photos.caixin.com/sx/",
+     "summ": "",
+     "tags": [
+      {
+       "txt": "中泰证券股份有限公司",
+       "url": "200009151"
+      },
+      {
+       "txt": "浙江横店影视城有限公司",
+       "url": "200250811"
+      },
+      {
+       "txt": "视线",
+       "url": "BQ02.000001561"
+      },
+      {
+       "txt": "微短剧",
+       "url": "BQ02.000006749"
+      }
+     ],
+     "time": "2026-11-03 23:46:13",
+     "type": 0,
+     "video": ""
+    }
+   ],
+   "sub2Desc": "webapp接口",
+   "sub2Url": "https://other.caixin.com/webapp/",
+   "subDesc": "要闻图片",
+   "subUrl": "https://other.caixin.com/photo/",
+   "summ": "",
+   "tags": [],
+   "time": "2026-12-01 21:16:02",
+   "type": 2,
+   "video": ""
+  },
+  {
+   "attr": 5,
+   "audioUrl": "https://audio.caixin.com/caixin/022/i2nPH4F2983ZDlYXHcST.mp3",
+   "cate": "100300264;101811736;102508022",
+   "channelDesc": "图片频道",
+   "channelId": 143,
+   "channelUrl": "http://photos.caixin.com",
+   "comm": {
+    "aid": "100",
+    "tid": "102508022"
+   },
+   "desc": "图集｜德国Z世代掀起73城抗议 要教育不要国防军",
+   "edit": {
+    "desc": "",
+    "head": "",
+    "link": "",
+    "name": "",
+    "rank": ""
+   },
+   "form": {
+    "txt": "视线",
+    "url": "https://photos.caixin.com/sx/index.html"
+   },
+   "freeDuration": "0",
+   "freeTime": "",
+   "keyword": "德国 抗议",
+   "link": "https://photos.caixin.com/2026-11-23/102508022.html",
+   "nid": 102508022,
+   "pict": {
+    "imgs": [
+     {
+      "txt": "",
+      "url": "https://img.caixin.com/2026-11-23/179542712120157.jpg"
+     },
+     {
+      "txt": "",
+      "url": "https://img.caixin.com/2026-11-23/179542712407891.jpg"
+     },
+     {
+      "txt": "",
+      "url": "https://img.caixin.com/2026-11-23/179542712525939.jpg"
+     },
+     {
+      "txt": "",
+      "url": "https://img.caixin.com/2026-11-23/179542712906383.jpg"
+     }
+    ],
+    "num": 6
+   },
+   "prio": 90,
+   "referId": -1,
+   "relationNews": [
+    {
+     "attr": 5,
+     "audioUrl": "",
+     "cate": "100300000;101426565;102507927",
+     "channelDesc": "科技",
+     "channelId": 124,
+     "channelUrl": "https://www.caixin.com/tech/",
+     "comm": null,
+     "desc": "德国与奥地利推动欧洲控股TikTok TikTok驳斥(含视频)",
+     "edit": null,
+     "form": null,
+     "freeDuration": "0",
+     "freeTime": "",
+     "keyword": "",
+     "link": "https://www.caixin.com/2026-11-23/102507927.html",
+     "nid": 102507927,
+     "pict": null,
+     "prio": 0,
+     "referId": 0,
+     "relationNews": [],
+     "sub2Desc": "",
+     "sub2Url": "",
+     "subDesc": "科技",
+     "subUrl": "https://www.caixin.com/tech/",
+     "summ": "2026年以来，TikTok在欧洲的监管风险加剧",
+     "tags": [
+      {
+       "txt": "中兴通讯股份有限公司",
+       "url": "200000068"
+      },
+      {
+       "txt": "数据安全",
+       "url": "BQ02.000000817"
+      },
+      {
+       "txt": "北京抖音信息服务有限公司",
+       "url": "202030453"
+      },
+      {
+       "txt": "华为技术有限公司",
+       "url": "200081369"
+      },
+      {
+       "txt": "TikTok",
+       "url": "BQ02.000000555"
+      },
+      {
+       "txt": "抖音有限公司",
+       "url": "201680927"
+      }
+     ],
+     "time": "2026-11-23 15:29:25",
+     "type": 0,
+     "video": ""
+    },
+    {
+     "attr": 5,
+     "audioUrl": "",
+     "cate": "100300008;100511634;102504392",
+     "channelDesc": "世界频道",
+     "channelId": 132,
+     "channelUrl": "http://international.caixin.com",
+     "comm": null,
+     "desc": "大规模抗议后西班牙通过部分住房法令 反对党称若上台将废除相关措施",
+     "edit": null,
+     "form": null,
+     "freeDuration": "24",
+     "freeTime": "",
+     "keyword": "",
+     "link": "https://international.caixin.com/2026-11-13/102504392.html",
+     "nid": 102504392,
+     "pict": null,
+     "prio": 0,
+     "referId": 0,
+     "relationNews": [],
+     "sub2Desc": "",
+     "sub2Url": "",
+     "subDesc": "要闻",
+     "subUrl": "https://international.caixin.com/globalnews/",
+     "summ": "民调支持率领先的人民党还承诺，若其上台将监督新建100万套住房，同时削减房地产开发领域的税收和行政审批手续",
+     "tags": [
+      {
+       "txt": "西班牙",
+       "url": "BQ02.000006703"
+      }
+     ],
+     "time": "2026-11-13 13:15:41",
+     "type": 0,
+     "video": ""
+    }
+   ],
+   "sub2Desc": "webapp接口",
+   "sub2Url": "https://other.caixin.com/webapp/",
+   "subDesc": "要闻图片",
+   "subUrl": "https://other.caixin.com/photo/",
+   "summ": "",
+   "tags": [],
+   "time": "2026-11-23 17:48:35",
+   "type": 2,
+   "video": ""
+  }
+ ],
+ "maxes": 1000,
+ "start": 1,
+ "version": "20240115"
+}

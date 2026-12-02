@@ -30,6 +30,7 @@ use std::pin::Pin;
 use url::Url;
 
 pub mod bbc;
+pub mod caixin;
 pub mod douban;
 pub mod dxy;
 
@@ -68,6 +69,7 @@ pub trait Source: Sync {
 
 /// Every source this build provides. Adding a site is one file and one line here.
 static BBC: bbc::Bbc = bbc::Bbc;
+static CAIXIN: caixin::Caixin = caixin::Caixin;
 static DOUBAN: douban::Douban = douban::Douban;
 static DXY: dxy::Dxy = dxy::Dxy;
 
@@ -78,9 +80,9 @@ static DXY: dxy::Dxy = dxy::Dxy;
 #[cfg(test)]
 static FIXTURE: fixture::Fixture = fixture::Fixture;
 #[cfg(not(test))]
-static SOURCES: &[&dyn Source] = &[&BBC, &DOUBAN, &DXY];
+static SOURCES: &[&dyn Source] = &[&BBC, &CAIXIN, &DOUBAN, &DXY];
 #[cfg(test)]
-static SOURCES: &[&dyn Source] = &[&BBC, &DOUBAN, &DXY, &FIXTURE];
+static SOURCES: &[&dyn Source] = &[&BBC, &CAIXIN, &DOUBAN, &DXY, &FIXTURE];
 
 #[cfg(test)]
 pub mod fixture {
@@ -306,6 +308,23 @@ mod tests {
     }
 
     #[test]
+    fn a_caixin_list_resolves_to_its_canonical_form() {
+        let resolved = resolve("timeline://caixin/news").unwrap();
+        assert_eq!(resolved.source.name(), "caixin");
+        assert_eq!(resolved.url, "timeline://caixin/news");
+
+        let shouting = resolve("timeline://CAIXIN/News").unwrap();
+        assert_eq!(shouting.url, resolved.url);
+    }
+
+    #[test]
+    fn an_unknown_path_in_caixin_names_the_path_it_offers() {
+        let message = rejection("timeline://caixin/photos");
+        assert!(message.contains("no path"), "{message}");
+        assert!(message.contains("news"), "{message}");
+    }
+
+    #[test]
     fn a_dxy_list_resolves_to_its_canonical_form() {
         let resolved = resolve("timeline://dxy/articles").unwrap();
         assert_eq!(resolved.source.name(), "dxy");
@@ -326,7 +345,7 @@ mod tests {
     #[test]
     fn the_unknown_source_error_names_every_source_this_build_has() {
         let message = rejection("timeline://example/news");
-        for name in ["bbc", "douban", "dxy"] {
+        for name in ["bbc", "caixin", "douban", "dxy"] {
             assert!(message.contains(name), "{message}");
         }
     }
