@@ -126,15 +126,67 @@ const swipeHint = computed(() => {
   };
 });
 
+/** The entry whose lead image failed to load, by id: the pane is reused for the
+ *  next entry, and a broken cover on one must not hide the next one's. */
+const failedCoverFor = ref<number | null>(null);
+
 // A new entry starts at its beginning. Post-render, so the measurement is of
 // the content that just landed.
 watch(
   () => props.entry?.id,
   () => {
     if (contentEl.value) contentEl.value.scrollTop = 0;
+    // A cover that failed on the entry we just left must not hide this one's,
+    // and a failure that was the network's does not outlive the visit: coming
+    // back to the entry tries again.
+    failedCoverFor.value = null;
   },
   { flush: "post" },
 );
+
+/** What counts as the body carrying media of its own: every media element the
+ *  sanitizer lets through, `img` included. A body with one of these already
+ *  shows the reader a picture, so a lead cover would be a second copy of it. */
+const BODY_MEDIA_SELECTOR = "img, picture, video, audio";
+
+/**
+ * Whether the stored body carries media of its own.
+ *
+ * Parsed through a detached `<template>`, whose content is inert: an `<img>` in
+ * feed markup is not requested here and nothing in it runs. The check reads the
+ * same string `v-html` renders, so its answer cannot disagree with what the
+ * reader is looking at — and it is memoized on `content_html` rather than on the
+ * entry, because a star or read toggle must not reparse the article.
+ */
+const bodyHasMedia = computed(() => {
+  const html = props.entry?.content_html ?? "";
+  if (!html) return false;
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  return template.content.querySelector(BODY_MEDIA_SELECTOR) !== null;
+});
+
+/**
+ * The image the article leads with, or null when it needs none.
+ *
+ * An entry's cover comes from the feed's own metadata as often as from its body,
+ * so a text-only body can be opened next to a thumbnail the list already showed
+ * and nothing else. This is that picture, drawn at reading size. A body that
+ * carries media of its own keeps it: the feed has already said what the article
+ * looks like, and showing the cover as well would duplicate it.
+ */
+const leadCover = computed(() => {
+  const entry = props.entry;
+  if (!entry || !entry.image_url) return null;
+  if (entry.id === failedCoverFor.value) return null;
+  return bodyHasMedia.value ? null : entry.image_url;
+});
+
+/** A lead image that does not resolve is dropped, exactly as a row's broken
+ *  cover is: no placeholder, no broken-image indicator, body untouched. */
+function coverFailed() {
+  failedCoverFor.value = props.entry?.id ?? null;
+}
 
 /**
  * Make the entry's own media usable without making it intrusive.
@@ -337,7 +389,6 @@ defineExpose({ scrollByScreens, articleText });
           </button>
         </div>
       </header>
-      <!-- content_html is sanitized with ammonia in the Rust backend before storage -->
       <!-- The hint is a picture of the gesture, so it is hidden from assistive
            technology: the action menu's previous and next items are what a
            screen reader uses, and they say the same thing in words. -->
@@ -345,9 +396,23 @@ defineExpose({ scrollByScreens, articleText });
         <article
           ref="contentEl"
           class="content"
-          v-html="entry.content_html"
           @pointerdown="startDrag($event, { key: 'article' })"
-        ></article>
+        >
+          <!-- The feed's own picture, when the body carries none. It sits inside
+               the scroll port so it scrolls away with the text and the header
+               stays put; `alt` names the entry once, the way the collectors'
+               own body image does. -->
+          <figure v-if="leadCover" class="lead-cover">
+            <img
+              :src="leadCover"
+              :alt="entry.title"
+              decoding="async"
+              @error="coverFailed"
+            />
+          </figure>
+          <!-- content_html is sanitized with ammonia in the Rust backend before storage -->
+          <div class="content-html" v-html="entry.content_html"></div>
+        </article>
         <div
           v-if="swipeHint"
           class="pane-swipe-hint"
@@ -605,6 +670,20 @@ defineExpose({ scrollByScreens, articleText });
 .content :deep(video),
 .content :deep(audio) {
   max-width: 100%;
+}
+/* The lead cover: fitted to the article, never cropped, never taller than a
+   screen. `contain` keeps a poster's own text in frame where `cover` would trim
+   it, and the height cap stops a full-bleed image from pushing the first
+   paragraph off the reading screen before the reader has read a word. */
+.lead-cover {
+  margin: 0 0 1rem;
+}
+.lead-cover img {
+  display: block;
+  max-width: 100%;
+  max-height: 45vh;
+  margin: 0 auto;
+  object-fit: contain;
 }
 .content :deep(a) {
   color: #2d7ff9;

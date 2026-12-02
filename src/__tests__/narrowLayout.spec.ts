@@ -463,6 +463,7 @@ describe("reading screen header slot", () => {
     title: "An entry",
     link: "https://example.test/1",
     content_html: "<p>Body</p>",
+    image_url: null,
     published_at: null,
     is_read: true,
     is_starred: false,

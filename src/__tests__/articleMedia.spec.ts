@@ -17,6 +17,7 @@ function entryWith(content_html: string, id = 1): Entry {
     title: "An entry",
     link: "https://example.test/1",
     content_html,
+    image_url: null,
     published_at: null,
     is_read: true,
     is_starred: false,

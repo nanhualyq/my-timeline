@@ -888,6 +888,10 @@ pub struct EntryDto {
     pub title: String,
     pub link: Option<String>,
     pub content_html: String,
+    /// The same cover the row shows. It travels with the entry so the reading
+    /// pane can lead with it when the body carries no media of its own: the
+    /// row may be replaced by a refresh while the entry stays open.
+    pub image_url: Option<String>,
     pub published_at: Option<String>,
     pub is_read: bool,
     pub is_starred: bool,
@@ -1239,7 +1243,7 @@ pub fn get_entry(
     entry_id: i64,
 ) -> Result<Option<EntryDto>, rusqlite::Error> {
     conn.query_row(
-        "SELECT id, feed_id, title, link, content_html, published_at, is_read, is_starred
+        "SELECT id, feed_id, title, link, content_html, image_url, published_at, is_read, is_starred
          FROM entries WHERE id = ?1",
         params![entry_id],
         map_entry,
@@ -1248,15 +1252,16 @@ pub fn get_entry(
 }
 
 fn map_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<EntryDto> {
-    let is_read: i64 = r.get(6)?;
-    let is_starred: i64 = r.get(7)?;
+    let is_read: i64 = r.get(7)?;
+    let is_starred: i64 = r.get(8)?;
     Ok(EntryDto {
         id: r.get(0)?,
         feed_id: r.get(1)?,
         title: r.get(2)?,
         link: r.get(3)?,
         content_html: r.get(4)?,
-        published_at: r.get(5)?,
+        image_url: r.get(5)?,
+        published_at: r.get(6)?,
         is_read: is_read != 0,
         is_starred: is_starred != 0,
     })
@@ -2530,14 +2535,30 @@ mod tests {
         let conn = open_memory().unwrap();
         let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
         insert_entry(&conn, f, "g1", "T", Some("https://a/1"), "<p>body</p>", Some("2026-01-01T00:00:00+00:00")).unwrap();
+        insert_entry(&conn, f, "g2", "Bare", Some("https://a/2"), "<p>body</p>", None).unwrap();
+        // Only the first of the two carries a cover, so the pair shows both
+        // halves of the field: what the reading pane leads with, and its absence.
+        conn.execute(
+            "UPDATE entries SET image_url = 'https://img.example/lead.jpg' WHERE guid = 'g1'",
+            [],
+        )
+        .unwrap();
 
         let entry = get_entry(&conn, 1).unwrap().expect("stored entry is returned");
         assert_eq!(entry.title, "T");
         assert_eq!(entry.content_html, "<p>body</p>", "the reading pane needs the body");
+        assert_eq!(
+            entry.image_url.as_deref(),
+            Some("https://img.example/lead.jpg"),
+            "the pane needs the cover the row shows"
+        );
+        let bare = get_entry(&conn, 2).unwrap().expect("second entry is returned");
+        assert_eq!(bare.image_url, None, "an entry without a cover says so");
         assert!(get_entry(&conn, 999).unwrap().is_none(), "unknown id yields None");
 
         // The list view of the same entry carries no body at all.
-        let row = list_all_entries(&conn, "all", EntryScope::All).unwrap().remove(0);
+        let rows = list_all_entries(&conn, "all", EntryScope::All).unwrap();
+        let row = rows.iter().find(|r| r.id == 1).expect("the covered entry is listed");
         assert_eq!(row.published_at.as_deref(), Some("2026-01-01T00:00:00+00:00"));
         assert!(!row.sort_key.is_empty());
     }

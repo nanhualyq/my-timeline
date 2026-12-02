@@ -45,6 +45,9 @@ export interface Entry {
   title: string;
   link: string | null;
   content_html: string;
+  /** The same cover the row shows, so the reading pane can lead with it when the
+   *  stored body carries no media of its own. */
+  image_url: string | null;
   published_at: string | null;
   is_read: boolean;
   is_starred: boolean;
