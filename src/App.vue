@@ -50,6 +50,7 @@ import {
 } from "./api";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
+import { NOTICE_LINGER_MS } from "./lib/notice";
 import { startSync } from "./lib/sync-state";
 import {
   createRefreshRunner,
@@ -830,12 +831,16 @@ async function runSyncFromKeyboard() {
 }
 
 /**
- * What the last sync activated from the entry list did, until it is dismissed.
+ * What the last sync activated from the entry list did.
  *
  * The reader asked from the list, so the answer appears there rather than
  * behind the Settings dialog they did not open. One slot, like the undo offer:
  * a second sync replaces the first, since both are the same question asked
  * twice.
+ *
+ * What becomes of it is the notice's own business, not this slot's: a report
+ * that did not fail retires by itself, a failure waits for the reader, and both
+ * are decided in the component so that either reporter can just assign here.
  */
 const syncReport = ref<SyncStatus | null>(null);
 
@@ -925,9 +930,6 @@ async function toggleStar(entry: { id: number; is_starred: boolean }) {
 /** How long a run must last before its progress is worth showing. A two-feed
  *  refresh should not flash a panel. */
 const PANEL_DELAY_MS = 400;
-
-/** How long a clean summary stays before it withdraws. */
-const SUMMARY_LINGER_MS = 4000;
 
 /** How often the schedule looks for feeds whose content has gone stale. Two
  *  ticks per shortest interval (a minute), so a due feed is picked up within one
@@ -1023,7 +1025,7 @@ const refreshRunner = createRefreshRunner({
       summaryTimer = setTimeout(() => {
         summaryTimer = null;
         closePanel();
-      }, SUMMARY_LINGER_MS);
+      }, NOTICE_LINGER_MS);
     }
     if (summary.ok + summary.failed > 0) void reload();
   },
@@ -1149,7 +1151,7 @@ function reportNothingDue(skipped: number, nextAt: number | null) {
   summaryTimer = setTimeout(() => {
     summaryTimer = null;
     closePanel();
-  }, SUMMARY_LINGER_MS);
+  }, NOTICE_LINGER_MS);
 }
 
 function doRefreshAll() {

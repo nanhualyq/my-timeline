@@ -8,7 +8,9 @@ import SettingsDialog from "../components/SettingsDialog.vue";
 import UndoBar from "../components/UndoBar.vue";
 import TouchMenu from "../components/TouchMenu.vue";
 import FeedEditDialog from "../components/FeedEditDialog.vue";
+import { nextTick } from "vue";
 import type { EntryListItem } from "../api";
+import { NOTICE_LINGER_MS } from "../lib/notice";
 import { syncState } from "../lib/sync-state";
 import { clickMenuItem, clickMenuItemStartingWith } from "./menuPanel";
 import {
@@ -134,6 +136,7 @@ beforeEach(() => {
 afterEach(() => {
   mounted?.unmount();
   mounted = null;
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -838,6 +841,30 @@ describe("manual sync", () => {
 
     expect(wrapper.get(".sync-notice").text()).toContain("cannot reach the server");
     expect(backend.countCalls("list_entries")).toBe(lists);
+  });
+
+  it("retires a successful report by itself and leaves a failure on screen", async () => {
+    // Fake timers from the start: the report arms its window when it is
+    // mounted, so a clock installed afterwards would control nothing.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+
+    const ok = await mountApp({ entries: 5, sync: { outcome: "synced" } });
+    await activate(ok);
+    expect(ok.find(".sync-notice").exists()).toBe(true);
+
+    vi.advanceTimersByTime(NOTICE_LINGER_MS + 1);
+    await nextTick();
+    expect(ok.find(".sync-notice").exists()).toBe(false);
+
+    const bad = await mountApp({
+      entries: 5,
+      sync: { outcome: "failed", detail: "cannot reach the server" },
+    });
+    await activate(bad);
+
+    vi.advanceTimersByTime(NOTICE_LINGER_MS * 4);
+    await nextTick();
+    expect(bad.get(".sync-notice").text()).toContain("cannot reach the server");
   });
 
   it("refreshes the view after a sync that applied changes", async () => {
