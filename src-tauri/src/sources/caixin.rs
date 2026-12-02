@@ -103,6 +103,9 @@ impl Source for Caixin {
 struct Item {
     /// The publisher's numeric article id. Not the identity (the address is),
     /// but the handle every item carries, kept for messages and tests.
+    // Only the tests read it today; messages name the address, which is what an
+    // item is identified by anyway.
+    #[allow(dead_code)]
     #[serde(default)]
     nid: u64,
     /// The title. `desc` is the publisher's own name for it, not an abstract.
