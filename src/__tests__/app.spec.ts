@@ -5,8 +5,12 @@ import EntryList from "../components/EntryList.vue";
 import ReadingPane from "../components/ReadingPane.vue";
 import Sidebar from "../components/Sidebar.vue";
 import SettingsDialog from "../components/SettingsDialog.vue";
+import UndoBar from "../components/UndoBar.vue";
+import TouchMenu from "../components/TouchMenu.vue";
+import FeedEditDialog from "../components/FeedEditDialog.vue";
 import type { EntryListItem } from "../api";
 import { syncState } from "../lib/sync-state";
+import { clickMenuItem, clickMenuItemStartingWith } from "./menuPanel";
 import {
   FakeBackend,
   FakeIntersectionObserver,
@@ -29,11 +33,12 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 const dialog = vi.hoisted(() => ({
   message: vi.fn(async () => undefined),
+  confirm: vi.fn(async () => true),
 }));
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   message: dialog.message,
-  confirm: async () => true,
+  confirm: dialog.confirm,
   open: async () => null,
   save: async () => null,
 }));
@@ -41,6 +46,9 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: async () => undefined }));
 
 let backend: FakeBackend;
+/** The wrapper the current test mounted, for teardown: a menu panel is drawn
+ *  into the document body and would otherwise outlive its test. */
+let mounted: VueWrapper | null = null;
 
 async function mountApp(
   options: {
@@ -78,7 +86,10 @@ async function mountApp(
   // The sync state is a module singleton shared with every mounted app, so a
   // test must not inherit the facts an earlier one left behind.
   syncState.value = { configured: false, pending: false, last: null };
-  const wrapper = mount(App);
+  // Tracks the wrapper so the test's teardown can remove it: a menu panel is
+  // drawn into the document body and would otherwise outlive its test.
+  mounted = mount(App);
+  const wrapper = mounted;
   await flush();
   if (options.view === "all") {
     // Every list opens on the unread filter; specs that assert paging
@@ -114,11 +125,15 @@ function listCalls() {
 beforeEach(() => {
   FakeIntersectionObserver.reset();
   vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
+  dialog.confirm.mockClear();
+  dialog.confirm.mockResolvedValue(true);
   // The sentinel sits below the fold: one `loadMore` is one batch.
   stubScrollGeometry(false);
 });
 
 afterEach(() => {
+  mounted?.unmount();
+  mounted = null;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -465,7 +480,14 @@ describe("batch read", () => {
     const untouchedIds = page.slice(5).filter((r) => !r.is_read).map((r) => r.id);
     expect(aboveIds.length).toBeGreaterThan(0);
 
-    list(wrapper).vm.$emit("markAbove", 5);
+    // The row's own menu, on the row the action excludes.
+    list(wrapper).vm.$emit("contextMenu", page[5], 5);
+    await flush();
+    await wrapper
+      .findComponent(TouchMenu)
+      .findAll(".touch-menu-item")
+      .find((item) => item.text().startsWith("Mark"))!
+      .trigger("click");
     await flush();
 
     for (const id of aboveIds) {
@@ -486,10 +508,7 @@ describe("batch read", () => {
       .findAll(".row-menu-trigger")
       .find((b) => b.attributes("title") === "Feed actions");
     await trigger!.trigger("click");
-    const item = wrapper
-      .findAll(".row-menu-item")
-      .find((b) => b.text().startsWith("Mark all as read"));
-    await item!.trigger("click");
+    clickMenuItem("Mark all as read (80)");
     await flush();
 
     expect(backend.unreadFor(1)).toBe(0);
@@ -533,10 +552,7 @@ describe("batch read", () => {
       .findAll(".row-menu-trigger")
       .find((b) => b.attributes("title") === "Feed actions");
     await trigger!.trigger("click");
-    const item = wrapper
-      .findAll(".row-menu-item")
-      .find((b) => b.text().startsWith("Mark all as read"));
-    await item!.trigger("click");
+    clickMenuItem("Mark all as read (80)");
     await flush();
 
     expect(pane(wrapper).props("entry")?.id).toBe(open.id);
@@ -551,10 +567,7 @@ describe("library-wide batch read", () => {
       .find((b) => b.attributes("title") === "All entries actions");
     if (!trigger) throw new Error("the All entries row has no menu");
     await trigger.trigger("click");
-    const item = wrapper
-      .findAll(".row-menu-item")
-      .find((b) => b.text().startsWith("Mark all as read"));
-    await item!.trigger("click");
+    clickMenuItemStartingWith("Mark all as read");
     await flush();
   }
 
@@ -698,10 +711,7 @@ describe("All entries badge", () => {
       .find((b) => b.attributes("title") === "All entries actions");
     if (!trigger) throw new Error("the All entries row has no menu");
     await trigger.trigger("click");
-    const item = wrapper
-      .findAll(".row-menu-item")
-      .find((b) => b.text().startsWith("Mark all as read"));
-    await item!.trigger("click");
+    clickMenuItemStartingWith("Mark all as read");
     await flush();
   }
 
@@ -910,5 +920,182 @@ describe("manual sync", () => {
     expect(list(wrapper).props("hasMore"), "the reader's place is kept").toBe(true);
     expect(list(wrapper).props("view"), "the filter is kept").toBe("all");
     expect(sidebar.props("selection"), "the selection is kept").toEqual({ kind: "all" });
+  });
+});
+
+describe("the row's action menu", () => {
+  /** The row menu App builds, independent of which presentation drew it. */
+  async function openMenu(
+    wrapper: VueWrapper,
+    index = 2,
+  ): Promise<VueWrapper> {
+    const entry = rows(wrapper)[index];
+    list(wrapper).vm.$emit("contextMenu", entry, index);
+    await flush();
+    return wrapper.findComponent(TouchMenu);
+  }
+
+  function labels(menu: VueWrapper): string[] {
+    return menu.findAll(".touch-menu-item").map((item) => item.text());
+  }
+
+  it("offers the row's actions in one order", async () => {
+    const wrapper = await mountApp({ entries: 6, feeds: 1 });
+
+    const menu = await openMenu(wrapper);
+
+    expect(labels(menu)).toEqual([
+      "Star entry",
+      "Mark 2 entries above read",
+      "Edit feed\u2026",
+      "Delete feed",
+    ]);
+  });
+
+  it("omits the batch item when nothing above the row is unread", async () => {
+    const wrapper = await mountApp({ entries: 6, feeds: 1 });
+
+    const menu = await openMenu(wrapper, 0);
+
+    expect(labels(menu)).toEqual([
+      "Star entry",
+      "Edit feed\u2026",
+      "Delete feed",
+    ]);
+  });
+
+  it("offers no batch item on the starred shelf", async () => {
+    const wrapper = await mountApp({ entries: 6, feeds: 1 });
+    // Two starred entries, so the second row's menu would have one unread row
+    // above it if the shelf were a triage list — which it is not.
+    list(wrapper).vm.$emit("toggleStar", rows(wrapper)[1]);
+    await flush();
+    list(wrapper).vm.$emit("toggleStar", rows(wrapper)[2]);
+    await flush();
+    wrapper.findComponent(Sidebar).vm.$emit("select", { kind: "starred" });
+    await flush();
+
+    const menu = await openMenu(wrapper, 1);
+
+    expect(labels(menu).some((label) => label.startsWith("Mark"))).toBe(false);
+    expect(labels(menu)).toContain("Delete feed");
+  });
+
+  it("edits the feed of the row it was opened on", async () => {
+    const wrapper = await mountApp({ entries: 6, feeds: 2 });
+    // The list shows every feed, so the row's feed is not the selection's.
+    const index = rows(wrapper).findIndex((row) => row.feed_id === 2);
+    expect(index, "the page holds rows from the second feed").toBeGreaterThan(-1);
+
+    const menu = await openMenu(wrapper, index);
+    const edit = menu
+      .findAll(".touch-menu-item")
+      .find((item) => item.text().startsWith("Edit feed"));
+    await edit!.trigger("click");
+    await flush();
+
+    const dialog = wrapper.findComponent(FeedEditDialog);
+    expect(dialog.exists(), "the edit dialog is what the item opens").toBe(true);
+    expect((dialog.props("feed") as { id: number }).id).toBe(2);
+  });
+
+  it("deletes the row's feed once the reader confirms", async () => {
+    const wrapper = await mountApp({ entries: 6, feeds: 2 });
+    const index = rows(wrapper).findIndex((row) => row.feed_id === 2);
+    const menu = await openMenu(wrapper, index);
+    const remove = menu
+      .findAll(".touch-menu-item")
+      .find((item) => item.text() === "Delete feed");
+
+    await remove!.trigger("click");
+    await flush();
+
+    // One question, asked once, naming the feed the row came from.
+    expect(dialog.confirm).toHaveBeenCalledTimes(1);
+    const asked = dialog.confirm.mock.calls as unknown as [string][];
+    expect(asked[0][0]).toContain("Feed 2");
+    expect(
+      backend.entries.some((e) => e.feed_id === 2),
+      "the feed's stored entries went with it",
+    ).toBe(false);
+  });
+
+  it("deletes nothing when the reader declines the confirmation", async () => {
+    const wrapper = await mountApp({ entries: 6, feeds: 2 });
+    const index = rows(wrapper).findIndex((row) => row.feed_id === 2);
+    const menu = await openMenu(wrapper, index);
+    const remove = menu
+      .findAll(".touch-menu-item")
+      .find((item) => item.text() === "Delete feed");
+
+    dialog.confirm.mockResolvedValueOnce(false);
+    await remove!.trigger("click");
+    await flush();
+
+    expect(dialog.confirm).toHaveBeenCalledTimes(1);
+    expect(backend.entries.some((e) => e.feed_id === 2)).toBe(true);
+    expect(
+      rows(wrapper).some((row) => row.feed_id === 2),
+      "the list still shows the feed's rows",
+    ).toBe(true);
+  });
+
+  it("falls back to All entries when the listed feed is removed from a row", async () => {
+    const wrapper = await mountApp({ entries: 6, feeds: 2 });
+    wrapper.findComponent(Sidebar).vm.$emit("select", { kind: "feed", id: 2 });
+    await flush();
+    const menu = await openMenu(wrapper, 0);
+    const remove = menu
+      .findAll(".touch-menu-item")
+      .find((item) => item.text() === "Delete feed");
+
+    await remove!.trigger("click");
+    await flush();
+
+    expect(wrapper.findComponent(Sidebar).props("selection")).toEqual({
+      kind: "all",
+    });
+  });
+
+  it("leaves a live undo offer alone when a feed is deleted", async () => {
+    const wrapper = await mountApp({ entries: 6, feeds: 2 });
+    // Inside one feed, so the batch leaves its rows in place rather than
+    // refilling an unread list.
+    wrapper.findComponent(Sidebar).vm.$emit("select", { kind: "feed", id: 2 });
+    await flush();
+    // The All tab inside the feed, so the marked rows keep their place instead
+    // of an unread list refilling.
+    list(wrapper).vm.$emit("setView", "all");
+    await flush();
+    await wrapper.get(".mark-rendered").trigger("click");
+    await flush();
+    expect(wrapper.findComponent(UndoBar).exists()).toBe(true);
+
+    const menu = await openMenu(wrapper, 0);
+    await menu
+      .findAll(".touch-menu-item")
+      .find((item) => item.text() === "Delete feed")!
+      .trigger("click");
+    await flush();
+
+    // Removing a feed deletes entries the offer was going to un-read; undoing
+    // it must not fail, and must not withdraw the offer the reader can see.
+    expect(wrapper.findComponent(UndoBar).exists()).toBe(true);
+    await wrapper.get(".undo-action").trigger("click");
+    await flush();
+    expect(wrapper.find(".global-error").exists()).toBe(false);
+  });
+
+  it("offers no feed actions for a row whose feed is gone", async () => {
+    const wrapper = await mountApp({ entries: 6, feeds: 1 });
+    const orphan = { ...rows(wrapper)[2], feed_id: 999 };
+
+    list(wrapper).vm.$emit("contextMenu", orphan, 2);
+    await flush();
+
+    expect(labels(wrapper.findComponent(TouchMenu))).toEqual([
+      "Star entry",
+      "Mark 2 entries above read",
+    ]);
   });
 });

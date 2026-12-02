@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue"
 import type { EntryListItem, SyncStatus } from "../api";
 import { formatRelativeTime, fullTimestamp } from "../lib/time";
 import { useHorizontalDrag, usePullToRefresh, COMMIT_LABEL_MIN } from "../lib/gestures";
+import type { MenuItem } from "../lib/menu";
+import RowMenu from "./RowMenu.vue";
 import SyncControl from "./SyncControl.vue";
 
 const props = defineProps<{
@@ -32,6 +34,10 @@ const props = defineProps<{
   /** True where the primary pointer is a finger: rows stop depending on hover
    *  and their actions are gestures and the long-press menu. */
   touch: boolean;
+  /** The actions a row offers, built by the container because they depend on
+   *  what the list is showing. Passed as a function so each row asks for its
+   *  own count of unread entries above it. */
+  rowMenuItems: (entry: EntryListItem, index: number) => MenuItem[];
 }>();
 
 const emit = defineEmits<{
@@ -44,12 +50,12 @@ const emit = defineEmits<{
   loadMore: [];
   /** Mark every unread row the list is showing. */
   markRendered: [];
-  /** Mark the unread rows above the row at this index, excluding that row. */
-  markAbove: [index: number];
   /** Narrow layout only: the reader wants the feed drawer. */
   openNav: [];
   /** Touch layout only: a long press asked for the row's menu. */
   contextMenu: [entry: EntryListItem, index: number];
+  /** Pointer layout: the row's own menu was opened and an item was chosen. */
+  rowMenuSelect: [entry: EntryListItem, index: number, key: string];
   /** A sync activated from the header changed the library. */
   syncApplied: [];
   /** The outcome of a sync activated from the header, for the report area. */
@@ -116,15 +122,12 @@ const now = ref(Date.now());
  * the samples arrive on the window, and only the surface under the finger is
  * ever reported.
  *
- * A leftward drag toggles the row's star, a rightward drag marks the rendered
- * rows above it read — the same two actions the pointer layout puts on the
- * row's controls, so the two layouts cannot drift apart.
- *
- * The two directions commit at different distances, because they cost
- * different amounts to get wrong. Starring is undone by dragging again and only
- * needs room for the word it reveals; marking the entries above read reflows the
- * list and, in an unread view, throws away the scroll position, so it keeps the
- * surface's own long, deliberate distance.
+ * The row's one gesture is the leftward star. It used to share the axis with a
+ * rightward drag that marked the entries above read; that action needs a
+ * position in the list, costs the reader their place when it commits by
+ * accident, and is now offered by the row's actions menu instead. So the
+ * rightward direction is not a longer drag here — it is an absence, and the row
+ * does not travel that way.
  */
 const {
   activeKey: dragKey,
@@ -134,13 +137,11 @@ const {
   onPointerDown: startDrag,
 } = useHorizontalDrag({
   enabled: () => props.touch,
-  commit: () => ({ left: COMMIT_LABEL_MIN }),
+  commit: () => ({ left: COMMIT_LABEL_MIN, right: null }),
   onCommit: (target, direction) => {
-    const index = props.entries.findIndex((row) => row.id === target.key);
-    if (index < 0) return;
-    const row = props.entries[index];
-    if (direction === "left") emit("toggleStar", row);
-    else emit("markAbove", index);
+    if (direction !== "left") return;
+    const row = props.entries.find((r) => r.id === target.key);
+    if (row) emit("toggleStar", row);
   },
   onLongPress: (target) => {
     const index = props.entries.findIndex((row) => row.id === target.key);
@@ -156,16 +157,45 @@ function dragStyle(entry: EntryListItem): Record<string, string> {
   return { "--drag-x": `${dx}px` };
 }
 
-/** Which action the drag in progress would commit, for the revealed panel. */
-function dragIntentFor(entry: EntryListItem): "left" | "right" | null {
+/** Which action the drag in progress would commit, for the revealed panel. A
+ *  rightward drag commits nothing, so it reveals nothing. */
+function dragIntentFor(entry: EntryListItem): "left" | null {
   if (dragKey.value !== entry.id || !dragActive.value) return null;
-  return dragOffset.value < 0 ? "left" : "right";
+  return dragOffset.value < 0 ? "left" : null;
 }
 
 /** Whether releasing now would commit, for the same row and direction: the
  *  panel looks different once it would. */
 function dragArmedFor(entry: EntryListItem): boolean {
   return dragKey.value === entry.id && dragArmed.value !== null;
+}
+
+/**
+ * The per-row menus, so a right-click can open one at the pointer.
+ *
+ * A ref map rather than one shared menu, because a menu is anchored to the row
+ * it belongs to: the panel has to know which row's actions it is showing.
+ */
+const rowMenus = new Map<number, { openAt: (x: number, y: number) => void }>();
+
+function setRowMenu(entryId: number, instance: unknown) {
+  if (instance) {
+    rowMenus.set(entryId, instance as { openAt: (x: number, y: number) => void });
+  } else {
+    rowMenus.delete(entryId);
+  }
+}
+
+/**
+ * A pointer layout's context menu: the same list, opened where the reader
+ * pointed. Only where a pointer can hover — a finger reaches it by long press.
+ */
+function onRowContextMenu(event: MouseEvent, entry: EntryListItem) {
+  if (props.touch) return;
+  // The browser's own menu is not this application's: replacing it on a row is
+  // the whole point of binding here.
+  event.preventDefault();
+  rowMenus.get(entry.id)?.openAt(event.clientX, event.clientY);
 }
 
 function onRowPointerDown(
@@ -284,19 +314,6 @@ const renderedUnread = computed(
   () => props.entries.filter((e) => !e.is_read).length,
 );
 
-/** Unread entries above the row at `index`, which is exactly what the row
- *  action reaches: the list only ever appends downwards, so every newer entry
- *  of the same list is already loaded. */
-function unreadAbove(index: number): number {
-  return props.entries.slice(0, index).filter((e) => !e.is_read).length;
-}
-
-/** What a rightward drag on this row would do, in the reader's words. */
-function markAboveLabel(index: number): string {
-  const count = unreadAbove(index);
-  return count === 0 ? "Nothing unread above" : `Mark ${plural(count, "entry", "entries")} above read`;
-}
-
 /** A touch row has no star button, so its starred state is carried by a mark.
  *  Where the button exists it already says the same thing — showing both would
  *  state it twice. */
@@ -395,21 +412,13 @@ function plural(count: number, one: string, many: string): string {
         :style="dragStyle(entry)"
         @click="emit('select', entry)"
         @pointerdown="onRowPointerDown($event, entry, index)"
+        @contextmenu="onRowContextMenu($event, entry)"
       >
-        <!-- Behind the row and revealed by the drag: what a release would do.
-             On a touch layout these replace the row's two controls, so the row
-             gives no width to either until a finger asks for one. -->
+        <!-- Behind the row and revealed by a leftward drag: what a release
+             would do. On a touch layout this replaces the row's star control,
+             so the row gives no width to it until a finger asks for one. A
+             rightward drag reveals nothing, because it commits nothing. -->
         <template v-if="touch">
-          <div
-            class="swipe-panel leading"
-            :class="{
-              revealed: dragIntentFor(entry) === 'right',
-              armed: dragIntentFor(entry) === 'right' && dragArmedFor(entry),
-            }"
-            aria-hidden="true"
-          >
-            {{ markAboveLabel(index) }}
-          </div>
           <div
             class="swipe-panel trailing"
             :class="{
@@ -456,19 +465,15 @@ function plural(count: number, one: string, many: string): string {
             >
               {{ entry.is_starred ? "★" : "☆" }}
             </button>
-            <!-- Floats over the row and reserves no column, so a row without
-                 the action keeps its previous layout. The arrow carries the
-                 count the action would mark. -->
-            <button
-              v-if="batchActionsAvailable && unreadAbove(index) > 0"
-              class="mark-above"
-              :disabled="busy"
-              :title="`Mark the ${plural(unreadAbove(index), 'unread entry', 'unread entries')} above this one as read`"
-              :aria-label="`Mark ${plural(unreadAbove(index), 'entry', 'entries')} above as read`"
-              @click.stop="emit('markAbove', index)"
-            >
-              &#8593;{{ unreadAbove(index) }}
-            </button>
+            <!-- The row's whole action set, in one menu. The trigger is
+                 revealed by the row being pointed at, being the cursor row, or
+                 holding focus — see the styles below. -->
+            <RowMenu
+              :ref="(instance) => setRowMenu(entry.id, instance)"
+              :items="rowMenuItems(entry, index)"
+              trigger-title="Entry actions"
+              @select="(key) => emit('rowMenuSelect', entry, index, key)"
+            />
           </template>
         </div>
       </li>
@@ -667,20 +672,11 @@ function plural(count: number, one: string, many: string): string {
 .swipe-panel.revealed {
   opacity: 1;
 }
-/* The two directions commit at different distances, so the panel has to say
-   when releasing would actually commit — otherwise a rightward drag that is
-   still short of its longer distance reads as "it didn't work". */
+/* The drag shows its action before it commits, and says when a release would
+   actually commit: a drag still short of the distance reads as "it didn't
+   work" unless the panel distinguishes the two states. */
 .swipe-panel.armed {
   font-weight: 800;
-}
-.swipe-panel.leading {
-  justify-content: flex-start;
-  background: #e8f1ff;
-  color: #1d5fc4;
-}
-.swipe-panel.leading.armed {
-  background: #1d5fc4;
-  color: #fff;
 }
 .swipe-panel.trailing {
   justify-content: flex-end;
@@ -819,40 +815,30 @@ function plural(count: number, one: string, many: string): string {
 .star.starred {
   color: #d4a017;
 }
-.mark-above {
-  /* Floats over the row's top-right corner, just left of the star: no column
-     is reserved, so a row without the action looks exactly like before. */
-  position: absolute;
-  top: 0.4rem;
-  right: 1.75rem;
-  cursor: pointer;
-  font-size: 0.7rem;
-  line-height: 1;
-  padding: 0.22rem 0.35rem;
-  border: 1px solid #bcd4f7;
-  border-radius: 10px;
-  background: #eef4ff;
-  color: #1d5fc4;
-  /* Hidden until the reader points at the row. */
+/* The row's actions trigger. Revealed by the row being pointed at, by the row
+   the cursor is on, and by the row that holds keyboard focus — a tab stop the
+   reader cannot see is worse than no tab stop. Outside a pointer layout the
+   row renders no trigger at all.
+
+   The trigger is a child component's button, hence :deep. */
+.entry :deep(.row-menu-trigger) {
   opacity: 0;
+  /* An invisible control must not be a target either; pointing at the row is
+     what reveals it, and that happens before the click lands. */
   pointer-events: none;
 }
-/* Only a device with a real pointer can hover, so only there the control is
-   revealed by pointing at the row. A touch row does not render it at all. */
+.entry:hover :deep(.row-menu-trigger),
+.entry.active :deep(.row-menu-trigger),
+.entry:focus-within :deep(.row-menu-trigger),
+.entry :deep(.row-menu-trigger[aria-expanded="true"]) {
+  opacity: 1;
+  pointer-events: auto;
+}
 @media (hover: hover) and (pointer: fine) {
-  .entry:hover .mark-above,
-  .mark-above:focus-visible {
-    opacity: 1;
-    pointer-events: auto;
+  .entry :deep(.row-menu-trigger:focus-visible) {
+    outline: 2px solid #2d7ff9;
+    outline-offset: 1px;
   }
-  .mark-above:hover:not(:disabled) {
-    background: #dbe9ff;
-  }
-}
-.mark-above:disabled {
-  opacity: 0;
-  pointer-events: none;
-  cursor: default;
 }
 .empty {
   padding: 1rem 0.75rem;

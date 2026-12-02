@@ -4,6 +4,7 @@ import { nextTick } from "vue";
 import App from "../App.vue";
 import EntryList from "../components/EntryList.vue";
 import UndoBar from "../components/UndoBar.vue";
+import TouchMenu from "../components/TouchMenu.vue";
 import {
   FakeBackend,
   FakeIntersectionObserver,
@@ -67,6 +68,20 @@ function undoBar(wrapper: VueWrapper) {
   return wrapper.findComponent(UndoBar);
 }
 
+/** Mark the entries above a row, the way a reader does: open that row's menu
+ *  and choose its batch item. */
+async function markAboveFromRow(wrapper: VueWrapper, index: number): Promise<void> {
+  const rows = list(wrapper).props("entries") as { id: number }[];
+  list(wrapper).vm.$emit("contextMenu", rows[index], index);
+  await nextTick();
+  const item = wrapper
+    .findComponent(TouchMenu)
+    .findAll(".touch-menu-item")
+    .find((button) => button.text().startsWith("Mark"));
+  await item!.trigger("click");
+  await flush();
+}
+
 /** Unread entries by id, straight from the fake library. */
 function unreadIds(): number[] {
   return backend.entries.filter((e) => !e.is_read).map((e) => e.id);
@@ -103,8 +118,7 @@ describe("undo after a batch mark", () => {
   it("offers undo after the row action", async () => {
     const wrapper = await mountApp();
 
-    list(wrapper).vm.$emit("markAbove", 3);
-    await flush();
+    await markAboveFromRow(wrapper, 3);
 
     expect(undoBar(wrapper).exists()).toBe(true);
     expect(undoBar(wrapper).props("count")).toBeGreaterThan(0);
@@ -202,11 +216,17 @@ describe("undo after a batch mark", () => {
   it("does not offer undo when the action reached nothing", async () => {
     const wrapper = await mountApp();
 
-    // The first rendered row has no unread row above it, so the row action
-    // marks nothing and must not leave an undo offer behind.
-    list(wrapper).vm.$emit("markAbove", 0);
-    await flush();
+    // The first rendered row has no unread row above it, so its menu offers no
+    // batch item at all — there is nothing to mark and nothing to undo.
+    const rows = list(wrapper).props("entries") as { id: number }[];
+    list(wrapper).vm.$emit("contextMenu", rows[0], 0);
+    await nextTick();
 
+    const labels = wrapper
+      .findComponent(TouchMenu)
+      .findAll(".touch-menu-item")
+      .map((button) => button.text());
+    expect(labels.some((label) => label.startsWith("Mark"))).toBe(false);
     expect(undoBar(wrapper).exists()).toBe(false);
   });
 });

@@ -10,6 +10,7 @@ import {
   DRAG_SLOP,
   EDGE_GUTTER,
   PULL_MAX_OFFSET,
+  actsIn,
   armed,
   beginDrag,
   beginPull,
@@ -21,6 +22,7 @@ import {
   resolveDrag,
   resolvePull,
   useHorizontalDrag,
+  type CommitThresholds,
   type DragState,
 } from "../lib/gestures";
 
@@ -34,7 +36,7 @@ function start(x = 200, width = ROW_WIDTH): DragState {
 
 /** The same surface, with the two directions committing at different
  *  distances, the way an entry row asks for them. */
-function startSplit(commit: { left?: number; right?: number }): DragState {
+function startSplit(commit: Partial<CommitThresholds>): DragState {
   return beginDrag({
     x: 200,
     width: ROW_WIDTH,
@@ -85,6 +87,21 @@ describe("gesture thresholds", () => {
     // A page turn is undone by the same gesture in reverse, so it commits
     // sooner, and a wider screen does not make it longer.
     expect(COMMIT_NAVIGATION).toBeLessThan(COMMIT_MIN);
+  });
+
+  it("lets a surface have no action in a direction at all", () => {
+    // A row whose only drag is the leftward star: the other way is not a long
+    // distance, it is an absence, and no amount of travel arms it.
+    const state = startSplit({ left: 40, right: null });
+    expect(state.commitAt).toEqual({ left: 40, right: null });
+
+    const far = drag(state, [[1200, 2]]);
+    expect(far.phase).toBe("dragging");
+    expect(dragIntent(far)).toBe("right");
+    expect(armed(far)).toBeNull();
+    expect(releaseDrag(far)).toBeNull();
+    expect(actsIn(far, "right")).toBe(false);
+    expect(actsIn(far, "left")).toBe(true);
   });
 });
 
@@ -241,6 +258,7 @@ describe("edge gutter", () => {
 /** The smallest component that can host the composable. */
 function probe(options: {
   enabled?: () => boolean;
+  commit?: (width: number) => Partial<CommitThresholds>;
   onCommit?: (target: { key: string | number }, direction: string) => void;
   onLongPress?: (target: { key: string | number }) => void;
   onStart?: (target: { key: string | number }) => void;
@@ -250,6 +268,7 @@ function probe(options: {
     setup() {
       const drag = useHorizontalDrag({
         enabled: options.enabled ?? (() => true),
+        commit: options.commit,
         onCommit: options.onCommit ?? (() => {}),
         onLongPress: options.onLongPress,
         onStart: options.onStart,
@@ -445,6 +464,45 @@ describe("useHorizontalDrag", () => {
     press(window, "pointercancel", 120, 300);
     await nextTick();
     expect(surface.attributes("data-armed")).toBe("");
+    wrapper.unmount();
+  });
+
+  it("does not move a surface that has no action in the drag's direction", async () => {
+    const commits: string[] = [];
+    const wrapper = mount(
+      probe({
+        commit: () => ({ right: null }),
+        onCommit: (_t, direction) => commits.push(direction),
+      }),
+    );
+    const surface = wrapper.get(".surface");
+
+    press(surface.element, "pointerdown", 200, 300);
+    press(window, "pointermove", 400, 300);
+    await nextTick();
+
+    // Claimed, so the drag is real — but the surface stays at rest and nothing
+    // can be committed, however far the finger went.
+    expect(surface.attributes("data-dragging")).toBe("yes");
+    expect(surface.attributes("data-offset")).toBe("0");
+    expect(surface.attributes("data-armed")).toBe("");
+
+    press(window, "pointerup", 400, 300);
+    await nextTick();
+    expect(commits).toEqual([]);
+    wrapper.unmount();
+  });
+
+  it("still follows the finger in the direction that does act", async () => {
+    const wrapper = mount(probe({ commit: () => ({ right: null }) }));
+    const surface = wrapper.get(".surface");
+
+    press(surface.element, "pointerdown", 400, 300);
+    press(window, "pointermove", 250, 300);
+    await nextTick();
+
+    expect(surface.attributes("data-offset")).toBe("-150");
+    press(window, "pointerup", 250, 300);
     wrapper.unmount();
   });
 

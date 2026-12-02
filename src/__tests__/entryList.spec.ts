@@ -1,4 +1,5 @@
 import { mount, type VueWrapper } from "@vue/test-utils";
+import { nextTick } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import EntryList from "../components/EntryList.vue";
 import SyncControl from "../components/SyncControl.vue";
@@ -7,6 +8,7 @@ import {
   FakeIntersectionObserver,
   stubScrollGeometry,
 } from "./fakeBackend";
+import { menuItemLabels, menuPanel } from "./menuPanel";
 import { syncState } from "../lib/sync-state";
 
 function makeRow(id: number, overrides: Partial<EntryListItem> = {}): EntryListItem {
@@ -26,8 +28,12 @@ function makeRow(id: number, overrides: Partial<EntryListItem> = {}): EntryListI
   };
 }
 
+/** The wrapper the current test mounted, so a teleported menu panel does not
+ *  outlive its test. */
+let mounted: VueWrapper | null = null;
+
 function render(overrides: Partial<Record<string, unknown>> = {}): VueWrapper {
-  return mount(EntryList, {
+  mounted = mount(EntryList, {
     props: {
       entries: [makeRow(2), makeRow(1)],
       selectedEntryId: null,
@@ -43,9 +49,13 @@ function render(overrides: Partial<Record<string, unknown>> = {}): VueWrapper {
       batchActionsAvailable: true,
       narrow: false,
       touch: false,
+      rowMenuItems: (entry: EntryListItem) => [
+        { key: "star", label: entry.is_starred ? "Unstar entry" : "Star entry" },
+      ],
       ...overrides,
     },
   });
+  return mounted;
 }
 
 function emittedLoadMore(wrapper: VueWrapper): number {
@@ -61,6 +71,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  mounted?.unmount();
+  mounted = null;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -282,8 +294,23 @@ describe("batch read actions", () => {
     ];
   }
 
-  function markAboveButtons(wrapper: VueWrapper) {
-    return wrapper.findAll(".mark-above");
+  /** The items this fake container offers: the row's star and its batch mark,
+   *  with the count taken from the rows above — which is exactly what the real
+   *  container computes. */
+  function itemsFor(rows: EntryListItem[]) {
+    return (entry: EntryListItem, index: number) => {
+      const items = [
+        { key: "star", label: entry.is_starred ? "Unstar entry" : "Star entry" },
+      ];
+      const count = rows.slice(0, index).filter((row) => !row.is_read).length;
+      if (count > 0) {
+        items.push({
+          key: "mark-above",
+          label: `Mark ${count} ${count === 1 ? "entry" : "entries"} above read`,
+        });
+      }
+      return items;
+    };
   }
 
   it("labels the header action with the unread rows on this page", () => {
@@ -304,33 +331,61 @@ describe("batch read actions", () => {
     expect(wrapper.find(".mark-rendered").attributes("disabled")).toBeDefined();
   });
 
-  it("offers neither action when the list is not a triage list", () => {
-    const wrapper = render({
-      entries: mixedRows(),
-      view: "all",
-      batchActionsAvailable: false,
+  it("asks the container for each row's actions, with its own index", () => {
+    const rows = mixedRows();
+    const rowMenuItems = vi.fn(itemsFor(rows));
+    const wrapper = render({ entries: rows, rowMenuItems });
+
+    // Every row asks once per render, and the index is the row's position in
+    // the list, which is what the count of unread entries above it depends on.
+    expect(rowMenuItems).toHaveBeenCalledWith(rows[1], 1);
+    expect(wrapper.findAll(".row-menu-trigger")).toHaveLength(rows.length);
+  });
+
+  it("offers the row's whole action set in one menu", async () => {
+    const rows = mixedRows();
+    const wrapper = render({ entries: rows, rowMenuItems: itemsFor(rows) });
+
+    await wrapper.findAll(".row-menu-trigger")[2].trigger("click");
+
+    // Row 2 has two unread rows above it: the count is the row's, not the page's.
+    expect(menuItemLabels()).toEqual(["Star entry", "Mark 2 entries above read"]);
+  });
+
+  it("reports the row whose action was chosen, not just the key", async () => {
+    const rows = mixedRows();
+    const wrapper = render({ entries: rows, rowMenuItems: itemsFor(rows) });
+
+    await wrapper.findAll(".row-menu-trigger")[1].trigger("click");
+    menuPanel()?.querySelectorAll<HTMLElement>(".row-menu-item")[1]?.click();
+
+    expect(wrapper.emitted("rowMenuSelect")).toEqual([[rows[1], 1, "mark-above"]]);
+  });
+
+  it("opens the row's menu at the pointer on a right-click", async () => {
+    const rows = mixedRows();
+    const wrapper = render({ entries: rows, rowMenuItems: itemsFor(rows) });
+
+    const event = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 120,
+      clientY: 300,
     });
-    expect(wrapper.find(".mark-rendered").exists()).toBe(false);
-    expect(markAboveButtons(wrapper)).toHaveLength(0);
+    wrapper.findAll(".entry")[1].element.dispatchEvent(event);
+    await nextTick();
+
+    // The browser's own menu is replaced, not supplemented.
+    expect(event.defaultPrevented).toBe(true);
+    expect(menuPanel()).not.toBeNull();
   });
 
-  it("labels each row action with the unread entries above it", () => {
-    const wrapper = render({ entries: mixedRows() });
-    const labels = markAboveButtons(wrapper).map((b) => b.text());
-    // Row 0 has nothing above it; row 1 has one unread above; rows 2 and 3
-    // both see the two unread entries at the top of the list.
-    expect(labels).toEqual(["↑1", "↑2", "↑2"]);
-  });
+  it("does not open the entry whose menu was used", async () => {
+    const rows = mixedRows();
+    const wrapper = render({ entries: rows, rowMenuItems: itemsFor(rows) });
 
-  it("emits the row index so the app can slice the loaded rows", async () => {
-    const wrapper = render({ entries: mixedRows() });
-    await markAboveButtons(wrapper)[1].trigger("click");
-    expect(wrapper.emitted("markAbove")).toEqual([[2]]);
-  });
+    await wrapper.findAll(".row-menu-trigger")[0].trigger("click");
 
-  it("does not open the entry whose row action was used", async () => {
-    const wrapper = render({ entries: mixedRows() });
-    await markAboveButtons(wrapper)[0].trigger("click");
     expect(wrapper.emitted("select")).toBeUndefined();
   });
 });

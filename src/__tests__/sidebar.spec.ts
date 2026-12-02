@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Sidebar from "../components/Sidebar.vue";
 import type { Feed, Folder, Selection } from "../api";
 import { FakeBackend, flush } from "./fakeBackend";
+import { clickMenuItem, menuItemLabels, menuPanel } from "./menuPanel";
 
 /** The IPC bridge the mocked `@tauri-apps/api/core` dispatches into. */
 const harness = vi.hoisted(() => ({
@@ -17,8 +18,10 @@ vi.mock("@tauri-apps/api/core", () => ({
     harness.backend.invoke(cmd, args),
 }));
 
+const dialog = vi.hoisted(() => ({ confirm: vi.fn(async () => true) }));
+
 vi.mock("@tauri-apps/plugin-dialog", () => ({
-  confirm: async () => true,
+  confirm: dialog.confirm,
   message: async () => undefined,
 }));
 
@@ -42,10 +45,14 @@ function feed(unread = 4, overrides: Partial<Feed> = {}): Feed {
 
 const globalSelection: Selection = { kind: "all" };
 
+/** The wrapper the current test mounted, so it can be torn down: a menu panel
+ *  is drawn into the document body and would otherwise outlive its test. */
+let mounted: VueWrapper | null = null;
+
 function render(
   props: Partial<Record<string, unknown>> = {},
 ): VueWrapper {
-  return mount(Sidebar, {
+  mounted = mount(Sidebar, {
     props: {
       feeds: [feed()],
       folders: [],
@@ -57,6 +64,7 @@ function render(
       ...props,
     },
   });
+  return mounted;
 }
 
 type MenuTitle = "Feed actions" | "Folder actions" | "All entries actions";
@@ -78,8 +86,7 @@ async function menuItems(
     .find((b) => b.attributes("title") === title);
   if (!trigger) throw new Error(`no ${title} trigger`);
   await trigger.trigger("click");
-  const panel = wrapper.find(".row-menu-panel");
-  return panel.findAll(".row-menu-item").map((b) => b.text());
+  return menuItemLabels();
 }
 
 async function choose(
@@ -92,11 +99,7 @@ async function choose(
     .find((b) => b.attributes("title") === title);
   if (!trigger) throw new Error(`no ${title} trigger`);
   await trigger.trigger("click");
-  const item = wrapper
-    .findAll(".row-menu-item")
-    .find((b) => b.text() === label);
-  if (!item) throw new Error(`no menu item ${label}`);
-  await item.trigger("click");
+  clickMenuItem(label);
   await flush();
 }
 
@@ -106,6 +109,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  mounted?.unmount();
+  mounted = null;
   vi.restoreAllMocks();
 });
 
@@ -120,6 +125,38 @@ describe("All entries badge", () => {
   it("shows no badge when the filtered count is zero", () => {
     const wrapper = render({ allBadgeCount: 0, unreadCount: 0 });
     expect(allBadge(wrapper)).toBeNull();
+  });
+});
+
+describe("removing a feed from its menu", () => {
+  it("hands the removal to the app without asking its own question", async () => {
+    const wrapper = render();
+
+    await choose(wrapper, "Feed actions", "Remove");
+
+    // The confirmation belongs to the removal, which the entry list can reach
+    // too, so the sidebar does not ask one of its own.
+    expect(wrapper.emitted("remove")).toEqual([[1]]);
+    expect(dialog.confirm).not.toHaveBeenCalled();
+  });
+});
+
+describe("the row's menu panel", () => {
+  it("is drawn outside the list that owns it", async () => {
+    // The feed list is a scroll port: a panel positioned inside a row is cut off
+    // at whatever edge it reaches. A row far down a long list is the case that
+    // makes that visible, so the panel is drawn out of the list entirely.
+    const feeds = Array.from({ length: 12 }, (_, i) =>
+      feed(4, { id: i + 1, title: `Feed ${i + 1}` }),
+    );
+    const wrapper = render({ feeds });
+
+    await menuItems(wrapper, "Feed actions");
+
+    const panel = menuPanel();
+    expect(panel).not.toBeNull();
+    expect(wrapper.get(".feed-list").element.contains(panel)).toBe(false);
+    expect(panel?.parentElement).toBe(document.body);
   });
 });
 

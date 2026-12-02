@@ -70,10 +70,15 @@ export type DragPhase = "pending" | "ignored" | "dragging";
 export type DragDirection = "left" | "right";
 
 /** Travel that commits, per direction. Fixed when the press began, because the
- *  surface it was measured on cannot change under the finger. */
+ *  surface it was measured on cannot change under the finger.
+ *
+ *  A direction is `null` when the surface has no action in it at all. That is
+ *  not the same as a distance nobody reaches: a surface with no action that way
+ *  must not travel that way either, so the drag reports nothing and the surface
+ *  stays where it rests. */
 export interface CommitThresholds {
-  readonly left: number;
-  readonly right: number;
+  readonly left: number | null;
+  readonly right: number | null;
 }
 
 export interface DragState {
@@ -102,20 +107,27 @@ export function beginDrag(start: {
   /** Gutter to leave the system; the default unless a surface needs more. */
   gutter?: number;
   /** The distance that commits each direction, overriding the default. Only the
-   *  directions a surface names change; the rest keep `commitDistance`. */
+   *  directions a surface names change; the rest keep `commitDistance`. A
+   *  direction given as `null` has no action on this surface. */
   commit?: (width: number) => Partial<CommitThresholds>;
 }): DragState {
   const gutter = start.gutter ?? EDGE_GUTTER;
   const inGutter = start.x < gutter || start.x > start.viewportWidth - gutter;
   const fallback = commitDistance(start.width);
   const chosen = start.commit?.(start.width) ?? {};
+  // `null` is a choice, so it cannot be read through `??`: an omitted direction
+  // keeps the surface's own distance, a null one has no action.
+  const threshold = (direction: DragDirection): number | null => {
+    const value = chosen[direction];
+    return value === undefined ? fallback : value;
+  };
   return {
     phase: inGutter ? "ignored" : "pending",
     dx: 0,
     dy: 0,
     commitAt: {
-      left: chosen.left ?? fallback,
-      right: chosen.right ?? fallback,
+      left: threshold("left"),
+      right: threshold("right"),
     },
   };
 }
@@ -165,13 +177,22 @@ export function dragIntent(state: DragState): DragDirection | null {
   return state.dx < 0 ? "left" : "right";
 }
 
+/** Whether the surface has an action in a direction at all, as opposed to one
+ *  the finger merely has not travelled far enough for. */
+export function actsIn(state: DragState, direction: DragDirection): boolean {
+  return state.commitAt[direction] !== null;
+}
+
 /** The direction whose threshold the travel has reached: what a surface shows
- *  as "releasing now commits". Null while undecided, and null for a drag that
- *  is short of its own direction's distance. */
+ *  as "releasing now commits". Null while undecided, null for a drag that is
+ *  short of its own direction's distance, and null for a direction the surface
+ *  has no action in however far it has travelled. */
 export function armed(state: DragState): DragDirection | null {
   const intent = dragIntent(state);
   if (intent === null) return null;
-  return Math.abs(state.dx) >= state.commitAt[intent] ? intent : null;
+  const commit = state.commitAt[intent];
+  if (commit === null) return null;
+  return Math.abs(state.dx) >= commit ? intent : null;
 }
 
 /** What a release commits: a direction, or nothing for a short drag. */
@@ -466,7 +487,10 @@ export function useHorizontalDrag(
     }
     state = resolveDrag(state, { dx, dy });
     if (state.phase === "dragging") {
-      offset.value = state.dx;
+      // A direction the surface has no action in does not move it: travelling
+      // into space that reveals nothing reads as the gesture being stuck.
+      const movingTowards: DragDirection = state.dx < 0 ? "left" : "right";
+      offset.value = actsIn(state, movingTowards) ? state.dx : 0;
       armedDirection.value = armed(state);
       if (!dragging.value) {
         dragging.value = true;

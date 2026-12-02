@@ -100,20 +100,17 @@ describe("touch layout controls", () => {
     // The row's actions are the drags and the long-press menu, so nothing sits
     // on the row spending width until a finger asks for it.
     expect(wrapper.find(".entry .star").exists()).toBe(false);
-    expect(wrapper.find(".entry .mark-above").exists()).toBe(false);
+    expect(wrapper.find(".entry .row-menu-trigger").exists()).toBe(false);
   });
 
-  it("reveals the drag actions behind a touch row", async () => {
+  it("reveals the drag action behind a touch row", async () => {
     const wrapper = await mountApp();
-    const [newest, second] = wrapper.findAll(".entry");
+    const second = wrapper.findAll(".entry")[1];
 
-    // The newest row has nothing above it, so its rightward drag would do
-    // nothing and says so.
-    expect(newest.find(".swipe-panel.leading").text()).toBe("Nothing unread above");
-    expect(second.find(".swipe-panel.leading").text()).toBe(
-      "Mark 1 entry above read",
-    );
     expect(second.find(".swipe-panel.trailing").text()).toBe("Star");
+    // One direction, one panel: a rightward drag commits nothing, so there is
+    // nothing behind the row that way to reveal.
+    expect(wrapper.find(".swipe-panel.leading").exists()).toBe(false);
   });
 
   it("keeps the row's controls, with their names, on a pointer layout", async () => {
@@ -123,9 +120,12 @@ describe("touch layout controls", () => {
     const star = wrapper.get(".entry .star");
     expect(star.attributes("aria-label")).toBe("Star entry");
 
-    const markAbove = wrapper.get(".entry .mark-above");
-    // Count-correct wording: the second row has exactly one unread row above it.
-    expect(markAbove.attributes("aria-label")).toBe("Mark 1 entry above as read");
+    // The actions control names itself and the list it belongs to, and it is
+    // the row's only other control now that the floating batch chip is gone.
+    const trigger = wrapper.get(".entry .row-menu-trigger");
+    expect(trigger.attributes("aria-label")).toBe("Entry actions");
+    expect(trigger.attributes("aria-haspopup")).toBe("menu");
+    expect(wrapper.find(".entry .mark-above").exists()).toBe(false);
     expect(row_panels(wrapper)).toBe(0);
   });
 

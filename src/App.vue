@@ -49,6 +49,7 @@ import {
   type SyncStatus,
 } from "./api";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import { startSync } from "./lib/sync-state";
 import {
   createRefreshRunner,
@@ -210,9 +211,12 @@ function openReader() {
 }
 
 /**
- * The row's long-press menu: the same two row actions the pointer layout puts
- * on the row itself, offered where a finger cannot hover and where an assistive
- * technology would swallow a horizontal drag.
+ * The row's actions menu: what the row can do, in one list, for both of the
+ * layouts that offer it — the pointer layout's dropdown and the touch layout's
+ * long-press sheet.
+ *
+ * The list is built here rather than in either presentation, so the two cannot
+ * drift; `MenuItem` is the whole contract between them.
  */
 function openRowMenu(entry: EntryListItem, index: number) {
   menuRow.value = { entry, index };
@@ -222,39 +226,77 @@ function closeRowMenu() {
   menuRow.value = null;
 }
 
-/** Unread rows above the menu's row, which is what its batch item reaches. */
-const menuUnreadAbove = computed(() => {
-  const row = menuRow.value;
-  if (!row) return 0;
-  return entries.value.slice(0, row.index).filter((e) => !e.is_read).length;
-});
+/** Unread rows above the row at `index`, which is what the batch item reaches:
+ *  the list only ever appends downwards, so every newer entry of the same list
+ *  is already loaded. */
+function unreadAbove(index: number): number {
+  return entries.value.slice(0, index).filter((e) => !e.is_read).length;
+}
 
-const menuItems = computed<MenuItem[]>(() => {
-  const row = menuRow.value;
-  if (!row) return [];
+/**
+ * The feed a row came from, which is the subject of the menu's two feed
+ * actions — not the feed selected in the sidebar, which may be none at all.
+ * Null when the row's feed is gone, in which case those items are not offered.
+ */
+function feedForRow(entry: EntryListItem): Feed | null {
+  return feeds.value.find((feed) => feed.id === entry.feed_id) ?? null;
+}
+
+/**
+ * A row's actions, in one list, for both layouts that offer them: the pointer
+ * layout's dropdown and the touch layout's long-press sheet.
+ *
+ * Built here rather than in either presentation, so the two cannot drift;
+ * `MenuItem` is the whole contract between them.
+ */
+function rowItemsFor(entry: EntryListItem, index: number): MenuItem[] {
   const items: MenuItem[] = [
-    {
-      key: "star",
-      label: row.entry.is_starred ? "Unstar entry" : "Star entry",
-    },
+    { key: "star", label: entry.is_starred ? "Unstar entry" : "Star entry" },
   ];
-  // Same condition as the visible chip: nothing to mark, nothing offered.
-  if (batchActionsAvailable.value && menuUnreadAbove.value > 0) {
-    const count = menuUnreadAbove.value;
+  // Absent rather than disabled: a row with nothing unread above it has no
+  // such action, and every item of this kind states its count.
+  const count = unreadAbove(index);
+  if (batchActionsAvailable.value && count > 0) {
     items.push({
       key: "mark-above",
       label: `Mark ${count} ${count === 1 ? "entry" : "entries"} above read`,
     });
   }
+  if (feedForRow(entry)) {
+    items.push({ key: "edit-feed", label: "Edit feed…" });
+    items.push({ key: "delete-feed", label: "Delete feed", danger: true });
+  }
   return items;
+}
+
+/** The items of the row menu the touch layout is showing. */
+const menuItems = computed<MenuItem[]>(() => {
+  const row = menuRow.value;
+  return row ? rowItemsFor(row.entry, row.index) : [];
 });
 
+/** One row's action set, whatever opened it. */
+function runRowAction(entry: EntryListItem, index: number, key: string) {
+  if (key === "star") void toggleStar(entry);
+  else if (key === "mark-above") markAboveRead(index);
+  else {
+    const feed = feedForRow(entry);
+    if (!feed) return;
+    if (key === "edit-feed") startEdit(feed);
+    else if (key === "delete-feed") void doRemove(feed.id);
+  }
+}
+
+/** A choice made in the touch layout's long-press sheet. */
 function chooseRowMenu(key: string) {
   const row = menuRow.value;
   menuRow.value = null;
-  if (!row) return;
-  if (key === "star") void toggleStar(row.entry);
-  else if (key === "mark-above") markAboveRead(row.index);
+  if (row) runRowAction(row.entry, row.index, key);
+}
+
+/** A choice made in a row's own dropdown, which closes itself. */
+function chooseRowAction(entry: EntryListItem, index: number, key: string) {
+  runRowAction(entry, index, key);
 }
 
 /* --- The reading pane's action menu -------------------------------------- */
@@ -1164,7 +1206,21 @@ function onFeedSaved() {
   void reload();
 }
 
+/**
+ * Remove a subscription, from either surface that offers it: the sidebar's feed
+ * menu and an entry row's actions menu.
+ *
+ * The confirmation lives here rather than with either menu because the guard
+ * belongs to the destructive call, not to one of the ways of reaching it — and
+ * because two copies of the wording would eventually be two different promises.
+ */
 async function doRemove(feedId: number) {
+  const feed = feeds.value.find((f) => f.id === feedId);
+  const confirmed = await confirmDialog(
+    `Remove subscription "${feed?.title ?? "this feed"}"?`,
+    { title: "Remove subscription", kind: "warning" },
+  );
+  if (!confirmed) return;
   try {
     await removeFeed(feedId);
     if (selection.value.kind === "feed" && selection.value.id === feedId) {
@@ -1657,6 +1713,7 @@ onBeforeUnmount(() => {
       :batch-actions-available="batchActionsAvailable"
       :narrow="narrow"
       :touch="touch"
+      :row-menu-items="rowItemsFor"
       @select="selectEntry"
       @toggle-star="toggleStar"
       @refresh-all="doRefreshAll"
@@ -1664,9 +1721,9 @@ onBeforeUnmount(() => {
       @set-view="setView"
       @load-more="loadMore"
       @mark-rendered="markRenderedRead"
-      @mark-above="markAboveRead"
       @open-nav="openDrawer"
       @context-menu="openRowMenu"
+      @row-menu-select="chooseRowAction"
       @sync-applied="reload"
       @sync-report="(status) => (syncReport = status)"
     />

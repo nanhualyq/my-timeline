@@ -2,13 +2,13 @@
 
 ## Purpose
 
-Defines the horizontal drag vocabulary of the touch layout — what a leftward or rightward drag does on an entry row and in the reading pane — together with the mechanics that keep those drags from colliding with vertical scrolling, tapping, the operating system's edge gestures, and assistive technology.
+Defines the horizontal drag vocabulary of the touch layout — what a leftward drag on an entry row and a swipe in the reading pane do — together with the mechanics that keep those drags from colliding with vertical scrolling, tapping, the operating system's edge gestures, and assistive technology.
 
 ## Requirements
 
-### Requirement: A horizontal drag on an entry row acts on that row
+### Requirement: A leftward drag on an entry row toggles its star
 
-On a touch layout, dragging an entry row horizontally SHALL claim the drag, and the action it commits SHALL follow the direction of the drag: a leftward drag SHALL toggle that row's star, and a rightward drag SHALL mark the rendered entries above that row as read, excluding that row. Releasing before the drag passes the commit threshold SHALL commit nothing, and the row SHALL return to its resting position. The same drag beginning where a pointer can hover SHALL NOT act on the row.
+On a touch layout, dragging an entry row leftward SHALL claim the drag and toggle that row's star. Releasing before the drag passes the commit threshold SHALL commit nothing, and the row SHALL return to its resting position. A rightward drag SHALL commit nothing and SHALL NOT move the row, because the row has no action in that direction. The same drag beginning where a pointer can hover SHALL NOT act on the row.
 
 #### Scenario: Starring by dragging left
 
@@ -20,53 +20,48 @@ On a touch layout, dragging an entry row horizontally SHALL claim the drag, and 
 - **WHEN** the reader drags an already-starred row to the left past the commit threshold and releases
 - **THEN** the entry is no longer starred
 
-#### Scenario: Marking the entries above by dragging right
+#### Scenario: A rightward drag commits nothing
 
-- **WHEN** the reader drags a row to the right past the commit threshold and releases, with unread entries above it
-- **THEN** every rendered unread entry above that row becomes read and that row keeps its own read state
+- **WHEN** the reader drags a row to the right and releases, however far the finger travelled
+- **THEN** no entry's read state changes, the entry's star is unchanged, and the row does not leave its resting position
 
 #### Scenario: A short drag commits nothing
 
-- **WHEN** the reader drags a row horizontally without passing the commit threshold and releases
+- **WHEN** the reader drags a row leftward without passing the commit threshold and releases
 - **THEN** no action is taken and the row returns to its resting position
 
 #### Scenario: A pointer layout keeps its controls
 
 - **WHEN** a row is displayed where a pointer can hover
-- **THEN** neither horizontal drag acts on the row, and the row's actions remain available through its existing controls
+- **THEN** no horizontal drag acts on the row, and the row's actions remain available through its controls and its actions menu
 
-### Requirement: A drag in progress shows the action before it commits
+### Requirement: A leftward drag shows what a release would commit
 
-While a horizontal drag on a row is in progress, the row SHALL follow the drag and SHALL reveal the action the drag would commit, including the number of entries a rightward drag would mark read. The revealed action SHALL update when the drag changes direction, and SHALL disappear if the drag is cancelled. Because the two directions commit at different efforts, the revealed action SHALL also distinguish the state in which releasing would commit from the state in which it would not.
+While a leftward drag on a row is in progress, the row SHALL follow the drag and SHALL reveal the action the release would commit. The revealed action SHALL distinguish the state in which releasing would commit from the state in which it would restore the row, and SHALL disappear if the drag is cancelled. A rightward drag SHALL reveal nothing.
 
 #### Scenario: The drag reveals its action
 
 - **WHEN** the reader drags a row halfway to the commit threshold
 - **THEN** the action that releasing would commit is visible before the release
 
-#### Scenario: The revealed count matches the effect
-
-- **WHEN** a rightward drag reveals that it would mark 3 entries read and the reader releases past the threshold
-- **THEN** exactly 3 entries become read
-
-#### Scenario: Changing direction changes the revealed action
-
-- **WHEN** the reader drags left past the threshold and then continues the same touch rightward
-- **THEN** the revealed action becomes the one the rightward drag commits, and the leftward action is not committed
-
-#### Scenario: Reversing the drag does not commit the abandoned action
-
-- **WHEN** the reader drags left past the threshold into the rightward direction and then releases
-- **THEN** the entry's star state is unchanged by the abandoned leftward drag
-
 #### Scenario: The revealed action says whether it is ready
 
-- **WHEN** the reader drags a row rightward past the distance that would star it but not past the distance that would mark the entries above read
+- **WHEN** the reader drags a row leftward short of the distance that would commit it
 - **THEN** the revealed action shows that releasing commits nothing, and shows the ready state only once the release would commit
+
+#### Scenario: A short drag indicates and then withdraws
+
+- **WHEN** the reader drags a row leftward far enough to reveal the action and releases before the commit distance
+- **THEN** the revealed action disappears and no entry changes
+
+#### Scenario: A rightward drag reveals nothing
+
+- **WHEN** the reader drags a row rightward and holds the finger down
+- **THEN** no action is revealed on that row
 
 ### Requirement: A gesture commits at an effort that matches what it costs
 
-The distance a gesture must travel to commit SHALL follow what the action does rather than the surface it happens on. Actions that are reversible in place — switching to a neighbouring entry, starring or unstarring a row — SHALL commit on a short drag measured at a finger's scale, so that a wider screen does not demand a longer gesture. The action that reorders the list by marking the rendered entries above a row read SHALL keep a longer, deliberate drag, because an accidental commit costs the reader their place in the list. Shortening a reversible action's distance SHALL NOT change how a gesture is recognised at all: the distance a gesture must travel to be claimed as horizontal, the ratio between horizontal and vertical travel at which that is decided, and the area left to the operating system's edge gestures SHALL remain as they are.
+The distance a gesture must travel to commit SHALL follow what the action does rather than the surface it happens on. Actions that are reversible in place — switching to a neighbouring entry, starring or unstarring a row — SHALL commit on a short drag measured at a finger's scale, so that a wider screen does not demand a longer gesture. Shortening a reversible action's distance SHALL NOT change how a gesture is recognised at all: the distance a gesture must travel to be claimed as horizontal, the ratio between horizontal and vertical travel at which that is decided, and the area left to the operating system's edge gestures SHALL remain as they are.
 
 #### Scenario: A short drag switches the entry
 
@@ -169,23 +164,23 @@ Because the one-pane layout no longer shows a refresh button, the refresh action
 - **WHEN** a reader who does not know about the pull opens a feed's menu in the sidebar
 - **THEN** a refresh action is offered there and running it reports through the panel
 
-### Requirement: Row gestures leave the screen edges to the operating system
+### Requirement: Row gestures stay clear of the system's edge gestures
 
 A horizontal row gesture SHALL NOT be claimed when the touch begins within the gutter that the operating system reserves for its own edge gestures, so that the system back action continues to work from any row.
 
-#### Scenario: A drag from the left edge is not a batch mark
+#### Scenario: A drag from the left edge is not a row action
 
-- **WHEN** the reader begins a rightward drag inside the reserved edge gutter
-- **THEN** the row does not mark the entries above it read
+- **WHEN** the reader begins a leftward drag inside the reserved edge gutter
+- **THEN** the row does not toggle its star and the system's own gesture keeps the touch
 
-### Requirement: A long press on an entry row offers the same row actions
+### Requirement: A long press on an entry row opens the row's actions menu
 
-On a touch layout, a long press on an entry row SHALL present a menu offering the row's star toggle and the action that marks the rendered entries above the row read, so that both actions remain reachable without a horizontal drag. Choosing an item SHALL commit it and close the menu; dismissing the menu SHALL change nothing.
+On a touch layout, a long press on an entry row SHALL open the row's actions menu, so every action the row offers stays reachable without a horizontal drag and where an assistive technology consumes drags. Choosing an item SHALL commit it and close the menu; dismissing the menu SHALL change nothing.
 
-#### Scenario: The menu offers both row actions
+#### Scenario: The menu is offered without gesturing
 
-- **WHEN** the reader long-presses an entry row that has unread entries above it
-- **THEN** the menu offers the star toggle and the action that marks those entries read
+- **WHEN** the reader long-presses an entry row
+- **THEN** the row's actions menu opens and the entry does not open
 
 #### Scenario: Choosing from the menu commits the action
 
@@ -200,7 +195,7 @@ On a touch layout, a long press on an entry row SHALL present a menu offering th
 #### Scenario: The menu is reachable where a drag is not
 
 - **WHEN** an assistive technology consumes horizontal drags on the entry list
-- **THEN** the row's star toggle and batch mark remain reachable through the long-press menu
+- **THEN** the row's actions remain reachable through the long-press menu
 
 ### Requirement: Horizontal swipes in the reading pane switch entries
 

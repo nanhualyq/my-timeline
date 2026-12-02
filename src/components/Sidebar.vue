@@ -51,18 +51,6 @@ function toggleFolder(folderId: number) {
   expandedFolders.value = next;
 }
 
-// tauri-plugin-dialog replaces window.confirm with an async wrapper that
-// returns a Promise (always truthy), so the native confirm() never blocks
-// and a delete would run without waiting for the user. Ask through the
-// plugin and await the answer instead.
-async function confirmRemove(feed: Feed) {
-  const ok = await confirmDialog(`Remove subscription "${feed.title}"?`, {
-    title: "Remove subscription",
-    kind: "warning",
-  });
-  if (ok) emit("remove", feed.id);
-}
-
 /** Run a folder action, surface errors, then ask the app to reload. */
 async function runAction(fn: () => Promise<unknown>) {
   actionError.value = null;
@@ -101,7 +89,10 @@ function onFeedMenu(key: string, feed: Feed) {
   else if (key === "refresh") emit("refreshOne", feed.id);
   else if (key === "markRead")
     void runAction(() => markScopeRead({ kind: "feed", id: feed.id }));
-  else if (key === "remove") void confirmRemove(feed);
+  // The confirmation that guards this lives in the app, with the removal it
+  // guards: an entry row can reach the same action, and the two must promise
+  // the reader the same thing.
+  else if (key === "remove") emit("remove", feed.id);
 }
 
 const uncategorized = computed(() =>
