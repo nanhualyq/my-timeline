@@ -277,6 +277,8 @@ fn entry(item: &Item) -> Option<ParsedEntry> {
         // and the body stands in only when the list carries none.
         summary_html: item.summ.as_deref().unwrap_or(""),
         body_html: &html,
+        // A collector writes the body itself, so there is no media text to fall back to.
+        fallback_html: "",
         published_at: item.time.as_deref().and_then(published_at),
         declared_cover: cover.map(str::to_string),
         bases: &[],

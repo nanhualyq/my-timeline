@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+  <channel>
+    <title>Media Description Fixture</title>
+    <link>https://mrss.example/</link>
+    <description>Served by a local http.server for the body-fallback check.</description>
+    <item>
+      <title>Photo of the day</title>
+      <link>https://mrss.example/1</link>
+      <guid isPermaLink="false">md-1</guid>
+      <media:group>
+        <media:content url="https://img.example/one.jpg" type="image/jpeg"/>
+        <media:description>Sunset over the harbour, taken from the north pier.</media:description>
+      </media:group>
+    </item>
+    <item>
+      <title>Both</title>
+      <link>https://mrss.example/2</link>
+      <guid isPermaLink="false">md-2</guid>
+      <description>The publisher's own abstract.</description>
+      <media:description>A media caption that must not be stored as the body.</media:description>
+    </item>
+  </channel>
+</rss>

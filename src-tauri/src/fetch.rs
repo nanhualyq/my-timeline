@@ -157,6 +157,12 @@ pub struct EntryParts<'a> {
     /// The body. Used when it carries anything, with the summary standing in
     /// when it does not.
     pub body_html: &'a str,
+    /// Last resort for the body, used only when neither the body nor the summary
+    /// carries text. For a feed it is Media RSS's `media:description` — the text
+    /// a media feed writes where a news feed writes a `description`, and the only
+    /// body such an entry has. A collector writes its own body, so it passes
+    /// nothing.
+    pub fallback_html: &'a str,
     pub published_at: Option<String>,
     /// A cover found in structured metadata. The body is searched when this is
     /// `None`.
@@ -167,12 +173,14 @@ pub struct EntryParts<'a> {
 
 /// Apply the shared ingest rules to one entry.
 pub fn finish_entry(parts: EntryParts<'_>) -> ParsedEntry {
-    // Prefer full content, fall back to summary.
-    let raw = if parts.body_html.trim().is_empty() {
-        parts.summary_html
-    } else {
-        parts.body_html
-    };
+    // Prefer full content, fall back to summary, and to a media description when
+    // the feed offers neither. Exactly one of the three is stored: appending the
+    // last would duplicate a description that repeats the summary, and would
+    // change rows that already render.
+    let raw = [parts.body_html, parts.summary_html, parts.fallback_html]
+        .into_iter()
+        .find(|html| !html.trim().is_empty())
+        .unwrap_or("");
     // One policy for every ingest path: media allowlist, `srcset`, and the
     // `http`→`https` upgrade a release Android build needs.
     let content_html = sanitize::entry_html(raw);
@@ -205,6 +213,21 @@ pub fn finish_entry(parts: EntryParts<'_>) -> ParsedEntry {
 }
 
 /// Parse feed bytes with feed-rs and sanitize entry HTML with ammonia (ingest-time).
+///
+/// Media RSS's `media:description` is the fallback body for an entry whose feed
+/// gives it no `description` and no `content:encoded`; a feed may carry several
+/// `media` objects (one per `media:group`), so the first non-empty wins, the same
+/// way [`rowdetail::declared_cover`] resolves its own conflicts.
+fn media_description(entry: &feed_rs::model::Entry) -> &str {
+    entry
+        .media
+        .iter()
+        .filter_map(|m| m.description.as_ref())
+        .map(|text| text.content.as_str())
+        .find(|text| !text.trim().is_empty())
+        .unwrap_or("")
+}
+
 pub fn parse_feed(bytes: &[u8]) -> Result<ParsedFeed, String> {
     // Custom id generator: when a feed entry has no GUID, fall back to its link
     // (empty link -> empty id -> entry filtered out below, never stored without identity).
@@ -240,6 +263,7 @@ pub fn parse_feed(bytes: &[u8]) -> Result<ParsedFeed, String> {
                 link: link.as_deref(),
                 summary_html: e.summary.as_ref().map(|s| s.content.as_str()).unwrap_or(""),
                 body_html: bodies.unwrap_or(""),
+                fallback_html: media_description(&e),
                 published_at: e.published.or(e.updated).map(|dt| dt.to_rfc3339()),
                 declared_cover: rowdetail::declared_cover(&e, site_url.as_deref()),
                 bases: &bases,
@@ -417,6 +441,89 @@ mod tests {
         );
     }
 
+    /// A Media RSS shape: the item's only prose is `media:description`, which a
+    /// news feed would have written into `description`. The second item carries
+    /// both, to state which one wins.
+    const MEDIA_DESCRIPTION_FIXTURE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+  <channel>
+    <title>Media Description Feed</title>
+    <link>https://mrss.example/</link>
+    <item>
+      <title>Photo of the day</title>
+      <link>https://mrss.example/1</link>
+      <guid isPermaLink="false">md-1</guid>
+      <media:group>
+        <media:content url="https://img.example/one.jpg" type="image/jpeg"/>
+        <media:description>Sunset over the harbour, taken from the north pier.</media:description>
+      </media:group>
+    </item>
+    <item>
+      <title>Both</title>
+      <link>https://mrss.example/2</link>
+      <guid isPermaLink="false">md-2</guid>
+      <description>The publisher's own abstract.</description>
+      <media:description>A media caption that must not be stored.</media:description>
+    </item>
+    <item>
+      <title>Nothing at all</title>
+      <link>https://mrss.example/3</link>
+      <guid isPermaLink="false">md-3</guid>
+    </item>
+    <item>
+      <title>Markup in the description</title>
+      <link>https://mrss.example/4</link>
+      <guid isPermaLink="false">md-4</guid>
+      <media:description>&lt;p&gt;A &lt;b&gt;paragraph&lt;/b&gt; &amp; a tail.&lt;/p&gt;&lt;script&gt;alert(1)&lt;/script&gt;</media:description>
+    </item>
+  </channel>
+</rss>"#;
+
+    #[test]
+    fn media_description_is_the_body_when_the_feed_gives_none() {
+        let parsed = parse_feed(MEDIA_DESCRIPTION_FIXTURE.as_bytes()).unwrap();
+        let entry = &parsed.entries[0];
+        assert!(
+            entry.content_html.contains("Sunset over the harbour"),
+            "{}",
+            entry.content_html
+        );
+        assert_eq!(
+            entry.excerpt, "Sunset over the harbour, taken from the north pier.",
+            "the snippet follows from the body without a rule of its own"
+        );
+    }
+
+    #[test]
+    fn a_media_description_never_displaces_a_summary() {
+        let parsed = parse_feed(MEDIA_DESCRIPTION_FIXTURE.as_bytes()).unwrap();
+        let entry = &parsed.entries[1];
+        assert!(
+            !entry.content_html.contains("must not be stored"),
+            "{}",
+            entry.content_html
+        );
+        assert_eq!(entry.excerpt, "The publisher's own abstract.");
+    }
+
+    #[test]
+    fn an_entry_with_no_text_at_all_is_still_stored() {
+        let parsed = parse_feed(MEDIA_DESCRIPTION_FIXTURE.as_bytes()).unwrap();
+        let entry = &parsed.entries[2];
+        assert_eq!(entry.title, "Nothing at all");
+        assert_eq!(entry.content_html, "");
+        assert_eq!(entry.excerpt, "");
+    }
+
+    #[test]
+    fn a_media_description_with_markup_is_sanitized() {
+        let parsed = parse_feed(MEDIA_DESCRIPTION_FIXTURE.as_bytes()).unwrap();
+        let html = &parsed.entries[3].content_html;
+        assert!(html.contains("<p>A <b>paragraph</b> &amp; a tail.</p>"), "{html}");
+        assert!(!html.contains("<script"), "{html}");
+        assert!(!html.contains("&lt;p&gt;"), "markup must render, not be escaped: {html}");
+    }
+
     const DETAIL_FIXTURE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"
      xmlns:media="http://search.yahoo.com/mrss/">
@@ -489,6 +596,7 @@ mod tests {
             link: Some("https://site.example/posts/1"),
             summary_html: "",
             body_html: r#"<p>Body text</p><img src="/cover.jpg">"#,
+            fallback_html: "",
             published_at: None,
             declared_cover: None,
             bases: &bases,
@@ -513,6 +621,7 @@ mod tests {
             link: Some("https://site.example/posts/1"),
             summary_html: "",
             body_html: r#"<img src="https://img.example/inline.jpg">"#,
+            fallback_html: "",
             published_at: None,
             declared_cover: Some("https://img.example/declared.jpg".into()),
             bases: &bases,

@@ -364,6 +364,8 @@ fn entry(subject: &Subject) -> ParsedEntry {
         // No abstract of its own: the snippet comes from the body.
         summary_html: "",
         body_html: &html,
+        // A collector writes the body itself, so there is no media text to fall back to.
+        fallback_html: "",
         // The lists carry no publication time. `release_date` is a month and a
         // day with no year, so any date built from it would be invented, and
         // around New Year it would sort the newer release first. The store dates

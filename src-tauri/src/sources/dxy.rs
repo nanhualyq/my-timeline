@@ -246,6 +246,8 @@ fn entry(article: &Article) -> ParsedEntry {
         // from it.
         summary_html: "",
         body_html: &html,
+        // A collector writes the body itself, so there is no media text to fall back to.
+        fallback_html: "",
         // The list carries no publication time. The date in a cover's path is the
         // asset's, not the article's — the list is not ordered by it and older
         // articles reuse newer-looking covers — so a date built from it would be
