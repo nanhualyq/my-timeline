@@ -152,6 +152,54 @@ describe("footer and states", () => {
   });
 });
 
+/**
+ * On the narrow layout the controls live in a bar at the foot of the list, not
+ * in a header above it. jsdom sees structure, not CSS: the bar's placement is
+ * the stylesheet's `order`, which is measured on the emulator (task 4.2), so
+ * what belongs here is that the bar holds every control and that nothing else
+ * claims the screen's chrome.
+ */
+describe("narrow bottom bar", () => {
+  it("holds every control the header used to hold", () => {
+    const wrapper = render({ narrow: true, touch: true });
+    const bar = wrapper.get(".list-header");
+
+    // The bar is marked as the narrow variant — the class its layout keys on.
+    expect(bar.classes()).toContain("narrow-header");
+    expect(bar.get(".nav-toggle").attributes("aria-label")).toBe(
+      "Open folders and feeds",
+    );
+    expect(
+      bar.findAll(".view-tabs button").map((b) => b.text()),
+    ).toEqual(["All", "Unread"]);
+    expect(bar.find(".mark-rendered").exists()).toBe(true);
+    expect(bar.findComponent(SyncControl).exists()).toBe(true);
+    // Refreshing on a phone is the pull gesture, so no refresh button — same
+    // as before the move.
+    expect(bar.find(".refresh-all").exists()).toBe(false);
+  });
+
+  it("drops the progress line, leaving only controls in the chrome", () => {
+    const wrapper = render({ narrow: true, touch: true });
+
+    expect(wrapper.find(".list-footer").exists()).toBe(false);
+    expect(wrapper.find(".progress").exists()).toBe(false);
+    // The bar is the only chrome: the list itself starts at the top.
+    expect(wrapper.findAll("header")).toHaveLength(1);
+  });
+
+  it("keeps the wide header and its progress line in place", () => {
+    const wrapper = render();
+
+    const header = wrapper.get(".list-header");
+    expect(header.classes()).not.toContain("narrow-header");
+    expect(header.find(".refresh-all").exists()).toBe(true);
+    expect(header.find(".nav-toggle").exists()).toBe(false);
+    expect(wrapper.find(".list-footer").exists()).toBe(true);
+    expect(wrapper.get(".progress").text()).toBe("2 / 120 entries viewed");
+  });
+});
+
 describe("row detail", () => {
   const NOW = Date.parse("2026-03-10T12:00:00Z");
 

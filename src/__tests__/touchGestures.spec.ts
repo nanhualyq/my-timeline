@@ -868,10 +868,17 @@ describe("reading pane", () => {
       // jsdom implements no `innerText` at all, so the rendered article is
       // stubbed: what this case proves is that the pane reads *that* property
       // and passes it through untouched, not how Chromium computes it (that
-      // measurement is on the device).
-      Object.defineProperty(wrapper.get(".content").element, "innerText", {
-        value: "First paragraph.\n\nSecond paragraph.",
-      });
+      // measurement is on the device). The property sits on the body element
+      // rather than the whole scroll port: on a narrow layout the entry's
+      // title is rendered inside the port too, and the share carries the title
+      // separately — once, ahead of the text — so it must not be read here.
+      Object.defineProperty(
+        wrapper.get(".content-html").element,
+        "innerText",
+        {
+          value: "First paragraph.\n\nSecond paragraph.",
+        },
+      );
 
       await openPaneMenu(wrapper);
       await menuItem(wrapper, "Share article text").trigger("click");

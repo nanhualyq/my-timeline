@@ -131,6 +131,11 @@ const helpOpen = ref(false);
 const viewport = useViewport();
 const narrow = computed(() => viewport.layout.value === "narrow");
 
+/** This instance's own root, so the foot-bar lookup below can never find a
+ *  bar belonging to another application — tests leave earlier mounts in the
+ *  document, and a document-wide query would measure one of those instead. */
+const layoutEl = ref<HTMLElement | null>(null);
+
 /** Whether the platform gives the reader its own way back. On Android it does,
  *  and the reading screen therefore spends the slot on the unread figure
  *  instead of a duplicate arrow. Desktop windows cannot reach the narrow layout
@@ -305,8 +310,9 @@ function chooseRowAction(entry: EntryListItem, index: number, key: string) {
 /**
  * The reading screen's actions, in one sheet.
  *
- * On a narrow viewport the header has room for a title, a star and one control;
- * on a wide one the same menu is how a touch layout reaches sharing at all. The
+ * On a narrow viewport the foot bar has room for the star and one control —
+ * the title scrolls with the article; on a wide one the same menu is how a
+ * touch layout reaches sharing at all. The
  * item list is the same either way — only what is drawn inline differs — because
  * a list that changed shape between layouts would be two menus to keep in step.
  *
@@ -398,6 +404,57 @@ watch(narrow, (isNarrow) => {
     readerOpen.value = selectedEntryId.value !== null;
   }
 });
+
+/* --- Foot-bar height for the floating notices ---------------------------- */
+
+/**
+ * The bar at the foot of the narrow layout's active screen publishes its own
+ * height as `--action-bar-h`, so the notice stack (undo, refresh, sync) can
+ * ride above the bar instead of over it. The height is measured rather than
+ * assumed: the list's bar wraps to a second row at phone width and its labels
+ * change with state ("Mark 12 read" vs "Refreshing…"). The wide layout has no
+ * bar: the property is removed and the notices sit exactly where they always
+ * did — which is also the fallback when nothing has published yet.
+ */
+let barObserver: ResizeObserver | null = null;
+
+function syncActionBar() {
+  barObserver?.disconnect();
+  barObserver = null;
+  const root = document.documentElement;
+  const selector = readerOpen.value
+    ? ".pane-header.narrow-header"
+    : ".list-header.narrow-header";
+  const bar = narrow.value
+    ? layoutEl.value?.querySelector<HTMLElement>(selector)
+    : null;
+  if (!bar) {
+    root.style.removeProperty("--action-bar-h");
+    return;
+  }
+  const publish = () =>
+    root.style.setProperty("--action-bar-h", `${bar.offsetHeight}px`);
+  publish();
+  // jsdom has no ResizeObserver; the published value above is all a test can
+  // see there, and the live re-measure is for the emulator.
+  if (typeof ResizeObserver !== "undefined") {
+    barObserver = new ResizeObserver(publish);
+    barObserver.observe(bar);
+  }
+}
+
+// Post-flush, so the screen swap has been rendered; nextTick, so the re-render
+// inside that flush has landed and the new bar exists to measure. `selectedEntry`
+// is a source because the reading screen opens before its entry arrives —
+// `selectEntry` fetches the full entry — so the pane's bar appears one turn
+// later than `readerOpen` does.
+watch(
+  [narrow, readerOpen, selectedEntry],
+  () => nextTick(syncActionBar),
+  { flush: "post" },
+);
+onMounted(() => nextTick(syncActionBar));
+onBeforeUnmount(() => barObserver?.disconnect());
 
 /* --- System back --------------------------------------------------------- */
 
@@ -505,13 +562,13 @@ const viewedCount = computed(() => entries.value.length);
 
 /**
  * Unread entries left in the current selection, for the reading screen's
- * header: what the list behind the screen still holds.
+ * foot bar: what the list behind the screen still holds.
  *
  * Read from the same figures the sidebar badges use, so the number the reader
  * saw before opening an entry is the number the screen reports — an entry that
  * was just marked read is already gone from it, because every write of read
  * state refreshes these counts. `null` where the selection has no unread
- * concept (the Starred shelf, which never filters on read state) so the header
+ * concept (the Starred shelf, which never filters on read state) so the bar
  * shows nothing rather than a misleading zero.
  */
 const selectionUnread = computed<number | null>(() => {
@@ -1669,7 +1726,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="layout">
+  <main ref="layoutEl" class="layout">
     <p v-if="loadError" class="global-error">{{ loadError }}</p>
     <!-- Narrow only: the drawer is an overlay, so the list behind it keeps its
          scroll position and stays inert to taps through the backdrop. -->
@@ -1832,7 +1889,10 @@ body {
 /* The same minimum, for the controls whose sizing belongs to their component
    rather than to a `touch-target` class. Written once here so a control added
    to a header, a pane, or a dialog cannot quietly end up too small to tap —
-   measured on the emulator, the header buttons were 28 CSS px tall. */
+   measured on the emulator, the header buttons were 28 CSS px tall. The narrow
+   layout's foot bars are these same header elements, repositioned by CSS, so
+   this rule covers them as well — and it must keep covering the wide layout's
+   headers, where a touch layout (a tablet) still shows them at the top. */
 :root[data-input="touch"] .list-header button,
 :root[data-input="touch"] .pane-header button,
 :root[data-input="touch"] .dialog button,

@@ -426,7 +426,7 @@ The reading pane SHALL present its read/unread toggle as an icon-only control wi
 
 ### Requirement: The reading pane header is a compact single block
 
-The reading pane's header SHALL present its contents as one block rather than as a meta column beside a row of action buttons: the entry's title as the link above, a single muted line carrying the feed's title and the entry's publication time, and the star and read toggles aligned with the end of that block. On a wide layout the title SHALL take the header's first line with the controls beside it; on a narrow viewport the controls MAY share the meta line instead of occupying a further line. The narrow layout's return control or unread figure and its touch previous/next steps SHALL keep their current positions. The header SHALL NOT contain a control whose only content is a visible text label, and it SHALL remain fixed above the article on every layout — scrolling the article SHALL NOT move or hide it.
+The reading pane's header SHALL present its contents as one block rather than as a meta column beside a row of action buttons: the entry's title as the link above, a single muted line carrying the feed's title and the entry's publication time, and the star and read toggles aligned with the end of that block. On a wide layout the title SHALL take the header's first line with the controls beside it, and the header SHALL remain fixed above the article — scrolling the article SHALL NOT move or hide it. On a narrow viewport the reading screen SHALL have no fixed header: the title SHALL open the scrolling article, the muted line SHALL sit with the star and read toggles in a bar fixed at the foot of the screen, and scrolling the article SHALL leave that bar in place while the title scrolls with the text. On a narrow viewport the return control or unread figure SHALL occupy that same foot bar; on a wide touch layout the previous/next steps SHALL stay in the header. No control on any layout SHALL carry a visible text label as its only content.
 
 #### Scenario: Wide layout header
 
@@ -436,17 +436,17 @@ The reading pane's header SHALL present its contents as one block rather than as
 #### Scenario: Narrow layout header
 
 - **WHEN** the reading screen is displayed on a narrow viewport
-- **THEN** the title, the muted meta line, and the icon toggles fit in the header without a further row of text buttons, and the article begins immediately below
+- **THEN** there is no fixed header above the article: the title opens the scrolling content, and the muted meta line, the icon toggles, and the return control or unread figure sit in a bar fixed at the foot of the screen
 
 #### Scenario: A long title
 
 - **WHEN** the open entry's title is longer than the width available
-- **THEN** the title wraps without pushing the icon toggles out of the header or out of reach
+- **THEN** the title wraps within its own block — beside the icon toggles on a wide layout without pushing them out of the header or out of reach, and without disturbing the foot bar on a narrow layout
 
 #### Scenario: Scrolling the article
 
 - **WHEN** the reader scrolls the open article
-- **THEN** the header, its title link, and its controls stay in place above the article
+- **THEN** on a wide layout the header, its title link, and its controls stay in place above the article, and on a narrow layout the title scrolls with the article while the foot bar stays fixed
 
 ### Requirement: Reader UI presents three panes
 
@@ -459,14 +459,13 @@ The application SHALL present a three-pane layout: a feed sidebar with unread co
 
 #### Scenario: The wide layout offers a refresh control
 
-- **WHEN** the application is displayed in a layout wide enough for the three panes
+- **WHEN** the application is displayed on a layout wide enough for the three panes
 - **THEN** the entry list's header shows a refresh action
 
 #### Scenario: The one-pane layout offers no refresh button
 
 - **WHEN** the application is displayed on the one-pane layout
-- **THEN** the entry list's header shows no refresh button and a downward pull at the top of the list refreshes the current scope
-
+- **THEN** the entry list shows no refresh control of its own and a downward pull at the top of the list refreshes the current scope
 ### Requirement: Sidebar All entries badge follows the current filter
 
 The system SHALL show a count badge on the "All entries" row in the sidebar containing the number of stored entries that the "All entries" list would show under the filter currently in effect: the library's unread entries while the unread filter is active, and every stored entry, read and unread alike, while the all-entries filter is active. The badge SHALL describe the whole library regardless of which feed, folder, or Starred view is currently selected, and SHALL agree with the total the entry list reports for that filter. The badge SHALL be hidden when the number it would show is zero, and SHALL stay current as entries arrive, are read or unread, or are removed.

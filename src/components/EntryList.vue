@@ -29,7 +29,8 @@ const props = defineProps<{
   /** True when the current list is a triage queue (a feed, a folder, or the
    *  global unread view), where batch marking belongs. */
   batchActionsAvailable: boolean;
-  /** True on the one-pane layout: the header hosts the drawer toggle. */
+  /** True on the one-pane layout: the bar at the foot of the list hosts the
+   *  drawer toggle. */
   narrow: boolean;
   /** True where the primary pointer is a finger: rows stop depending on hover
    *  and their actions are gestures and the long-press menu. */
@@ -56,9 +57,9 @@ const emit = defineEmits<{
   contextMenu: [entry: EntryListItem, index: number];
   /** Pointer layout: the row's own menu was opened and an item was chosen. */
   rowMenuSelect: [entry: EntryListItem, index: number, key: string];
-  /** A sync activated from the header changed the library. */
+  /** A sync activated from the list's controls changed the library. */
   syncApplied: [];
-  /** The outcome of a sync activated from the header, for the report area. */
+  /** The outcome of a sync activated from the list's controls, for the report area. */
   syncReport: [status: SyncStatus];
 }>();
 
@@ -492,7 +493,9 @@ function plural(count: number, one: string, many: string): string {
       </li>
     </ul>
 
-    <footer class="list-footer">
+    <!-- Wide only: the narrow layout dropped this line when its header moved
+         to the foot of the list, and the bar carries only controls. -->
+    <footer v-if="!narrow" class="list-footer">
       <span class="progress">{{ viewedCount }} / {{ total }} entries viewed</span>
     </footer>
   </section>
@@ -517,11 +520,18 @@ function plural(count: number, one: string, many: string): string {
   padding: 0.5rem 0.75rem;
   border-bottom: 1px solid #ddd;
 }
-/* Narrow: the header carries an extra control and has less width, so it wraps
-   instead of clipping the actions out of reach. */
+/* Narrow: the header is the bottom bar. It keeps its controls and its wrapping
+   (it has less width than before and must not clip an action out of reach), but
+   `order` places it after the list so the list starts flush with the top of the
+   screen and the controls sit in the thumb's reach. The border flips with it:
+   a rule under the bar, not over it. DOM order stays header-first so the wide
+   layout's focus order is untouched. */
 .narrow-header {
   flex-wrap: wrap;
   row-gap: 0.4rem;
+  order: 3;
+  border-bottom: none;
+  border-top: 1px solid #ddd;
 }
 .nav-toggle {
   border: 1px solid #ccc;

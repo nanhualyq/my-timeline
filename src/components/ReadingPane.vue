@@ -14,7 +14,7 @@ const props = defineProps<{
   touch?: boolean;
   /** Unread entries left in the selection whose list this screen was opened
    *  from, or null where the selection has no unread state (the Starred
-   *  shelf). Rendered in the header's first slot. */
+   *  shelf). Rendered in the foot bar's first slot. */
   unread?: number | null;
   /** True where the platform offers a back action of its own — an Android back
    *  button or gesture, which the application already unwinds — so a control
@@ -31,7 +31,7 @@ const emit = defineEmits<{
   /** The open entry's star, so starring does not require leaving the article. */
   toggleStar: [];
   openLink: [url: string];
-  /** The header's action control was activated: the application owns the menu
+  /** The pane's action-menu control was activated: the application owns the menu
    *  (and the sheet it is drawn in), so this only reports the request. */
   openMenu: [];
   /** Narrow layout only: return to the entry list. */
@@ -43,7 +43,7 @@ const emit = defineEmits<{
 
 const contentEl = ref<HTMLElement | null>(null);
 
-/** Whether the header's first slot carries the back control. Only where the
+/** Whether the foot bar's first slot carries the back control. Only where the
  *  screen is a whole screen and the platform gives the reader no other way
  *  back: everywhere else that slot holds the unread figure instead. */
 const showsBackControl = computed(
@@ -225,9 +225,16 @@ watch(() => props.entry?.content_html, prepareMedia, { flush: "post" });
  *
  * Empty when the pane has not rendered, which cannot happen while the menu it
  * is requested from is reachable.
+ *
+ * Read from the body element rather than the whole scroll port: on a narrow
+ * layout the entry's title is rendered inside the port (it scrolls with the
+ * article), and the share payload carries that title separately — once, ahead
+ * of the text. The body element is also exactly the stored markup, so the
+ * answer cannot differ between layouts.
  */
 function articleText(): string {
-  const text = contentEl.value?.innerText;
+  const root = contentEl.value?.querySelector<HTMLElement>(".content-html");
+  const text = root?.innerText;
   return typeof text === "string" ? text : "";
 }
 
@@ -238,9 +245,9 @@ defineExpose({ scrollByScreens, articleText });
   <section class="reading-pane">
     <template v-if="entry">
       <header class="pane-header" :class="{ 'narrow-header': props.narrow }">
-        <!-- The header's lead slot: the narrow layout's way back, or the
-             selection's unread figure. On a narrow layout this is the header
-             grid's first cell, so it stays one element whether it holds a
+        <!-- The bar's lead slot: the narrow layout's way back, or the
+             selection's unread figure. On a narrow layout this is the foot
+             bar's first element, so it stays one element whether it holds a
              control or only text. -->
         <div v-if="showsBackControl || showsUnread" class="pane-lead">
           <button
@@ -265,8 +272,14 @@ defineExpose({ scrollByScreens, articleText });
                reading. Kept as an anchor with a real href so the platform's own
                link actions (copy the address, open from a context menu) still
                apply; the click goes through `openLink`, which is what hands the
-               URL to the external browser. -->
-          <h2 class="pane-title">
+               URL to the external browser.
+
+               Wide only: on a narrow layout the same title is rendered at the
+               top of the scrolling article instead (see the copy inside
+               `.content`), so it scrolls away with the text and the bar carries
+               only the meta line and the controls. The two copies must stay in
+               step — only one is ever in the DOM. -->
+          <h2 v-if="!props.narrow" class="pane-title">
             <a
               v-if="entry.link"
               class="pane-title-link"
@@ -289,7 +302,7 @@ defineExpose({ scrollByScreens, articleText });
           <!-- The visible form of what the swipe does, disabled at each end.
                The reading screen is the only place a touch reader can learn the
                swipe exists — so a wide touch layout keeps them as shortcuts,
-               while a narrow header leaves that job to the swipe's own hint and
+               while a narrow bar leaves that job to the swipe's own hint and
                to the menu, where one more control would not fit. -->
           <div v-if="props.touch && !props.narrow" class="pane-steps">
             <button
@@ -313,7 +326,8 @@ defineExpose({ scrollByScreens, articleText });
           </div>
           <!-- On every layout: the pane is where an article is actually read,
                so its star should not require going back to the list — and so it
-               is the one article action that stays in the header rather than
+               is the one article action that stays inline — in the header on a
+               wide layout, in the foot bar on a narrow one — rather than
                moving into the menu. Drawn as a glyph alone, the way a row draws
                its star. -->
           <button
@@ -331,7 +345,7 @@ defineExpose({ scrollByScreens, articleText });
                through while it is unread. The accessible name says what
                activating it does, so the control claims no pressed state and
                needs no text label. A wide layout keeps it inline; the narrow
-               header folds it into the menu below. -->
+               layout folds it into the menu below. -->
           <button
             v-if="!props.narrow"
             type="button"
@@ -373,7 +387,7 @@ defineExpose({ scrollByScreens, articleText });
             </svg>
           </button>
           <!-- The rest of the pane's actions. One control on every layout: on a
-               narrow header a fifth button would leave the feed-and-date line
+               narrow bar a fifth button would leave the feed-and-date line
                unreadable, and on a wide one this is where sharing is reachable
                at all. The name is the menu's, not the glyph's. -->
           <button
@@ -398,10 +412,29 @@ defineExpose({ scrollByScreens, articleText });
           class="content"
           @pointerdown="startDrag($event, { key: 'article' })"
         >
+          <!-- Narrow only: the title begins the scrolling article, so it leaves
+               the fixed bar entirely and scrolls with the text — the same link
+               markup the wide header renders, kept in step with it above. It is
+               a heading for a reader, but not article text for the share:
+               `articleText()` reads the body element, so the title travels
+               once, ahead of the text, exactly as on a wide layout. -->
+          <h2 v-if="props.narrow" class="pane-title">
+            <a
+              v-if="entry.link"
+              class="pane-title-link"
+              :href="entry.link"
+              target="_blank"
+              rel="noopener noreferrer"
+              @click.prevent="emit('openLink', entry.link)"
+              >{{ entry.title }}</a
+            >
+            <template v-else>{{ entry.title }}</template>
+          </h2>
           <!-- The feed's own picture, when the body carries none. It sits inside
-               the scroll port so it scrolls away with the text and the header
-               stays put; `alt` names the entry once, the way the collectors'
-               own body image does. -->
+               the scroll port so it scrolls with the text while the fixed
+               chrome — the header on a wide layout, the foot bar on a narrow
+               one — stays put; `alt` names the entry once, the way the
+               collectors' own body image does. -->
           <figure v-if="leadCover" class="lead-cover">
             <img
               :src="leadCover"
@@ -449,42 +482,30 @@ defineExpose({ scrollByScreens, articleText });
   border-bottom: 1px solid #ddd;
   flex-shrink: 0;
 }
-/* Narrow: the same three slots, laid out as a grid rather than as a wrapping
-   flex row, so the title can own a full-width line while the controls ride
-   along the meta line instead of taking a row of their own. `.pane-meta` is a
-   plain div, so `display: contents` promotes its two children to grid items
-   without costing any accessibility semantics. */
+/* Narrow: the header is the foot bar. The title has left it for the scrolling
+   article, so one flex row carries what remains — the return control or unread
+   figure, the feed-and-date line, and the actions — and `order` places it after
+   the body so the bar sits at the foot of the screen. DOM order stays
+   header-first, leaving the wide layout's focus order untouched; the border
+   flips with the position: a rule over the bar, not under it. */
 .narrow-header {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  order: 2;
+  display: flex;
   align-items: center;
-  column-gap: 0.5rem;
-  row-gap: 0.15rem;
+  gap: 0.5rem;
   padding: 0.5rem 0.75rem;
+  border-top: 1px solid #ddd;
+  border-bottom: none;
 }
 .narrow-header .pane-meta {
-  display: contents;
-}
-.narrow-header .pane-title {
-  grid-row: 1;
-  grid-column: 1 / -1;
-  margin-bottom: 0;
-}
-.narrow-header .pane-lead {
-  grid-row: 2;
-  grid-column: 1;
+  flex: 1;
+  min-width: 0;
 }
 .narrow-header .pane-sub {
-  grid-row: 2;
-  grid-column: 2;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-}
-.narrow-header .pane-actions {
-  grid-row: 2;
-  grid-column: 3;
 }
 .pane-meta {
   /* The title and its meta line are the flexible part of the header: whatever
@@ -498,6 +519,13 @@ defineExpose({ scrollByScreens, articleText });
   line-height: 1.3;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+/* Narrow only: the same title rendered inside the article, where it is the
+   article's own heading rather than a line of chrome. Same type size as the
+   header's — the title is the same title — but with a real gap before the
+   cover or the first paragraph. */
+.content > .pane-title {
+  margin: 0 0 0.75rem;
 }
 /* The title is the original-article link, but it is a heading first: no link
    decoration until the pointer or the focus ring is on it. */
@@ -614,8 +642,9 @@ defineExpose({ scrollByScreens, articleText });
   touch-action: pan-y;
 }
 /* The article and the swipe's hint, wrapped so the hint covers the article and
-   not the header. The scroll port itself is untouched: a translated scroller is
-   a compositing and text-rendering hazard, so nothing moves the article. */
+   not the header or the bar. The scroll port itself is untouched: a translated
+   scroller is a compositing and text-rendering hazard, so nothing moves the
+   article. */
 .pane-body {
   position: relative;
   display: flex;

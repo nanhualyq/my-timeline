@@ -509,6 +509,164 @@ describe("reading screen header slot", () => {
 });
 
 /**
+ * On a narrow layout the reading screen has no fixed header: the title is the
+ * first thing in the scrolling article, and the meta line plus the controls
+ * form the bar at the foot of the screen. jsdom sees structure, not CSS — the
+ * bar's placement (`order`) is measured on the emulator — so these assert what
+ * belongs where in the DOM: one title, in the article; the controls, in the
+ * bar; the wide header, untouched.
+ */
+describe("reading screen foot bar", () => {
+  it("renders the title once, as the first element of the scrolling article", async () => {
+    const wrapper = await mountApp();
+    await wrapper.get(".entry").trigger("click");
+    await flush();
+
+    const titles = pane(wrapper).findAll(".pane-title");
+    expect(titles).toHaveLength(1);
+    expect(titles[0].element.closest("article.content")).not.toBeNull();
+    expect(pane(wrapper).find(".pane-header .pane-title").exists()).toBe(false);
+  });
+
+  it("keeps the title in the header on a wide layout", async () => {
+    desktop();
+    const wrapper = await mountApp();
+    await wrapper.get(".entry").trigger("click");
+    await flush();
+
+    const titles = pane(wrapper).findAll(".pane-title");
+    expect(titles).toHaveLength(1);
+    expect(titles[0].element.closest(".pane-header")).not.toBeNull();
+    expect(pane(wrapper).find("article.content .pane-title").exists()).toBe(
+      false,
+    );
+    // The wide header still holds everything: title, meta line, both toggles.
+    expect(pane(wrapper).find(".pane-header .pane-sub").exists()).toBe(true);
+    expect(pane(wrapper).find(".pane-header .star-toggle").exists()).toBe(true);
+    expect(pane(wrapper).find(".pane-header .read-toggle").exists()).toBe(true);
+  });
+
+  it("carries the meta line and the controls in the bar", async () => {
+    const wrapper = await mountApp();
+    await wrapper.get(".entry").trigger("click");
+    await flush();
+
+    const bar = pane(wrapper).get(".pane-header");
+    expect(bar.classes()).toContain("narrow-header");
+    // The second line's contents, all of it: feed and date…
+    expect(bar.get(".pane-sub").text()).toContain("Feed");
+    // …the star and the action menu (the read toggle and the steps stay in
+    // the menu on narrow, exactly as before the move).
+    expect(bar.find(".star-toggle").exists()).toBe(true);
+    expect(bar.find(".menu-toggle").exists()).toBe(true);
+    // And no title: the bar holds only the meta line and the controls.
+    expect(bar.find(".pane-title").exists()).toBe(false);
+  });
+
+  it("opens the original article from the title in the article", async () => {
+    const wrapper = await mountApp();
+    await wrapper.get(".entry").trigger("click");
+    await flush();
+
+    const title = pane(wrapper).get(".pane-title-link");
+    const href = title.attributes("href");
+    await title.trigger("click");
+
+    const opened = pane(wrapper).emitted("openLink");
+    expect(opened?.[0]).toEqual([href]);
+  });
+});
+
+/**
+ * The floating notices (undo, refresh, sync) must ride above the narrow
+ * layout's foot bar, not over it: the active bar publishes its height as
+ * `--action-bar-h` on the document, and the stack's offset reads that custom
+ * property — falling back to 0, its original offset, where there is no bar.
+ * jsdom measures no layout and never injects the stylesheet, so what belongs
+ * here is the published property; the stack's position above the bar is
+ * measured on the emulator.
+ */
+describe("foot bar height for the floating notices", () => {
+  class FakeResizeObserver {
+    static instances: FakeResizeObserver[] = [];
+    target: Element | null = null;
+    constructor(private callback: ResizeObserverCallback) {
+      FakeResizeObserver.instances.push(this);
+    }
+    observe(target: Element) {
+      this.target = target;
+    }
+    disconnect() {
+      /* keeps the last instance observable for the assertions below */
+    }
+    trigger() {
+      this.callback([], this as unknown as ResizeObserver);
+    }
+    static last(): FakeResizeObserver {
+      const instances = FakeResizeObserver.instances;
+      const instance = instances[instances.length - 1];
+      expect(instance, "an observer was created for the active bar").toBeTruthy();
+      return instance!;
+    }
+  }
+
+  beforeEach(() => {
+    FakeResizeObserver.instances = [];
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+  });
+
+  /** What the bar's height publishes as, once the bar reports one. */
+  function publishHeight(bar: { element: Element }, height: number): string {
+    Object.defineProperty(bar.element, "offsetHeight", {
+      value: height,
+      configurable: true,
+    });
+    FakeResizeObserver.last().trigger();
+    return document.documentElement.style.getPropertyValue("--action-bar-h");
+  }
+
+  it("publishes the list bar's height on a phone", async () => {
+    const wrapper = await mountApp();
+    await flush();
+
+    expect(publishHeight(wrapper.get(".list-header"), 96)).toBe("96px");
+    expect(FakeResizeObserver.last().target).toBe(
+      wrapper.get(".list-header").element,
+    );
+  });
+
+  it("switches to the reading screen's bar when an entry opens", async () => {
+    const wrapper = await mountApp();
+    await flush();
+    await wrapper.get(".entry").trigger("click");
+    await flush();
+
+    // A new screen, a new bar: the observer now watches the pane's.
+    expect(publishHeight(pane(wrapper).get(".pane-header"), 60)).toBe("60px");
+    expect(FakeResizeObserver.last().target).toBe(
+      pane(wrapper).get(".pane-header").element,
+    );
+  });
+
+  it("publishes nothing on a wide layout, leaving the original offset", async () => {
+    desktop();
+    const wrapper = await mountApp();
+    await flush();
+
+    // No bar, no property: the stack's own fallback (0) is today's offset.
+    expect(
+      document.documentElement.style.getPropertyValue("--action-bar-h"),
+    ).toBe("");
+    expect(FakeResizeObserver.instances).toHaveLength(0);
+
+    // And returning to a phone starts publishing again.
+    phone();
+    await flush();
+    expect(publishHeight(wrapper.get(".list-header"), 96)).toBe("96px");
+  });
+});
+
+/**
  * Android's back button asks the page instead of the WebView history, because
  * this WebView does not record `pushState` entries as navigable. The page
  * answers with one boolean: did it close a layer?

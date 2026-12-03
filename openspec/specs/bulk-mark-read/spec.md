@@ -8,11 +8,11 @@ Lets a reader acknowledge entries in batches — the ones currently on screen, a
 
 ### Requirement: In-list batch actions reach only the entries the list has shown
 
-The entry list SHALL offer two batch read actions: one in the list header that marks the entries rendered in the current list, and one in a row's actions menu that marks the rendered entries positioned above that row. Both SHALL affect only entries already rendered at the moment the action is activated, and MUST NOT mark entries that match the current selection but have not been loaded into the list. The row action SHALL exclude the row whose menu offered it. The row action SHALL be activated from that menu on every layout, so one route reaches it where a pointer can hover and where a finger is the only pointer.
+The entry list SHALL offer two batch read actions: one in a list-level control — the entry list's header on a wide layout, the entry list's bottom bar on a narrow one — that marks the entries rendered in the current list, and one in a row's actions menu that marks the rendered entries positioned above that row. The list-level control is the list batch action. Both SHALL affect only entries already rendered at the moment the action is activated, and MUST NOT mark entries that match the current selection but have not been loaded into the list. The row action SHALL exclude the row whose menu offered it. The row action SHALL be activated from that menu on every layout, so one route reaches it where a pointer can hover and where a finger is the only pointer.
 
 #### Scenario: Header action on a partially loaded list
 
-- **WHEN** 12,438 unread entries match the current selection, 50 of them are rendered, and the user activates the header batch action
+- **WHEN** 12,438 unread entries match the current selection, 50 of them are rendered, and the user activates the list batch action
 - **THEN** those 50 entries become read and the remaining 12,388 stay unread
 
 #### Scenario: Row action excludes its own row
@@ -42,17 +42,17 @@ The entry list SHALL offer two batch read actions: one in the list header that m
 
 ### Requirement: In-list batch actions are offered only on triage lists
 
-The header and row batch actions SHALL be offered when the current list is a single feed's entries, a folder's entries, or the unread view of "All entries". They SHALL NOT be offered when "All entries" is showing its unfiltered view, nor in the Starred view.
+The list and row batch actions SHALL be offered when the current list is a single feed's entries, a folder's entries, or the unread view of "All entries". They SHALL NOT be offered when "All entries" is showing its unfiltered view, nor in the Starred view.
 
 #### Scenario: Offered inside a feed
 
 - **WHEN** the user selects a feed in the sidebar
-- **THEN** the list offers both the header batch action and the per-row batch action
+- **THEN** the list offers both the list batch action and the per-row batch action
 
 #### Scenario: Offered in the global unread view
 
 - **WHEN** the user selects "All entries" and then the Unread tab
-- **THEN** the list offers both the header batch action and the per-row batch action
+- **THEN** the list offers both the list batch action and the per-row batch action
 
 #### Scenario: Not offered in the unfiltered All entries view
 
@@ -100,12 +100,12 @@ A feed's and a folder's sidebar row menu SHALL offer an action that marks every 
 
 ### Requirement: Batch actions state how many entries they will affect
 
-Each batch action SHALL display the number of entries it would mark read, derived from what that action can reach: the rendered unread entries for the header action, the rendered unread entries above the row for the row action, and the subscription's or folder's unread count for the sidebar action. The displayed number SHALL match the number of entries the action actually marks.
+Each batch action SHALL display the number of entries it would mark read, derived from what that action can reach: the rendered unread entries for the list action, the rendered unread entries above the row for the row action, and the subscription's or folder's unread count for the sidebar action. The displayed number SHALL match the number of entries the action actually marks.
 
 #### Scenario: Header action shows the rendered unread count
 
 - **WHEN** the list renders 50 entries of which 12 are unread
-- **THEN** the header batch action's label states 12
+- **THEN** the list batch action's label states 12
 
 #### Scenario: Sidebar action shows the subscription's unread count
 
@@ -161,7 +161,7 @@ A batch action SHALL apply as soon as it is activated, without a confirmation st
 
 #### Scenario: Undo is offered after a batch mark
 
-- **WHEN** a batch mark completes, whether it was activated from the header, a row menu, or a sidebar menu
+- **WHEN** a batch mark completes, whether it was activated from the list batch action, a row menu, or a sidebar menu
 - **THEN** an undo control is presented that states how many entries it would restore
 
 #### Scenario: Undo restores the marked entries

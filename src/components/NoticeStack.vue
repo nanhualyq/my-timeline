@@ -20,7 +20,14 @@
   position: fixed;
   left: 50%;
   transform: translateX(-50%);
-  bottom: calc(env(safe-area-inset-bottom, 0px) + 0.75rem);
+  /* Above the narrow layout's foot bar when one is on screen: the bar
+     publishes its height as `--action-bar-h`, so the stack rides over the
+     list rather than over the controls. With no bar — the wide layout, or
+     before anything has published — the fallback is 0, which is the offset
+     this stack has always had. */
+  bottom: calc(
+    env(safe-area-inset-bottom, 0px) + var(--action-bar-h, 0px) + 0.75rem
+  );
   z-index: 25;
   display: flex;
   flex-direction: column;
