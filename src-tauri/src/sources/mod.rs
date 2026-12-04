@@ -33,6 +33,7 @@ pub mod bbc;
 pub mod caixin;
 pub mod douban;
 pub mod dxy;
+pub mod fitgirl;
 
 /// The scheme a custom-source subscription's URL begins with.
 pub const SCHEME: &str = "timeline";
@@ -72,6 +73,7 @@ static BBC: bbc::Bbc = bbc::Bbc;
 static CAIXIN: caixin::Caixin = caixin::Caixin;
 static DOUBAN: douban::Douban = douban::Douban;
 static DXY: dxy::Dxy = dxy::Dxy;
+static FITGIRL: fitgirl::FitGirl = fitgirl::FitGirl;
 
 // The tests need a subscription that exists without an upstream: every real
 // source is network-backed, and a test that reached the internet is a test that
@@ -80,9 +82,9 @@ static DXY: dxy::Dxy = dxy::Dxy;
 #[cfg(test)]
 static FIXTURE: fixture::Fixture = fixture::Fixture;
 #[cfg(not(test))]
-static SOURCES: &[&dyn Source] = &[&BBC, &CAIXIN, &DOUBAN, &DXY];
+static SOURCES: &[&dyn Source] = &[&BBC, &CAIXIN, &DOUBAN, &DXY, &FITGIRL];
 #[cfg(test)]
-static SOURCES: &[&dyn Source] = &[&BBC, &CAIXIN, &DOUBAN, &DXY, &FIXTURE];
+static SOURCES: &[&dyn Source] = &[&BBC, &CAIXIN, &DOUBAN, &DXY, &FITGIRL, &FIXTURE];
 
 #[cfg(test)]
 pub mod fixture {
@@ -318,6 +320,23 @@ mod tests {
     }
 
     #[test]
+    fn a_fitgirl_feed_resolves_to_its_canonical_form() {
+        let resolved = resolve("timeline://FITGIRL/Feed").unwrap();
+        assert_eq!(resolved.source.name(), "fitgirl");
+        assert_eq!(resolved.url, "timeline://fitgirl/feed");
+    }
+
+    #[test]
+    fn the_fitgirl_offer_is_the_url_it_resolves_to() {
+        let offers: Vec<_> = suggestions()
+            .into_iter()
+            .filter(|url| url.contains("fitgirl"))
+            .collect();
+        assert_eq!(offers, vec!["timeline://fitgirl/feed"]);
+        assert_eq!(resolve(&offers[0]).unwrap().url, offers[0]);
+    }
+
+    #[test]
     fn an_unknown_path_in_caixin_names_the_path_it_offers() {
         let message = rejection("timeline://caixin/photos");
         assert!(message.contains("no path"), "{message}");
@@ -345,7 +364,7 @@ mod tests {
     #[test]
     fn the_unknown_source_error_names_every_source_this_build_has() {
         let message = rejection("timeline://example/news");
-        for name in ["bbc", "caixin", "douban", "dxy"] {
+        for name in ["bbc", "caixin", "douban", "dxy", "fitgirl"] {
             assert!(message.contains(name), "{message}");
         }
     }
