@@ -340,17 +340,63 @@ describe("a bulk refresh and the minimum interval", () => {
     expect(wrapper.find(".refresh-panel").text()).toContain("1 skipped");
   });
 
-  it("fetches a feed whose own refresh names it, interval or not", async () => {
+  it("gates a single feed's ordinary refresh from its row menu", async () => {
     const justNow = new Date().toISOString();
     const wrapper = await mountApp({ feeds: 2, lastFetchedAt: justNow, interval: 60 });
     const before = calls("refresh_feed").length;
 
-    wrapper.findComponent(Sidebar).vm.$emit("refresh-one", 2);
+    wrapper.findComponent(Sidebar).vm.$emit("refresh-one", 2, false);
+    await flush();
+
+    expect(calls("refresh_feed").length).toBe(before);
+    const panel = wrapper.find(".refresh-panel");
+    expect(panel.exists()).toBe(true);
+    expect(panel.text()).toContain("1 skipped");
+  });
+
+  it("fetches a single feed whose force refresh names it, interval or not", async () => {
+    const justNow = new Date().toISOString();
+    const wrapper = await mountApp({ feeds: 2, lastFetchedAt: justNow, interval: 60 });
+    const before = calls("refresh_feed").length;
+
+    wrapper.findComponent(Sidebar).vm.$emit("refresh-one", 2, true);
     await flush();
 
     const fetched = calls("refresh_feed").slice(before);
     expect(fetched).toHaveLength(1);
     expect(fetched[0].args).toEqual({ feedId: 2 });
+    expect(wrapper.find(".refresh-panel").text()).not.toContain("skipped");
+  });
+
+  it("fetches a folder's feeds on its force refresh, interval or not", async () => {
+    const justNow = new Date().toISOString();
+    const wrapper = await mountApp({ feeds: 2, lastFetchedAt: justNow, interval: 60 });
+    backend.feeds[0].folder_id = 9;
+    // Pick the assignment up the way the sidebar does after an edit.
+    wrapper.findComponent(Sidebar).vm.$emit("changed");
+    await flush();
+    const before = calls("refresh_feed").length;
+
+    wrapper.findComponent(Sidebar).vm.$emit("refresh-folder", 9, true);
+    await flush();
+
+    const fetched = calls("refresh_feed").slice(before);
+    expect(fetched).toHaveLength(1);
+    expect(fetched[0].args).toEqual({ feedId: 1 });
+    expect(wrapper.find(".refresh-panel").text()).not.toContain("skipped");
+  });
+
+  it("fetches the whole library on the All entries force refresh, interval or not", async () => {
+    const justNow = new Date().toISOString();
+    const wrapper = await mountApp({ feeds: 2, lastFetchedAt: justNow, interval: 60 });
+    const before = calls("refresh_feed").length;
+
+    wrapper.findComponent(Sidebar).vm.$emit("force-refresh-all");
+    await flush();
+
+    const fetched = calls("refresh_feed").slice(before);
+    expect(fetched).toHaveLength(2);
+    expect(wrapper.find(".refresh-panel").text()).not.toContain("skipped");
   });
 
   it("retries a failed feed without waiting for its interval", async () => {

@@ -32,8 +32,11 @@ const emit = defineEmits<{
   select: [selection: Selection];
   changed: [];
   remove: [feedId: number];
-  refreshOne: [feedId: number];
-  refreshFolder: [folderId: number];
+  /** `force` is true only for the menu's force item: the ordinary refresh
+   *  stays gated by the subscription's minimum interval. */
+  refreshOne: [feedId: number, force: boolean];
+  refreshFolder: [folderId: number, force: boolean];
+  forceRefreshAll: [];
   edit: [feed: Feed];
   openSettings: [];
 }>();
@@ -77,7 +80,8 @@ async function confirmDeleteFolder(folder: Folder) {
 }
 
 function onFolderMenu(key: string, folder: Folder) {
-  if (key === "refresh") emit("refreshFolder", folder.id);
+  if (key === "refresh") emit("refreshFolder", folder.id, false);
+  else if (key === "forceRefresh") emit("refreshFolder", folder.id, true);
   else if (key === "markRead")
     void runAction(() => markScopeRead({ kind: "folder", id: folder.id }));
   else if (key === "rename") renameFolderAction(folder);
@@ -86,7 +90,8 @@ function onFolderMenu(key: string, folder: Folder) {
 
 function onFeedMenu(key: string, feed: Feed) {
   if (key === "edit") emit("edit", feed);
-  else if (key === "refresh") emit("refreshOne", feed.id);
+  else if (key === "refresh") emit("refreshOne", feed.id, false);
+  else if (key === "forceRefresh") emit("refreshOne", feed.id, true);
   else if (key === "markRead")
     void runAction(() => markScopeRead({ kind: "feed", id: feed.id }));
   // The confirmation that guards this lives in the app, with the removal it
@@ -114,6 +119,7 @@ function markAllItem(unreadCount: number): MenuItem[] {
 
 const folderMenuItems = (folder: Folder): MenuItem[] => [
   { key: "refresh", label: "Refresh folder" },
+  { key: "forceRefresh", label: "Force refresh folder" },
   ...markAllItem(folder.unread_count),
   { key: "rename", label: "Rename" },
   { key: "delete", label: "Delete", danger: true },
@@ -122,16 +128,23 @@ const folderMenuItems = (folder: Folder): MenuItem[] => [
 const feedMenuItems = (feed: Feed): MenuItem[] => [
   { key: "edit", label: "Edit\u2026" },
   { key: "refresh", label: "Refresh" },
+  { key: "forceRefresh", label: "Force refresh" },
   ...markAllItem(feed.unread_count),
   { key: "remove", label: "Remove", danger: true },
 ];
 
 /** The "All entries" row is the whole library, so its batch item's range is
- *  every unread entry regardless of the selection the list shows. */
-const globalMenuItems = (): MenuItem[] => markAllItem(props.unreadCount);
+ *  every unread entry regardless of the selection the list shows, and it is
+ *  absent when nothing is unread. The force refresh needs no count: it is
+ *  offered either way, which is why this row's menu is no longer conditional. */
+const globalMenuItems = (): MenuItem[] => [
+  { key: "forceRefreshAll", label: "Force refresh all" },
+  ...markAllItem(props.unreadCount),
+];
 
 function onGlobalMenu(key: string) {
   if (key === "markRead") void runAction(() => markScopeRead({ kind: "all" }));
+  else if (key === "forceRefreshAll") emit("forceRefreshAll");
 }
 
 type SidebarItem =
@@ -186,10 +199,10 @@ const items = computed<SidebarItem[]>(() => {
           <span class="feed-title">All entries</span>
           <span v-if="allBadgeCount > 0" class="unread-badge">{{ allBadgeCount }}</span>
         </button>
-        <!-- Only rendered when the library holds unread entries: the menu has
-             nothing else to offer, so an empty one would be noise. -->
+        <!-- Kept on screen whatever the library holds: the force refresh on
+             this row's menu is useful with nothing unread, and only the
+             batch item is conditional (it is added only when there is one). -->
         <RowMenu
-          v-if="unreadCount > 0"
           :items="globalMenuItems()"
           trigger-title="All entries actions"
           :touch="props.narrow === true"

@@ -12,7 +12,7 @@ import { nextTick } from "vue";
 import type { EntryListItem } from "../api";
 import { NOTICE_LINGER_MS } from "../lib/notice";
 import { syncState } from "../lib/sync-state";
-import { clickMenuItem, clickMenuItemStartingWith } from "./menuPanel";
+import { clickMenuItem, clickMenuItemStartingWith, menuItemLabels } from "./menuPanel";
 import {
   FakeBackend,
   FakeIntersectionObserver,
@@ -601,14 +601,18 @@ describe("library-wide batch read", () => {
     expect(wrapper.findComponent(Sidebar).props("unreadCount")).toBe(0);
   });
 
-  it("offers no library-wide action once nothing is unread", async () => {
+  it("keeps the menu once nothing is unread, without the batch action", async () => {
     const wrapper = await mountApp({ entries: 6, feeds: 1 });
     await markEverything(wrapper);
-    expect(
-      wrapper
-        .findAll(".row-menu-trigger")
-        .some((b) => b.attributes("title") === "All entries actions"),
-    ).toBe(false);
+
+    const trigger = wrapper
+      .findAll(".row-menu-trigger")
+      .find((b) => b.attributes("title") === "All entries actions");
+    expect(trigger, "the force refresh still needs the menu").toBeDefined();
+    await trigger!.trigger("click");
+
+    // The batch item is gone with nothing unread; the force refresh is not.
+    expect(menuItemLabels()).toEqual(["Force refresh all"]);
   });
 });
 

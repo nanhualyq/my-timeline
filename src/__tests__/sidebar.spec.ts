@@ -237,16 +237,18 @@ describe("library-wide batch read", () => {
   it("states the library's unread count on the All entries row", async () => {
     const wrapper = render({ unreadCount: 80 });
     expect(await menuItems(wrapper, "All entries actions")).toEqual([
+      "Force refresh all",
       "Mark all as read (80)",
     ]);
   });
 
-  it("hides the menu when the library has nothing unread", () => {
+  it("offers the menu when the library has nothing unread", async () => {
+    // The force refresh needs no unread entries, so the menu stays offered
+    // where it used to disappear with its only conditional item.
     const wrapper = render({ unreadCount: 0 });
-    const trigger = wrapper
-      .findAll(".row-menu-trigger")
-      .find((b) => b.attributes("title") === "All entries actions");
-    expect(trigger, "nothing for the menu to offer").toBeUndefined();
+    expect(await menuItems(wrapper, "All entries actions")).toEqual([
+      "Force refresh all",
+    ]);
   });
 
   it("marks the whole library read regardless of the selection", async () => {
@@ -284,5 +286,79 @@ describe("library-wide batch read", () => {
       .findAll(".row-menu-trigger")
       .map((b) => b.attributes("title"));
     expect(titles).toEqual(["All entries actions", "Feed actions"]);
+  });
+});
+
+describe("force refresh from the row menus", () => {
+  it("places the force item beside the feed's ordinary refresh", async () => {
+    const wrapper = render();
+
+    expect(await menuItems(wrapper, "Feed actions")).toEqual([
+      "Edit\u2026",
+      "Refresh",
+      "Force refresh",
+      "Mark all as read (4)",
+      "Remove",
+    ]);
+  });
+
+  it("places the force item beside the folder's ordinary refresh", async () => {
+    const wrapper = render({
+      feeds: [feed(4, { folder_id: 9 })],
+      folders: [
+        { id: 9, name: "Tech", unread_count: 4, feeds: [feed(4, { folder_id: 9 })] },
+      ],
+    });
+
+    expect(await menuItems(wrapper, "Folder actions")).toEqual([
+      "Refresh folder",
+      "Force refresh folder",
+      "Mark all as read (4)",
+      "Rename",
+      "Delete",
+    ]);
+  });
+
+  it("hands the feed's ordinary refresh to the app as ungated", async () => {
+    const wrapper = render();
+    await choose(wrapper, "Feed actions", "Refresh");
+
+    expect(wrapper.emitted("refreshOne")).toEqual([[1, false]]);
+  });
+
+  it("hands the feed's force refresh to the app as forced", async () => {
+    const wrapper = render();
+    await choose(wrapper, "Feed actions", "Force refresh");
+
+    expect(wrapper.emitted("refreshOne")).toEqual([[1, true]]);
+  });
+
+  it("sends the folder's ordinary and force refresh apart", async () => {
+    const folder: Folder = {
+      id: 9,
+      name: "Tech",
+      unread_count: 4,
+      feeds: [feed(4, { folder_id: 9 })],
+    };
+    const wrapper = render({
+      feeds: [feed(4, { folder_id: 9 })],
+      folders: [folder],
+    });
+
+    await choose(wrapper, "Folder actions", "Refresh folder");
+    await choose(wrapper, "Folder actions", "Force refresh folder");
+
+    expect(wrapper.emitted("refreshFolder")).toEqual([
+      [9, false],
+      [9, true],
+    ]);
+  });
+
+  it("asks the app for a forced library refresh from the global menu", async () => {
+    const wrapper = render({ unreadCount: 0 });
+    await choose(wrapper, "All entries actions", "Force refresh all");
+
+    expect(wrapper.emitted("forceRefreshAll")).toHaveLength(1);
+    expect(wrapper.emitted("refreshOne")).toBeUndefined();
   });
 });

@@ -1139,10 +1139,11 @@ function sooner(a: number | null, b: number | null): number | null {
  *
  * By default only the feeds whose own minimum interval has passed are fetched: a
  * feed fetched ten minutes ago with an hour to wait would only spend the
- * reader's connection. `gate: false` lifts that, and is passed only by a trigger
- * that names one subscription — the row menu's refresh says "this feed, now",
- * while a bulk refresh says "catch up". `quiet` suppresses the report for a
- * check that found nothing due, so the timer never announces its own idleness.
+ * reader's connection. `gate: false` lifts that, and is passed only where the
+ * reader asked for it by name — a force item on a row's menu says "this scope,
+ * now", while an ordinary refresh says "catch up". `quiet` suppresses the report
+ * for a check that found nothing due, so the timer never announces its own
+ * idleness.
  *
  * Returns whether a run started.
  */
@@ -1215,14 +1216,26 @@ function doRefreshAll() {
   return refreshScope({ kind: "all" });
 }
 
-/** A subscription's own refresh, from its row menu: the reader named this feed,
- *  so its minimum interval does not stand in the way. */
-function doRefreshOne(feedId: number) {
-  return refreshScope({ kind: "feed", id: feedId }, { gate: false });
+/** The whole library regardless of its intervals, from the "All entries" row's
+ *  force item. Every other route to a bulk refresh stays gated. */
+function doForceRefreshAll() {
+  return refreshScope({ kind: "all" }, { gate: false });
 }
 
-function doRefreshFolder(folderId: number) {
-  return refreshScope({ kind: "folder", id: folderId });
+/** A subscription's own refresh, from its row menu: the menu offers both, and
+ *  only the force item lifts the feed's minimum interval. */
+function doRefreshOne(feedId: number, force: boolean) {
+  return refreshScope(
+    { kind: "feed", id: feedId },
+    force ? { gate: false } : {},
+  );
+}
+
+function doRefreshFolder(folderId: number, force: boolean) {
+  return refreshScope(
+    { kind: "folder", id: folderId },
+    force ? { gate: false } : {},
+  );
 }
 
 /** The pull gesture: refresh what the list is showing. */
@@ -1752,6 +1765,7 @@ onBeforeUnmount(() => {
       @remove="doRemove"
       @refresh-one="doRefreshOne"
       @refresh-folder="doRefreshFolder"
+      @force-refresh-all="doForceRefreshAll"
       @edit="startEdit"
       @open-settings="openSettings"
     />
