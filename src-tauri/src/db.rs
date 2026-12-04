@@ -141,6 +141,16 @@ CREATE TABLE IF NOT EXISTS sync_config (
 );
 ";
 
+/// Columns added to the shared-state tables after they shipped. Applied after
+/// `SYNC_TABLES` rather than with the main migration loop: on a fresh
+/// database the table does not exist yet while that loop runs.
+const SYNC_COLUMN_MIGRATIONS: &[&str] = &[
+    // Headline and link of a starred entry, carried with the star so a mark
+    // can be displayed before — or without — its entry arriving.
+    "ALTER TABLE sync_marks ADD COLUMN title TEXT",
+    "ALTER TABLE sync_marks ADD COLUMN link TEXT",
+];
+
 /// How long a read mark stays shareable. Stars are exempt.
 pub const READ_WINDOW_DAYS: i64 = 7;
 
@@ -172,6 +182,13 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     )?;
     conn.execute_batch(POST_MIGRATION)?;
     conn.execute_batch(SYNC_TABLES)?;
+    for sql in SYNC_COLUMN_MIGRATIONS {
+        match conn.execute_batch(sql) {
+            Ok(()) => {}
+            Err(e) if e.to_string().contains("duplicate column name") => {}
+            Err(e) => return Err(e),
+        }
+    }
     backfill_folder_uuids(conn)?;
     ensure_device_id(conn)?;
     seed_marks_once(conn)?;
@@ -184,6 +201,13 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     // are upgraded in place once. Guarded by `app_meta`, not by a condition on
     // the rows: the work is a full pass over the stored HTML.
     upgrade_stored_media_urls(conn)?;
+    // Star marks written before headlines travelled with them get their
+    // headline from the local entry when there is one; every star still
+    // waiting for its entry then gets its placeholder, so stars that arrived
+    // before this upgrade surface too. Both self-terminate and are safe on
+    // every open.
+    backfill_mark_titles(conn)?;
+    materialize_waiting_stars(conn)?;
     Ok(())
 }
 
@@ -359,6 +383,11 @@ pub struct MarkRow {
     pub read_ctr: i64,
     pub star: Option<bool>,
     pub star_ctr: i64,
+    /// The starred entry's headline and link, filled from the entry when it
+    /// exists and from the mark when it does not. Never set on a mark that
+    /// carries no star.
+    pub title: Option<String>,
+    pub link: Option<String>,
 }
 
 /// Entry ordering day: the same expression the list pages by, truncated to a
@@ -391,7 +420,39 @@ pub fn write_mark_read(
     Ok(changed > 0)
 }
 
+/// Resolve one independently settable field from two sides.
+///
+/// The higher counter wins. An exact tie is broken by the value itself rather
+/// than by argument order, which is what keeps the merge symmetric: two
+/// installations that never saw each other can produce the same counter.
+/// A value present on either side survives against an absent one on the
+/// other regardless of counters, because absence only ever means "written by
+/// an older build".
+pub(crate) fn pick_field<T: Ord + Clone>((a, a_ctr): (Option<T>, i64), (b, b_ctr): (Option<T>, i64)) -> (Option<T>, i64) {
+    if a_ctr != b_ctr {
+        return if a_ctr > b_ctr { (a, a_ctr) } else { (b, b_ctr) };
+    }
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            if a >= b {
+                (Some(a), a_ctr)
+            } else {
+                (Some(b), b_ctr)
+            }
+        }
+        (Some(a), None) => (Some(a), a_ctr),
+        (None, Some(b)) => (Some(b), b_ctr),
+        (None, None) => (None, a_ctr),
+    }
+}
+
 /// Star counterpart of `write_mark_read`.
+///
+/// The headline and link travel with the star so the mark stays displayable
+/// before — or without — the entry it names. They are descriptive rather than
+/// independently settable: a value present on either side survives, and two
+/// present ones resolve by the mark's recorded order — the same rule `merge`
+/// applies to the document.
 pub fn write_mark_star(
     conn: &Connection,
     feed_url: &str,
@@ -399,20 +460,47 @@ pub fn write_mark_star(
     day: &str,
     star: Option<bool>,
     ctr: i64,
+    title: Option<&str>,
+    link: Option<&str>,
 ) -> Result<bool, rusqlite::Error> {
-    let changed = conn.execute(
-        "INSERT INTO sync_marks (feed_url, guid, day, star, star_ctr)
-         VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(feed_url, guid) DO UPDATE SET
-             day = excluded.day,
-             star = excluded.star,
-             star_ctr = excluded.star_ctr
-         WHERE excluded.star_ctr > sync_marks.star_ctr
-            OR (excluded.star_ctr = sync_marks.star_ctr
-                AND sync_marks.star IS NOT excluded.star)",
-        params![feed_url, guid, day, star.map(|b| b as i64), ctr],
+    let stored: Option<(String, Option<bool>, i64, Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT day, star, star_ctr, title, link
+             FROM sync_marks WHERE feed_url = ?1 AND guid = ?2",
+            params![feed_url, guid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?;
+    let Some((old_day, old_star, old_ctr, old_title, old_link)) = stored else {
+        conn.execute(
+            "INSERT INTO sync_marks (feed_url, guid, day, star, star_ctr, title, link)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![feed_url, guid, day, star.map(|b| b as i64), ctr, title, link],
+        )?;
+        return Ok(true);
+    };
+
+    // The star itself: the incoming edit wins unless the stored one outranks
+    // it, which is the rule the SQL this replaced encoded in its WHERE.
+    let outranks = ctr > old_ctr || (ctr == old_ctr && star != old_star);
+    let (new_star, new_ctr, new_day) = if outranks {
+        (star, ctr, day.to_string())
+    } else {
+        (old_star, old_ctr, old_day)
+    };
+    let (new_title, _) = pick_field((old_title.clone(), old_ctr), (title.map(str::to_string), ctr));
+    let (new_link, _) = pick_field((old_link.clone(), old_ctr), (link.map(str::to_string), ctr));
+
+    if !outranks && new_title == old_title && new_link == old_link {
+        return Ok(false);
+    }
+    conn.execute(
+        "UPDATE sync_marks
+         SET day = ?1, star = ?2, star_ctr = ?3, title = ?4, link = ?5
+         WHERE feed_url = ?6 AND guid = ?7",
+        params![new_day, new_star.map(|b| b as i64), new_ctr, new_title, new_link, feed_url, guid],
     )?;
-    Ok(changed > 0)
+    Ok(true)
 }
 
 pub fn marks_all(conn: &Connection) -> Result<Vec<MarkRow>, rusqlite::Error> {
@@ -420,8 +508,18 @@ pub fn marks_all(conn: &Connection) -> Result<Vec<MarkRow>, rusqlite::Error> {
         // Ordered by the copyable identity, which is also the order `merge`
         // produces: the two renderings of one state must be byte-identical, so
         // that "is anything different" can be answered by comparing text.
-        "SELECT feed_url, guid, day, read, read_ctr, star, star_ctr
-         FROM sync_marks ORDER BY feed_url, guid",
+        // A star exports the headline of the entry itself when there is one —
+        // fresher than the copy in the mark — and the mark's own copy when the
+        // entry is the very thing that has not arrived. A mark that never
+        // carried a star has no copy of its own and exports neither.
+        "SELECT m.feed_url, m.guid, m.day, m.read, m.read_ctr, m.star, m.star_ctr,
+                COALESCE(CASE WHEN m.star = 1 THEN
+                    (SELECT e.title FROM entries e JOIN feeds f ON f.id = e.feed_id
+                     WHERE f.url = m.feed_url AND e.guid = m.guid) END, m.title),
+                COALESCE(CASE WHEN m.star = 1 THEN
+                    (SELECT e.link FROM entries e JOIN feeds f ON f.id = e.feed_id
+                     WHERE f.url = m.feed_url AND e.guid = m.guid) END, m.link)
+         FROM sync_marks m ORDER BY m.feed_url, m.guid",
     )?;
     let rows = stmt.query_map([], |r| {
         Ok(MarkRow {
@@ -432,6 +530,8 @@ pub fn marks_all(conn: &Connection) -> Result<Vec<MarkRow>, rusqlite::Error> {
             read_ctr: r.get(4)?,
             star: r.get::<_, Option<i64>>(5)?.map(|v| v != 0),
             star_ctr: r.get(6)?,
+            title: r.get(7)?,
+            link: r.get(8)?,
         })
     })?;
     rows.collect()
@@ -470,16 +570,17 @@ pub fn apply_marks_to_entries(
     }
 }
 
-/// The copyable identity and ordering day of one entry.
+/// The copyable identity, ordering day, and display of one entry.
 fn entry_mark_key(
     conn: &Connection,
     entry_id: i64,
-) -> Result<Option<(String, String, String)>, rusqlite::Error> {
+) -> Result<Option<(String, String, String, String, Option<String>)>, rusqlite::Error> {
     conn.query_row(
-        "SELECT f.url, e.guid, substr(COALESCE(e.published_at, e.created_at), 1, 10)
+        "SELECT f.url, e.guid, substr(COALESCE(e.published_at, e.created_at), 1, 10),
+                e.title, e.link
          FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE e.id = ?1",
         params![entry_id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
     )
     .optional()
 }
@@ -489,7 +590,7 @@ fn entry_mark_key(
 /// with rows that are discarded within hours.
 fn record_read_mark(conn: &Connection, entry_id: i64, is_read: bool) -> Result<(), String> {
     let horizon = advance_read_horizon(conn, None).map_err(|e| e.to_string())?;
-    let Some((feed_url, guid, day)) = entry_mark_key(conn, entry_id).map_err(|e| e.to_string())?
+    let Some((feed_url, guid, day, _, _)) = entry_mark_key(conn, entry_id).map_err(|e| e.to_string())?
     else {
         return Ok(());
     };
@@ -503,13 +604,23 @@ fn record_read_mark(conn: &Connection, entry_id: i64, is_read: bool) -> Result<(
 }
 
 fn record_star_mark(conn: &Connection, entry_id: i64, is_starred: bool) -> Result<(), String> {
-    let Some((feed_url, guid, day)) = entry_mark_key(conn, entry_id).map_err(|e| e.to_string())?
+    let Some((feed_url, guid, day, title, link)) =
+        entry_mark_key(conn, entry_id).map_err(|e| e.to_string())?
     else {
         return Ok(());
     };
     let ctr = next_counter(conn).map_err(|e| e.to_string())?;
-    write_mark_star(conn, &feed_url, &guid, &day, Some(is_starred), ctr)
-        .map_err(|e| e.to_string())?;
+    write_mark_star(
+        conn,
+        &feed_url,
+        &guid,
+        &day,
+        Some(is_starred),
+        ctr,
+        Some(&title),
+        link.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -585,6 +696,49 @@ fn seed_marks_once(conn: &Connection) -> Result<(), rusqlite::Error> {
     // seeded regardless of age, because stars never expire.
     meta_set(conn, "marks_seeded", &horizon)?;
     Ok(())
+}
+
+/// Fill the headline and link of star marks from the entry they name, for
+/// marks written before those columns existed. Only fills what is missing, so
+/// it self-terminates and is safe to run on every open.
+fn backfill_mark_titles(conn: &Connection) -> Result<usize, rusqlite::Error> {
+    conn.execute(
+        "UPDATE sync_marks
+         SET title = (SELECT e.title FROM entries e JOIN feeds f ON f.id = e.feed_id
+                      WHERE f.url = sync_marks.feed_url AND e.guid = sync_marks.guid),
+             link = (SELECT e.link FROM entries e JOIN feeds f ON f.id = e.feed_id
+                     WHERE f.url = sync_marks.feed_url AND e.guid = sync_marks.guid)
+         WHERE star = 1
+           AND title IS NULL
+           AND EXISTS (SELECT 1 FROM entries e JOIN feeds f ON f.id = e.feed_id
+                       WHERE f.url = sync_marks.feed_url AND e.guid = sync_marks.guid)",
+        [],
+    )
+}
+
+/// Turn star marks whose entry is missing into placeholder entries, so a star
+/// synced from another installation is visible before — or without — a fetch.
+///
+/// The placeholder is an ordinary row: it lists, counts, and opens like any
+/// other entry, and the conflict path of `upsert_entry` replaces it with the
+/// real entry when one arrives, keeping the star. A second run finds the rows
+/// present and inserts nothing, so this is safe on every import and every
+/// open.
+pub fn materialize_waiting_stars(conn: &Connection) -> Result<usize, rusqlite::Error> {
+    conn.execute(
+        "INSERT INTO entries
+           (feed_id, guid, title, link, content_html, excerpt, image_url,
+            published_at, created_at, is_read, is_starred)
+         SELECT f.id, m.guid, COALESCE(m.title, m.link, m.guid), m.link,
+                '', NULL, NULL, m.day, datetime('now'), COALESCE(m.read, 0), 1
+         FROM sync_marks m
+         JOIN feeds f ON f.url = m.feed_url
+         WHERE m.star = 1
+           AND NOT EXISTS (
+               SELECT 1 FROM entries e WHERE e.feed_id = f.id AND e.guid = m.guid)
+         ON CONFLICT(feed_id, guid) DO NOTHING",
+        [],
+    )
 }
 
 /// One remembered removal.
@@ -3157,7 +3311,7 @@ mod tests {
         let feed = insert_feed(&conn, "a");
         let url = "https://a.example/feed";
 
-        write_mark_star(&conn, url, "later", &days_ago(0), Some(true), 5).unwrap();
+        write_mark_star(&conn, url, "later", &days_ago(0), Some(true), 5, None, None).unwrap();
         assert_eq!(
             apply_marks_to_entries(&conn, None).unwrap(),
             0,
@@ -3173,6 +3327,209 @@ mod tests {
             .unwrap();
         assert_eq!(starred, 1, "the mark recorded before arrival is applied");
         assert_eq!(apply_marks_to_entries(&conn, None).unwrap(), 0, "applying again changes nothing");
+    }
+
+    #[test]
+    fn sync_mark_columns_are_added_once_and_survive_reopening() {
+        let conn = open_memory().unwrap();
+        let columns = |conn: &Connection| {
+            let mut stmt = conn.prepare("PRAGMA table_info(sync_marks)").unwrap();
+            let rows = stmt.query_map([], |r| r.get::<_, String>(1)).unwrap();
+            rows.collect::<Result<Vec<_>, _>>().unwrap()
+        };
+        let before = columns(&conn);
+        assert!(before.contains(&"title".to_string()), "headline column: {before:?}");
+        assert!(before.contains(&"link".to_string()), "link column: {before:?}");
+
+        // Re-running the schema tolerates the duplicate column.
+        init_schema(&conn).unwrap();
+        assert_eq!(columns(&conn), before, "the re-run changes nothing");
+    }
+
+    #[test]
+    fn backfill_gives_a_pre_upgrade_star_its_headline_and_link() {
+        let conn = open_memory().unwrap();
+        let feed = insert_feed(&conn, "a");
+        let published = stamp_days_ago(0);
+        insert_entry(
+            &conn,
+            feed,
+            "g1",
+            "Headline",
+            Some("https://a.example/1"),
+            "<p>x</p>",
+            Some(&published),
+        )
+        .unwrap();
+        let id = entry_id(&conn, "g1");
+        set_starred(&conn, id, true).unwrap();
+        // A mark written before the columns existed carries neither.
+        conn.execute("UPDATE sync_marks SET title = NULL, link = NULL", []).unwrap();
+
+        init_schema(&conn).unwrap();
+
+        let marks = marks_all(&conn).unwrap();
+        assert_eq!(marks[0].title.as_deref(), Some("Headline"));
+        assert_eq!(marks[0].link.as_deref(), Some("https://a.example/1"));
+        let text = crate::sync::export(&conn).unwrap().text;
+        assert!(text.contains("Headline"), "the exported star carries the headline: {text}");
+        assert!(text.contains("https://a.example/1"), "and its link: {text}");
+    }
+
+    #[test]
+    fn set_starred_records_the_headline_and_link_and_keeps_them_when_unstarred() {
+        let conn = open_memory().unwrap();
+        let feed = insert_feed(&conn, "a");
+        let published = stamp_days_ago(0);
+        insert_entry(
+            &conn,
+            feed,
+            "g1",
+            "Headline",
+            Some("https://a.example/1"),
+            "<p>x</p>",
+            Some(&published),
+        )
+        .unwrap();
+        let id = entry_id(&conn, "g1");
+
+        set_starred(&conn, id, true).unwrap();
+        let mark = &marks_all(&conn).unwrap()[0];
+        assert_eq!(mark.title.as_deref(), Some("Headline"));
+        assert_eq!(mark.link.as_deref(), Some("https://a.example/1"));
+
+        set_starred(&conn, id, false).unwrap();
+        let mark = &marks_all(&conn).unwrap()[0];
+        assert_eq!(mark.star, Some(false), "the removal is recorded");
+        assert_eq!(mark.title.as_deref(), Some("Headline"), "the headline survives an unstar");
+        assert!(mark.title.is_some() && mark.link.is_some(), "still a star mark");
+    }
+
+    #[test]
+    fn waiting_stars_become_placeholders_once_and_only_once() {
+        let conn = open_memory().unwrap();
+        let feed = insert_feed(&conn, "a");
+        let url = "https://a.example/feed";
+        let day = days_ago(0);
+        write_mark_star(
+            &conn,
+            url,
+            "later",
+            &day,
+            Some(true),
+            5,
+            Some("Later"),
+            Some("https://a.example/later"),
+        )
+        .unwrap();
+
+        assert_eq!(materialize_waiting_stars(&conn).unwrap(), 1);
+        assert_eq!(materialize_waiting_stars(&conn).unwrap(), 0, "a second run inserts nothing");
+
+        let (title, link, content, published, read, starred): (
+            String,
+            Option<String>,
+            String,
+            String,
+            i64,
+            i64,
+        ) = conn
+            .query_row(
+                "SELECT title, link, content_html, published_at, is_read, is_starred
+                 FROM entries WHERE feed_id = ?1 AND guid = 'later'",
+                params![feed],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .unwrap();
+        assert_eq!(title, "Later");
+        assert_eq!(link.as_deref(), Some("https://a.example/later"));
+        assert_eq!(content, "", "the body waits for the real entry");
+        assert_eq!(published, day, "the mark's ordering day positions it");
+        assert_eq!((read, starred), (0, 1), "no read state was recorded with the star");
+    }
+
+    #[test]
+    fn a_waiting_star_from_before_the_upgrade_gets_its_placeholder_on_first_open() {
+        let conn = open_memory().unwrap();
+        let feed = insert_feed(&conn, "a");
+        // A star recorded before placeholders existed: the mark is here, the
+        // entry is not, and nothing has materialized it yet.
+        conn.execute(
+            "INSERT INTO sync_marks (feed_url, guid, day, star, star_ctr)
+             VALUES ('https://a.example/feed', 'waiting', ?1, 1, 7)",
+            params![days_ago(0)],
+        )
+        .unwrap();
+
+        init_schema(&conn).unwrap(); // the next open
+
+        let (title, starred): (String, i64) = conn
+            .query_row(
+                "SELECT title, is_starred FROM entries WHERE feed_id = ?1 AND guid = 'waiting'",
+                params![feed],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (title, starred),
+            ("waiting".to_string(), 1),
+            "the identifier stands in for the missing headline"
+        );
+    }
+
+    #[test]
+    fn the_real_entry_replaces_its_placeholder_in_place() {
+        let conn = open_memory().unwrap();
+        let feed = insert_feed(&conn, "a");
+        let url = "https://a.example/feed";
+        let day = days_ago(0);
+        write_mark_star(
+            &conn,
+            url,
+            "later",
+            &day,
+            Some(true),
+            5,
+            Some("Stub"),
+            Some("https://a.example/later"),
+        )
+        .unwrap();
+        assert_eq!(materialize_waiting_stars(&conn).unwrap(), 1);
+
+        let precise = stamp_days_ago(0);
+        upsert_entry(
+            &conn,
+            feed,
+            "later",
+            "Real headline",
+            Some("https://a.example/later"),
+            "<p>real</p>",
+            "real",
+            None,
+            Some(&precise),
+        )
+        .unwrap();
+
+        let rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM entries WHERE feed_id = ?1 AND guid = 'later'",
+                params![feed],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 1, "no duplicate row");
+        let (title, content, published, starred): (String, String, String, i64) = conn
+            .query_row(
+                "SELECT title, content_html, published_at, is_starred
+                 FROM entries WHERE feed_id = ?1 AND guid = 'later'",
+                params![feed],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(title, "Real headline");
+        assert_eq!(content, "<p>real</p>");
+        assert_eq!(published, precise, "the precise time replaces the day");
+        assert_eq!(starred, 1, "the star survives the upgrade");
     }
 
     #[test]

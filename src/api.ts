@@ -313,6 +313,10 @@ export interface SyncMarkRecord {
   guid: string;
   /** The entry's ordering day, which bounds how long a read mark is shared. */
   day: string;
+  /** The starred entry's headline; carried only with a star. */
+  title?: string | null;
+  /** The starred entry's link; carried only with a star. */
+  link?: string | null;
   /** Absent means never set, which is not the same as an explicit false. */
   read?: boolean | null;
   read_ctr: number;

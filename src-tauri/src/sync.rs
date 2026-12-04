@@ -66,6 +66,13 @@ pub struct MarkRecord {
     pub guid: String,
     /// The entry's ordering day, used to bound read marks.
     pub day: String,
+    /// The starred entry's headline and link, carried so a star can be shown
+    /// before — or without — its entry arriving. Absent in older documents
+    /// and on marks that never carried a star.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read: Option<bool>,
     #[serde(default)]
@@ -135,30 +142,6 @@ pub struct ImportSummary {
 
 // --- Merging -------------------------------------------------------------
 
-/// Resolve one independently settable field from two sides.
-///
-/// The higher counter wins. An exact tie is broken by the value itself rather
-/// than by argument order, which is what keeps the merge symmetric: two
-/// installations that never saw each other can produce the same counter.
-#[allow(dead_code)]
-fn pick_field<T: Ord + Clone>((a, a_ctr): (Option<T>, i64), (b, b_ctr): (Option<T>, i64)) -> (Option<T>, i64) {
-    if a_ctr != b_ctr {
-        return if a_ctr > b_ctr { (a, a_ctr) } else { (b, b_ctr) };
-    }
-    match (a, b) {
-        (Some(a), Some(b)) => {
-            if a >= b {
-                (Some(a), a_ctr)
-            } else {
-                (Some(b), b_ctr)
-            }
-        }
-        (Some(a), None) => (Some(a), a_ctr),
-        (None, Some(b)) => (Some(b), b_ctr),
-        (None, None) => (None, a_ctr),
-    }
-}
-
 /// Combine two documents into one that represents the union of both.
 ///
 /// Order-independent and idempotent by construction: every field is resolved
@@ -172,7 +155,7 @@ pub fn merge(a: &Document, b: &Document) -> Document {
         folders
             .entry(record.uuid.clone())
             .and_modify(|current| {
-                let (name, name_ctr) = pick_field(
+                let (name, name_ctr) = db::pick_field(
                     (Some(current.name.clone()), current.name_ctr),
                     (Some(record.name.clone()), record.name_ctr),
                 );
@@ -188,15 +171,15 @@ pub fn merge(a: &Document, b: &Document) -> Document {
         feeds
             .entry(record.url.clone())
             .and_modify(|current| {
-                let (title, title_ctr) = pick_field(
+                let (title, title_ctr) = db::pick_field(
                     (current.custom_title.clone(), current.title_ctr),
                     (record.custom_title.clone(), record.title_ctr),
                 );
-                let (folder, folder_ctr) = pick_field(
+                let (folder, folder_ctr) = db::pick_field(
                     (current.folder.clone(), current.folder_ctr),
                     (record.folder.clone(), record.folder_ctr),
                 );
-                let (interval, interval_ctr) = pick_field(
+                let (interval, interval_ctr) = db::pick_field(
                     (current.min_interval_minutes, current.min_interval_ctr),
                     (record.min_interval_minutes, record.min_interval_ctr),
                 );
@@ -216,18 +199,33 @@ pub fn merge(a: &Document, b: &Document) -> Document {
         marks
             .entry((record.feed.clone(), record.guid.clone()))
             .and_modify(|current| {
-                let (read, read_ctr) = pick_field(
+                let (read, read_ctr) = db::pick_field(
                     (current.read, current.read_ctr),
                     (record.read, record.read_ctr),
                 );
-                let (star, star_ctr) = pick_field(
+                let (star, star_ctr) = db::pick_field(
                     (current.star, current.star_ctr),
                     (record.star, record.star_ctr),
+                );
+                // The headline and link are descriptive: a value present on
+                // either side survives against an absent one regardless of
+                // counters, and two present ones resolve by the mark's
+                // recorded order — the star's counter, since they carry none
+                // of their own.
+                let (title, _) = db::pick_field(
+                    (current.title.clone(), current.star_ctr),
+                    (record.title.clone(), record.star_ctr),
+                );
+                let (link, _) = db::pick_field(
+                    (current.link.clone(), current.star_ctr),
+                    (record.link.clone(), record.star_ctr),
                 );
                 current.read = read;
                 current.read_ctr = read_ctr;
                 current.star = star;
                 current.star_ctr = star_ctr;
+                current.title = title;
+                current.link = link;
                 // The later of the two days keeps a mark inside the window for
                 // as long as either side believes it is.
                 current.day = current.day.clone().max(record.day.clone());
@@ -351,6 +349,8 @@ pub fn project(conn: &Connection) -> Result<Document, String> {
             feed: m.feed_url,
             guid: m.guid,
             day: m.day,
+            title: m.title,
+            link: m.link,
             read: m.read,
             read_ctr: m.read_ctr,
             star: m.star,
@@ -603,6 +603,7 @@ fn apply(conn: &Connection, document: &Document) -> Result<ImportSummary, String
         }
     }
 
+    let mut changed_marks: Vec<&MarkRecord> = Vec::new();
     for mark in &document.marks {
         let mut changed = false;
         if mark.read_ctr > 0 {
@@ -613,15 +614,30 @@ fn apply(conn: &Connection, document: &Document) -> Result<ImportSummary, String
         }
         if mark.star_ctr > 0 {
             changed |= db::write_mark_star(
-                &tx, &mark.feed, &mark.guid, &mark.day, mark.star, mark.star_ctr,
+                &tx,
+                &mark.feed,
+                &mark.guid,
+                &mark.day,
+                mark.star,
+                mark.star_ctr,
+                mark.title.as_deref(),
+                mark.link.as_deref(),
             )
             .map_err(|e| e.to_string())?;
         }
-        if !changed {
-            continue;
+        if changed {
+            changed_marks.push(mark);
         }
-        // Whether the mark landed on an entry or is waiting for one decides how
-        // the reader is told about it.
+    }
+
+    // A star whose entry is absent becomes a placeholder right here, carrying
+    // the headline and link the mark brought, so the star is visible without
+    // waiting for a fetch that may never return the entry.
+    db::materialize_waiting_stars(&tx).map_err(|e| e.to_string())?;
+
+    for mark in changed_marks {
+        // Whether the mark landed on an entry — or on the placeholder just
+        // materialized for it — decides how the reader is told about it.
         let present: bool = tx
             .query_row(
                 "SELECT 1 FROM entries e JOIN feeds f ON f.id = e.feed_id
@@ -1195,7 +1211,6 @@ mod tests {
         let outcome = export(&conn).unwrap();
 
         assert!(!outcome.text.contains("body text"), "entry content is not shared");
-        assert!(!outcome.text.contains("Headline"), "entry headlines are not shared");
 
         let document = parse(&outcome.text);
         assert_eq!(document.doc_version, DOC_VERSION);
@@ -1212,6 +1227,12 @@ mod tests {
         assert_eq!(document.marks[0].guid, "g1");
         assert_eq!(document.marks[0].star, Some(true));
         assert_eq!(document.marks[0].read, Some(true));
+        assert_eq!(
+            document.marks[0].title.as_deref(),
+            Some("Headline"),
+            "a star carries its headline so it can be shown before its entry arrives"
+        );
+        assert_eq!(document.marks[0].link.as_deref(), Some("https://a.example/1"));
         assert_eq!(document.settings, None, "settings are reserved, not written");
     }
 
@@ -1289,6 +1310,8 @@ mod tests {
                 feed: format!("https://f{}.example/feed", rng.below(4)),
                 guid: format!("g{i}"),
                 day: day.clone(),
+                title: None,
+                link: None,
                 read: if rng.below(3) == 0 {
                     None
                 } else {
@@ -1400,9 +1423,11 @@ mod tests {
         let summary = import(&target, &first).unwrap();
         assert_eq!(summary.folders_added, 1);
         assert_eq!(summary.feeds_added, 1);
+        assert_eq!(summary.stars_applied, 1, "the star lands as a placeholder");
+        assert_eq!(summary.read_marks_applied, 1, "so does its read state");
         assert_eq!(
-            summary.marks_recorded_for_later, 1,
-            "no entries exist here yet"
+            summary.marks_recorded_for_later, 0,
+            "the placeholder makes the star visible without a fetch"
         );
 
         assert_eq!(
@@ -1590,7 +1615,7 @@ mod tests {
     }
 
     #[test]
-    fn an_imported_mark_lands_when_the_feed_is_fetched() {
+    fn an_imported_mark_becomes_a_placeholder_and_upgrades_when_the_feed_is_fetched() {
         let conn = db::open_memory().unwrap();
         let url = "https://a.example/feed";
         let document = Document {
@@ -1611,6 +1636,8 @@ mod tests {
                 feed: url.into(),
                 guid: "g1".into(),
                 day: stamp_days_ago(0)[..10].to_string(),
+                title: Some("Headline".into()),
+                link: Some("https://a.example/1".into()),
                 read: Some(true),
                 read_ctr: 3,
                 star: Some(true),
@@ -1620,7 +1647,24 @@ mod tests {
             settings: None,
         };
         let summary = import(&conn, &serde_json::to_string(&document).unwrap()).unwrap();
-        assert_eq!(summary.marks_recorded_for_later, 1);
+        assert_eq!(summary.stars_applied, 1, "the star lands as a placeholder");
+        assert_eq!(summary.read_marks_applied, 1, "so does its read state");
+        assert_eq!(
+            summary.marks_recorded_for_later, 0,
+            "nothing waits: the star is visible now"
+        );
+
+        // Before any fetch, the placeholder is already there.
+        let (title, link, read, starred): (String, Option<String>, i64, i64) = conn
+            .query_row(
+                "SELECT title, link, is_read, is_starred FROM entries WHERE guid = 'g1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(title, "Headline");
+        assert_eq!(link.as_deref(), Some("https://a.example/1"));
+        assert_eq!((read, starred), (1, 1), "the mark's state travels with it");
 
         // The feed is fetched for the first time and delivers the entry.
         let parsed = crate::fetch::ParsedFeed {
@@ -1639,14 +1683,19 @@ mod tests {
         crate::fetch::store_feed(&conn, url, &parsed).unwrap();
 
         let id = entry_id(&conn, "g1");
-        let (read, starred): (i64, i64) = conn
+        let (read, starred, content): (i64, i64, String) = conn
             .query_row(
-                "SELECT is_read, is_starred FROM entries WHERE id = ?1",
+                "SELECT is_read, is_starred, content_html FROM entries WHERE id = ?1",
                 params![id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .unwrap();
-        assert_eq!((read, starred), (1, 1), "the waiting mark is applied on arrival");
+        assert_eq!((read, starred), (1, 1), "the waiting mark survives the arrival");
+        assert_eq!(content, "<p>x</p>", "the real body replaces the placeholder's");
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM entries WHERE guid = 'g1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 1, "one row, upgraded in place");
     }
 
     // --- Two installations ----------------------------------------------
@@ -2441,6 +2490,185 @@ mod tests {
         let guard = conn.lock().unwrap();
         let recorded = last_status(&guard, &config).unwrap().unwrap();
         assert_eq!(recorded.outcome, SyncOutcome::Failed);
+    }
+
+    // --- Starred placeholders -------------------------------------------
+
+    #[test]
+    fn a_starred_entry_travels_with_its_headline_and_link() {
+        let conn = seeded_library();
+        let doc = parse(&export(&conn).unwrap().text);
+        let mark = doc.marks.iter().find(|m| m.guid == "g1").unwrap();
+        assert_eq!(mark.title.as_deref(), Some("Headline"));
+        assert_eq!(mark.link.as_deref(), Some("https://a.example/1"));
+    }
+
+    #[test]
+    fn a_read_only_mark_carries_no_headline() {
+        let conn = db::open_memory().unwrap();
+        let url = "https://a.example/feed";
+        let feed = db::insert_or_update_feed(&conn, url, "A", None).unwrap();
+        db::upsert_entry(
+            &conn,
+            feed,
+            "g1",
+            "Headline",
+            Some("https://a.example/1"),
+            "<p>body text</p>",
+            "body text",
+            None,
+            Some(&stamp_days_ago(0)),
+        )
+        .unwrap();
+        let id = entry_id(&conn, "g1");
+        db::set_read(&conn, id, true).unwrap();
+
+        let doc = parse(&export(&conn).unwrap().text);
+        let mark = doc.marks.iter().find(|m| m.guid == "g1").unwrap();
+        assert_eq!(mark.star, None, "never starred");
+        assert!(mark.title.is_none(), "no headline travels without a star");
+        assert!(mark.link.is_none());
+    }
+
+    #[test]
+    fn an_older_document_without_headlines_still_lists_its_star() {
+        let conn = db::open_memory().unwrap();
+        let url = "https://a.example/feed";
+        let document = Document {
+            doc_version: DOC_VERSION,
+            read_horizon_day: days_before(7),
+            folders: vec![],
+            feeds: vec![FeedRecord {
+                url: url.into(),
+                custom_title: None,
+                title_ctr: 0,
+                folder: None,
+                folder_ctr: 0,
+                min_interval_minutes: None,
+                min_interval_ctr: 0,
+                sync_ctr: 1,
+            }],
+            marks: vec![MarkRecord {
+                feed: url.into(),
+                guid: "g1".into(),
+                day: stamp_days_ago(0)[..10].to_string(),
+                title: None,
+                link: None,
+                read: Some(true),
+                read_ctr: 3,
+                star: Some(true),
+                star_ctr: 4,
+            }],
+            tombstones: vec![],
+            settings: None,
+        };
+        let text = serde_json::to_string(&document).unwrap();
+        assert!(!text.contains("\"title\""), "the text is an older document: {text}");
+
+        let summary = import(&conn, &text).unwrap();
+        assert_eq!(summary.stars_applied, 1, "counted as applied, not waiting");
+        assert_eq!(summary.marks_recorded_for_later, 0);
+
+        let (title, link, read, starred): (String, Option<String>, i64, i64) = conn
+            .query_row(
+                "SELECT title, link, is_read, is_starred FROM entries WHERE guid = 'g1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(title, "g1", "the identifier stands in for the missing headline");
+        assert!(link.is_none(), "nothing to fall back to");
+        assert_eq!((read, starred), (1, 1), "the mark's state travels with it");
+    }
+
+    #[test]
+    fn a_star_for_a_feed_this_library_lacks_waits_without_a_placeholder() {
+        let conn = db::open_memory().unwrap();
+        let document = Document {
+            doc_version: DOC_VERSION,
+            read_horizon_day: days_before(7),
+            folders: vec![],
+            feeds: vec![],
+            marks: vec![MarkRecord {
+                feed: "https://elsewhere.example/feed".into(),
+                guid: "g1".into(),
+                day: days_before(1),
+                title: Some("Headline".into()),
+                link: Some("https://elsewhere.example/1".into()),
+                read: None,
+                read_ctr: 0,
+                star: Some(true),
+                star_ctr: 4,
+            }],
+            tombstones: vec![],
+            settings: None,
+        };
+
+        let summary = import(&conn, &serde_json::to_string(&document).unwrap()).unwrap();
+        assert_eq!(summary.stars_applied, 0, "nothing to show it on");
+        assert_eq!(summary.marks_recorded_for_later, 1, "it waits for its feed");
+        let entries: i64 = conn
+            .query_row("SELECT COUNT(*) FROM entries", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(entries, 0, "no placeholder without a feed");
+
+        // When the feed and entry arrive later, the star is applied to it.
+        let feed = db::insert_or_update_feed(&conn, "https://elsewhere.example/feed", "E", None)
+            .unwrap();
+        db::upsert_entry(
+            &conn,
+            feed,
+            "g1",
+            "Headline",
+            Some("https://elsewhere.example/1"),
+            "<p>x</p>",
+            "x",
+            None,
+            Some(&stamp_days_ago(0)),
+        )
+        .unwrap();
+        assert_eq!(db::apply_marks_to_entries(&conn, None).unwrap(), 1);
+        let starred: i64 = conn
+            .query_row("SELECT is_starred FROM entries WHERE guid = 'g1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(starred, 1);
+    }
+
+    #[test]
+    fn a_headline_present_on_only_one_side_survives_merge_in_either_order() {
+        let base = || Document {
+            doc_version: DOC_VERSION,
+            read_horizon_day: days_before(7),
+            folders: vec![],
+            feeds: vec![],
+            marks: vec![MarkRecord {
+                feed: "https://a.example/feed".into(),
+                guid: "g1".into(),
+                day: days_before(1),
+                title: Some("Headline".into()),
+                link: Some("https://a.example/1".into()),
+                read: None,
+                read_ctr: 0,
+                star: Some(true),
+                star_ctr: 4,
+            }],
+            tombstones: vec![],
+            settings: None,
+        };
+        let with_headline = base();
+        let mut without = base();
+        without.marks[0].title = None;
+        without.marks[0].link = None;
+
+        let ab = merge(&with_headline, &without);
+        let ba = merge(&without, &with_headline);
+        assert_eq!(ab.marks[0].title.as_deref(), Some("Headline"));
+        assert_eq!(ba.marks[0].title.as_deref(), Some("Headline"));
+        assert_eq!(ab.marks[0].link.as_deref(), Some("https://a.example/1"));
+        assert_eq!(render(&ab).unwrap(), render(&ba).unwrap(), "symmetric rendering");
+
+        // Merging the result again changes nothing.
+        assert_eq!(render(&merge(&ab, &ba)).unwrap(), render(&ab).unwrap());
     }
 
 }
