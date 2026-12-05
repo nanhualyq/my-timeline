@@ -493,30 +493,34 @@ function plural(count: number, one: string, many: string): string {
                 <span aria-hidden="true">&#9733;</span>
                 <span class="sr-only">Starred</span>
               </span>
+              <!-- The pointer layout's controls, in the meta line: a pointer
+                   aims at a compact button and hovers to reveal one. A touch
+                   row has neither. They sit here rather than beside the title
+                   so the title and excerpt keep the row's full width — their
+                   width is taken out of the feed label, which ellipsizes
+                   (and is absent in a single-feed view) instead. -->
+              <template v-if="!touch">
+                <button
+                  class="star"
+                  :class="{ starred: entry.is_starred }"
+                  :title="entry.is_starred ? 'Unstar' : 'Star'"
+                  :aria-label="entry.is_starred ? 'Unstar entry' : 'Star entry'"
+                  @click.stop="emit('toggleStar', entry)"
+                >
+                  {{ entry.is_starred ? "★" : "☆" }}
+                </button>
+                <!-- The row's whole action set, in one menu. The trigger is
+                     revealed by the row being pointed at, being the cursor
+                     row, or holding focus — see the styles below. -->
+                <RowMenu
+                  :ref="(instance) => setRowMenu(entry.id, instance)"
+                  :items="rowMenuItems(entry, index)"
+                  trigger-title="Entry actions"
+                  @select="(key) => emit('rowMenuSelect', entry, index, key)"
+                />
+              </template>
             </span>
           </div>
-          <!-- The pointer layout's controls: a pointer aims at a compact
-               button and hovers to reveal one. A touch row has neither. -->
-          <template v-if="!touch">
-            <button
-              class="star"
-              :class="{ starred: entry.is_starred }"
-              :title="entry.is_starred ? 'Unstar' : 'Star'"
-              :aria-label="entry.is_starred ? 'Unstar entry' : 'Star entry'"
-              @click.stop="emit('toggleStar', entry)"
-            >
-              {{ entry.is_starred ? "★" : "☆" }}
-            </button>
-            <!-- The row's whole action set, in one menu. The trigger is
-                 revealed by the row being pointed at, being the cursor row, or
-                 holding focus — see the styles below. -->
-            <RowMenu
-              :ref="(instance) => setRowMenu(entry.id, instance)"
-              :items="rowMenuItems(entry, index)"
-              trigger-title="Entry actions"
-              @select="(key) => emit('rowMenuSelect', entry, index, key)"
-            />
-          </template>
         </div>
       </li>
       <li v-if="entries.length === 0" class="empty">No entries.</li>
@@ -884,6 +888,10 @@ function plural(count: number, one: string, many: string): string {
   border-radius: 4px;
   color: #999;
   flex-shrink: 0;
+  /* The meta line packs left, so the pair of controls (this button and the
+     menu trigger after it) is pushed to the line's trailing edge rather than
+     sitting wherever the feed label and time happen to end. */
+  margin-left: auto;
 }
 @media (hover: hover) and (pointer: fine) {
   .star:hover {

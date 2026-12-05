@@ -323,6 +323,20 @@ describe("row detail", () => {
     expect(row.find(".entry-star-mark").exists()).toBe(false);
   });
 
+  it("draws the star and the actions trigger inside the meta line", () => {
+    const wrapper = render({ entries: [makeRow(1)] });
+
+    const meta = wrapper.get(".entry-meta").element;
+    const star = wrapper.get(".entry .star").element;
+    const trigger = wrapper.get(".entry .row-menu-trigger").element;
+    // Both controls live in the third line, not beside the title, so the
+    // title and excerpt keep the row's full width.
+    expect(meta.contains(star)).toBe(true);
+    expect(meta.contains(trigger)).toBe(true);
+    // Star first, the menu immediately after it at the line's trailing edge.
+    expect(star.nextElementSibling?.contains(trigger)).toBe(true);
+  });
+
   it("keeps the row's width for its text on a touch layout", () => {
     const wrapper = render({ touch: true, entries: [makeRow(1)] });
 
