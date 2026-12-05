@@ -20,6 +20,11 @@ The system SHALL let the user toggle a star on any stored entry, SHALL persist t
 - **WHEN** the user stars an already-starred entry
 - **THEN** the star is removed and the entry no longer appears as starred
 
+#### Scenario: Unstarring inside the Starred view keeps the row in place
+
+- **WHEN** the reader unstars a listed entry while the Starred view is shown, from the row, the reading pane, a gesture, or the keyboard
+- **THEN** the star clears on that row where it sits, no other row moves, and the row stays listed until the list is next reloaded, when the Starred view's scope applies to it again
+
 ### Requirement: Starred state is independent of read state
 
 Starring SHALL NOT change an entry's read state, and marking an entry read or unread SHALL NOT change its star state.
@@ -138,7 +143,7 @@ The system SHALL list a starred entry as soon as its star is known, even when th
 #### Scenario: Unstarring a placeholder
 
 - **WHEN** the reader unstars a placeholder whose entry has never been fetched
-- **THEN** it disappears from the Starred view and the starred count decreases
+- **THEN** the star clears on its row in the Starred view, the starred count decreases, and the row stays listed until the list is next reloaded
 - **AND** the row remains in its feed's list until a fetch replaces it with the real entry
 
 ### Requirement: Sidebar shows the starred entry count

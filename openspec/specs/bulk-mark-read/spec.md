@@ -119,22 +119,27 @@ Each batch action SHALL display the number of entries it would mark read, derive
 
 ### Requirement: The list is restored after a batch mark
 
-After a batch mark completes the list SHALL NOT be left with a gap. When the list is filtered to unread entries, the marked entries SHALL be replaced by the next unread entries, leaving a populated page that the reader does not have to scroll to reach. When the list also shows read entries, the marked entries SHALL keep their position and SHALL render as read, preserving the reader's scroll position.
+After a batch mark completes the list SHALL NOT be left with a gap. Which batch action ran decides what happens next. The list-level batch action marks every rendered row, so when the list is filtered to unread entries the marked entries SHALL be replaced by the next unread entries, leaving a populated page that the reader does not have to scroll to reach. The row-level batch action marks only the rendered entries above one row: those entries SHALL keep their position and SHALL render as read, and the action MUST NOT clear, refill, or reorder the list — they stay listed until the list is next reloaded, when the view's filter applies to them again. When the list also shows read entries, either action's marked entries SHALL keep their position and SHALL render as read, preserving the reader's scroll position.
 
 #### Scenario: Unread list refills without scrolling
 
-- **WHEN** the user marks the rendered page read while the list is filtered to unread entries and more unread entries match
+- **WHEN** the user marks the rendered page read with the list's batch action while the list is filtered to unread entries and more unread entries match
 - **THEN** the marked rows disappear, the next unread entries fill the page, and no scrolling is required
 
 #### Scenario: Unread list when nothing remains
 
-- **WHEN** the user marks the rendered page read while the list is filtered to unread entries and no unread entries remain
+- **WHEN** the user marks the rendered page read with the list's batch action while the list is filtered to unread entries and no unread entries remain
 - **THEN** the list reports that no entries match
 
 #### Scenario: Scroll position is preserved when read and unread entries share the list
 
 - **WHEN** the user has scrolled deep into a feed's list and marks the rendered page read
 - **THEN** the same entries stay in the list at the same positions, rendered as read
+
+#### Scenario: Row action keeps its rows in an unread list
+
+- **WHEN** the user marks the entries above a row read from that row's actions menu while the list is filtered to unread entries
+- **THEN** the marked rows stay on screen at the positions they held, rendered as read, no other row moves, and the rows at and below that row are untouched
 
 ### Requirement: Batch marking leaves unread counts consistent
 
@@ -183,6 +188,11 @@ A batch action SHALL apply as soon as it is activated, without a confirmation st
 
 - **WHEN** the reader marks the entries above a row read from that row's actions menu
 - **THEN** the same undo control is offered and restores the same entries
+
+#### Scenario: Undo of a row action leaves the list in place
+
+- **WHEN** the reader undoes a batch that was activated from a row's actions menu while the list is filtered to unread entries
+- **THEN** the marked rows become unread again at the positions they held, and no row is added, removed, or moved
 
 #### Scenario: No batch unread action
 

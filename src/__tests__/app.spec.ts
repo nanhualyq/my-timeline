@@ -503,6 +503,53 @@ describe("batch read", () => {
     expect(rows(wrapper).map((r) => r.id)).toEqual(page.map((r) => r.id));
   });
 
+  it("keeps the rows in place when the row action marks them read in the unread view", async () => {
+    const wrapper = await mountApp({ entries: 120, feeds: 1 });
+    const pageIds = rows(wrapper).map((r) => r.id);
+    const aboveIds = pageIds.slice(0, 3);
+    const listsBefore = backend.countCalls("list_entries");
+
+    list(wrapper).vm.$emit("contextMenu", rows(wrapper)[3], 3);
+    await flush();
+    await wrapper
+      .findComponent(TouchMenu)
+      .findAll(".touch-menu-item")
+      .find((item) => item.text().startsWith("Mark"))!
+      .trigger("click");
+    await flush();
+
+    // The rows the action touched stay where they were, in the same order,
+    // and the list was not refetched to put them there.
+    expect(rows(wrapper).map((r) => r.id)).toEqual(pageIds);
+    expect(backend.countCalls("list_entries")).toBe(listsBefore);
+    for (const id of aboveIds) {
+      expect(backend.entries.find((e) => e.id === id)?.is_read).toBe(true);
+      expect(rowById(wrapper, id).is_read).toBe(true);
+    }
+    expect(rowById(wrapper, pageIds[3]).is_read, "the action's own row is untouched").toBe(
+      false,
+    );
+  });
+
+  it("drops the unread total by the marked count without touching the loaded rows", async () => {
+    const wrapper = await mountApp({ entries: 120, feeds: 1 });
+    const totalBefore = list(wrapper).props("total");
+    const viewedBefore = list(wrapper).props("viewedCount");
+    expect(totalBefore, "40 of 120 start read").toBe(80);
+
+    list(wrapper).vm.$emit("contextMenu", rows(wrapper)[3], 3);
+    await flush();
+    await wrapper
+      .findComponent(TouchMenu)
+      .findAll(".touch-menu-item")
+      .find((item) => item.text().startsWith("Mark"))!
+      .trigger("click");
+    await flush();
+
+    expect(list(wrapper).props("total")).toBe(totalBefore - 3);
+    expect(list(wrapper).props("viewedCount")).toBe(viewedBefore);
+  });
+
   it("clears a whole feed from the sidebar, including entries never listed", async () => {
     const wrapper = await mountApp({ entries: 120, feeds: 1 });
     expect(backend.unreadFor(1)).toBe(80);
@@ -1186,5 +1233,56 @@ describe("the row's action menu", () => {
       "Star entry",
       "Mark 2 entries above read",
     ]);
+  });
+});
+
+describe("unstarring inside the Starred view", () => {
+  /** Enter the Starred view with every fourth entry starred. */
+  async function mountStarred(): Promise<VueWrapper> {
+    const wrapper = await mountApp({ entries: 120, feeds: 1 });
+    backend.entries.forEach((e, i) => {
+      e.is_starred = i % 4 === 0;
+    });
+    wrapper.findComponent(Sidebar).vm.$emit("select", { kind: "starred" });
+    await flush();
+    return wrapper;
+  }
+
+  it("clears the star in place without refetching the list", async () => {
+    const wrapper = await mountStarred();
+    const pageIds = rows(wrapper).map((r) => r.id);
+    const totalBefore = list(wrapper).props("total");
+    expect(totalBefore, "a quarter of 120 are starred").toBe(30);
+    const listsBefore = backend.countCalls("list_entries");
+
+    list(wrapper).vm.$emit("toggleStar", rows(wrapper)[1]);
+    await flush();
+
+    expect(rows(wrapper).map((r) => r.id)).toEqual(pageIds);
+    expect(backend.countCalls("list_entries")).toBe(listsBefore);
+    expect(rowById(wrapper, pageIds[1]).is_starred).toBe(false);
+    expect(list(wrapper).props("total")).toBe(totalBefore - 1);
+    expect(wrapper.findComponent(Sidebar).props("starredCount")).toBe(
+      totalBefore - 1,
+    );
+  });
+
+  it("counts a re-star of a lingering row back without refetching", async () => {
+    const wrapper = await mountStarred();
+    const pageIds = rows(wrapper).map((r) => r.id);
+    const totalBefore = list(wrapper).props("total");
+    const listsBefore = backend.countCalls("list_entries");
+
+    // The unstarred row lingers, so the star can come right back on it.
+    list(wrapper).vm.$emit("toggleStar", rows(wrapper)[1]);
+    await flush();
+    list(wrapper).vm.$emit("toggleStar", rowById(wrapper, pageIds[1]));
+    await flush();
+
+    expect(rowById(wrapper, pageIds[1]).is_starred).toBe(true);
+    expect(rows(wrapper).map((r) => r.id)).toEqual(pageIds);
+    expect(backend.countCalls("list_entries")).toBe(listsBefore);
+    expect(list(wrapper).props("total")).toBe(totalBefore);
+    expect(wrapper.findComponent(Sidebar).props("starredCount")).toBe(totalBefore);
   });
 });

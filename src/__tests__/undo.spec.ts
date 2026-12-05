@@ -155,6 +155,32 @@ describe("undo after a batch mark", () => {
     expect(list(wrapper).props("entries").every((e) => !e.is_read)).toBe(true);
   });
 
+  it("takes a row action back in place, without refilling", async () => {
+    const wrapper = await mountApp();
+    const before = (list(wrapper).props("entries") as { id: number }[]).map(
+      (e) => e.id,
+    );
+    const listsBefore = backend.countCalls("list_entries");
+
+    await markAboveFromRow(wrapper, 3);
+    // The row action left the rows where they were...
+    expect(
+      (list(wrapper).props("entries") as { id: number }[]).map((e) => e.id),
+    ).toEqual(before);
+    expect(backend.countCalls("list_entries")).toBe(listsBefore);
+
+    await wrapper.get(".undo-action").trigger("click");
+    await flush();
+
+    // ...and taking it back does not move them either.
+    expect(
+      (list(wrapper).props("entries") as { id: number }[]).map((e) => e.id),
+    ).toEqual(before);
+    expect(backend.countCalls("list_entries")).toBe(listsBefore);
+    expect(list(wrapper).props("entries").every((e) => !e.is_read)).toBe(true);
+    expect(undoBar(wrapper).exists()).toBe(false);
+  });
+
   it("leaves an entry the batch did not mark alone", async () => {
     const wrapper = await mountApp();
     // A row the batch will not touch: seeded read, so it is in neither the

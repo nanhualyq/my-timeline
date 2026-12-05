@@ -886,9 +886,10 @@ function toggleRead() {
 /**
  * Mark rows read without touching the loaded rows.
  *
- * The difference from `applyBatchRead` is the point: a batch action refills an
- * unread list, while these rows were marked because the cursor moved onto them.
- * Resetting here would move the list under the cursor on every keystroke.
+ * The difference from `applyBatchRead` is the point: the list's batch action
+ * refills an unread list, while these rows were marked because the cursor moved
+ * onto them. Resetting here would move the list under the cursor on every
+ * keystroke.
  */
 async function applyReadSilently(ids: number[]) {
   if (ids.length === 0) return;
@@ -904,6 +905,7 @@ async function applyReadSilently(ids: number[]) {
 function markRenderedRead() {
   void applyBatchRead(
     entries.value.filter((e) => !e.is_read).map((e) => e.id),
+    true,
   );
 }
 
@@ -915,6 +917,10 @@ function markAboveRead(index: number) {
       .slice(0, index)
       .filter((e) => !e.is_read)
       .map((e) => e.id),
+    // The rows below the action keep the page populated, so the marked rows
+    // simply stay where they are, rendered as read, instead of being refilled
+    // away — which would cost the reader their scroll position.
+    false,
   );
 }
 
@@ -973,10 +979,13 @@ function armUndo(ids: number[]) {
  * Take back the last batch mark.
  *
  * Only the entries that batch recorded are written, so anything marked or
- * unmarked by another path in the meantime keeps its state. In an unread list
- * the marked rows have already left the page, so their read state alone would
- * be invisible: the list is refilled instead of patched, which costs the scroll
- * position and shows the reader what came back.
+ * unmarked by another path in the meantime keeps its state. Whether the list
+ * needs refilling is answered by where the rows are now: a batch whose rows
+ * are still listed (the row action, or the list action in a list that shows
+ * read entries) is taken back in place, and the reader keeps their place. A
+ * batch whose rows have left the page — the list action in an unread list —
+ * cannot be shown by patching alone, so the list is refilled, which costs the
+ * scroll position and shows the reader what came back.
  */
 async function undoBatchRead() {
   const pending = pendingUndo.value;
@@ -985,27 +994,36 @@ async function undoBatchRead() {
   try {
     await Promise.all(pending.ids.map((id) => setRead(id, false)));
     for (const id of pending.ids) patchEntry(id, { is_read: false });
-    if (activeView() === "unread") {
+    const rowsLeft = pending.ids.some(
+      (id) => !entries.value.some((e) => e.id === id),
+    );
+    if (activeView() === "unread" && rowsLeft) {
       startOver();
       return;
     }
+    // The rows never left, so the unread total they rejoin is counted back
+    // here rather than by a refetch.
+    if (activeView() === "unread") total.value += pending.ids.length;
     await refreshCounts();
   } catch (e) {
     loadError.value = String(e);
   }
 }
 
-async function applyBatchRead(ids: number[]) {
+async function applyBatchRead(ids: number[], refill: boolean) {
   if (ids.length === 0) return;
   try {
     await markReadMany(ids);
     // The client knows exactly which rows it marked, so no refetch is needed
     // for the rows or the open entry.
     for (const id of ids) patchEntry(id, { is_read: true });
-    if (activeView() === "unread") {
-      // Those rows just left the list; refill the page from the newest batch
-      // so the reader never has to scroll to reach the next page.
+    if (refill && activeView() === "unread") {
+      // Every rendered row just left the list; refill the page from the newest
+      // batch so the reader never has to scroll to reach the next page.
       startOver();
+    } else if (activeView() === "unread") {
+      // The rows stayed, so nothing refetches the unread total they just left.
+      total.value -= ids.length;
     }
     await refreshCounts();
     // Armed last, so the offer appears only once the write has landed.
@@ -1021,10 +1039,10 @@ async function toggleStar(entry: { id: number; is_starred: boolean }) {
     const next = !entry.is_starred;
     await setStarred(entry.id, next);
     patchEntry(entry.id, { is_starred: next });
-    // Leaving the starred view must drop the entry from its list. The page
-    // itself stays put.
+    // The Starred view counts stars, and nothing refetches that total when the
+    // row stays put: the count moves with the toggle itself.
     if (selection.value.kind === "starred") {
-      await reload();
+      total.value += next ? 1 : -1;
     }
     // Starring changes the Starred badge, so counts refresh here too.
     await refreshCounts();
