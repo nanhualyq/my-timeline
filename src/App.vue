@@ -103,6 +103,11 @@ const loadingMore = ref(false);
 /** Entries matching the current view and scope, for the progress line. */
 const total = ref(0);
 const selection = ref<Selection>({ kind: "all" });
+/** The selection the Starred control returns to: written whenever a selection
+ *  other than Starred is chosen, read when the control leaves Starred. Held in
+ *  memory only — a restart starts from the default selection, so nothing of it
+ *  is persisted. */
+const previousSelection = ref<Selection | null>(null);
 const selectedEntryId = ref<number | null>(null);
 /** Loaded through `getEntry` rather than looked up in `entries`, so paging
  *  away from the open entry does not close the reading pane. */
@@ -739,6 +744,9 @@ async function loadMore() {
 }
 
 function select(sel: Selection) {
+  // Every selection other than Starred is a place the Starred control can come
+  // back to; Starred itself is never remembered as one.
+  if (sel.kind !== "starred") previousSelection.value = sel;
   selection.value = sel;
   selectedEntryId.value = null;
   selectedEntry.value = null;
@@ -751,8 +759,8 @@ function select(sel: Selection) {
 }
 
 function setView(v: EntryView) {
-  // The starred view has no unread filter, so tab clicks there are ignored
-  // (the tabs are hidden anyway).
+  // The starred view has no unread filter, so filter changes there are ignored
+  // (the toggle is not offered there either).
   if (selection.value.kind === "starred") return;
   // The filter belongs to the list, not to the global views: choosing All
   // inside a feed keeps that feed selected. The choice carries over to the
@@ -760,6 +768,49 @@ function setView(v: EntryView) {
   view.value = v;
   startOver();
 }
+
+/** The selection the Starred control returns to, checked against what the
+ *  library still holds: a feed or folder removed while the Starred view was
+ *  open cannot be listed, so the reader lands on "All entries" rather than on
+ *  an empty list. The same check `reload()` performs for a vanished folder. */
+function rememberedSelection(): Selection {
+  const prev = previousSelection.value;
+  if (prev === null) return { kind: "all" };
+  switch (prev.kind) {
+    case "feed":
+      return feeds.value.some((f) => f.id === prev.id) ? prev : { kind: "all" };
+    case "folder":
+      return folders.value.some((f) => f.id === prev.id) ? prev : { kind: "all" };
+    default:
+      return prev;
+  }
+}
+
+/** One activation either way: into the Starred view, or back to the list the
+ *  reader came from, with the filter that list had. `select()` starts the list
+ *  over, so returning drops rows loaded from the other list. */
+function toggleStarredView() {
+  select(
+    selection.value.kind === "starred"
+      ? rememberedSelection()
+      : { kind: "starred" },
+  );
+}
+
+/** What the Starred control's accessible name offers while it would return —
+ *  null whenever the control is not in the Starred view. */
+const starredReturnLabel = computed<string | null>(() => {
+  if (selection.value.kind !== "starred") return null;
+  const target = rememberedSelection();
+  switch (target.kind) {
+    case "feed":
+      return feeds.value.find((f) => f.id === target.id)?.title ?? "All entries";
+    case "folder":
+      return folders.value.find((f) => f.id === target.id)?.name ?? "All entries";
+    default:
+      return "All entries";
+  }
+});
 
 async function selectEntry(item: EntryListItem) {
   selectedEntryId.value = item.id;
@@ -1776,6 +1827,8 @@ onBeforeUnmount(() => {
       :selected-entry-id="selectedEntryId"
       :view="displayView"
       :unread-filter-available="selection.kind !== 'starred'"
+      :starred-active="selection.kind === 'starred'"
+      :starred-return-label="starredReturnLabel"
       :busy="busy"
       :viewed-count="viewedCount"
       :total="total"
@@ -1792,6 +1845,7 @@ onBeforeUnmount(() => {
       @refresh-all="doRefreshAll"
       @pull-refresh="refreshCurrentList"
       @set-view="setView"
+      @toggle-starred="toggleStarredView"
       @load-more="loadMore"
       @mark-rendered="markRenderedRead"
       @open-nav="openDrawer"

@@ -40,6 +40,8 @@ function render(overrides: Partial<Record<string, unknown>> = {}): VueWrapper {
       view: "all",
       busy: false,
       unreadFilterAvailable: true,
+      starredActive: false,
+      starredReturnLabel: null,
       viewedCount: 2,
       total: 120,
       hasMore: true,
@@ -169,9 +171,14 @@ describe("narrow bottom bar", () => {
     expect(bar.get(".nav-toggle").attributes("aria-label")).toBe(
       "Open folders and feeds",
     );
-    expect(
-      bar.findAll(".view-tabs button").map((b) => b.text()),
-    ).toEqual(["All", "Unread"]);
+    // One control per state pair rather than two labelled tabs: the row has to
+    // hold them, the star toggle, the batch mark and sync on one line.
+    expect(bar.get(".filter-toggle").attributes("aria-label")).toBe(
+      "Show unread entries only",
+    );
+    expect(bar.get(".starred-toggle").attributes("aria-label")).toBe(
+      "Switch to Starred",
+    );
     expect(bar.find(".mark-rendered").exists()).toBe(true);
     expect(bar.findComponent(SyncControl).exists()).toBe(true);
     // Refreshing on a phone is the pull gesture, so no refresh button — same
@@ -197,6 +204,60 @@ describe("narrow bottom bar", () => {
     expect(header.find(".nav-toggle").exists()).toBe(false);
     expect(wrapper.find(".list-footer").exists()).toBe(true);
     expect(wrapper.get(".progress").text()).toBe("2 / 120 entries viewed");
+  });
+});
+
+/**
+ * The row's two toggles: one for the filter, one for the Starred view. Each
+ * glyph states the state it is in, `aria-pressed` states it for a screen
+ * reader, and the accessible name states the action the next activation
+ * performs — the convention the reading pane's read toggle already uses.
+ */
+describe("control row toggles", () => {
+  it("offers one filter control, named for the action it performs", async () => {
+    const wrapper = render({ view: "unread" });
+    const filter = wrapper.get(".filter-toggle");
+
+    expect(filter.attributes("aria-pressed")).toBe("true");
+    expect(filter.attributes("aria-label")).toBe("Show all entries");
+
+    await filter.trigger("click");
+    expect(wrapper.emitted("setView")).toEqual([["all"]]);
+  });
+
+  it("names the unread filter while the all-entries filter is in effect", () => {
+    const wrapper = render({ view: "all" });
+    const filter = wrapper.get(".filter-toggle");
+
+    expect(filter.attributes("aria-label")).toBe("Show unread entries only");
+    expect(filter.attributes("aria-pressed")).toBe("false");
+  });
+
+  it("offers no filter control where the list has no unread filter", () => {
+    const wrapper = render({ unreadFilterAvailable: false });
+
+    expect(wrapper.find(".filter-toggle").exists()).toBe(false);
+    // The star toggle is not a filter: it stays, and it is what leaves the view.
+    expect(wrapper.find(".starred-toggle").exists()).toBe(true);
+  });
+
+  it("offers the star toggle named for the Starred view it would enter", async () => {
+    const wrapper = render({ starredActive: false, starredReturnLabel: null });
+    const star = wrapper.get(".starred-toggle");
+
+    expect(star.attributes("aria-label")).toBe("Switch to Starred");
+    expect(star.attributes("aria-pressed")).toBe("false");
+
+    await star.trigger("click");
+    expect(wrapper.emitted("toggleStarred")).toHaveLength(1);
+  });
+
+  it("names where the star toggle returns from inside the Starred view", () => {
+    const wrapper = render({ starredActive: true, starredReturnLabel: "News" });
+    const star = wrapper.get(".starred-toggle");
+
+    expect(star.attributes("aria-label")).toBe("Return to News");
+    expect(star.attributes("aria-pressed")).toBe("true");
   });
 });
 
@@ -363,7 +424,15 @@ describe("batch read actions", () => {
 
   it("labels the header action with the unread rows on this page", () => {
     const wrapper = render({ entries: mixedRows() });
-    expect(wrapper.find(".mark-rendered").text()).toBe("Mark 3 read");
+    const mark = wrapper.get(".mark-rendered");
+    // The count is what stays visible; the sentence is the accessible name.
+    expect(mark.text()).toBe("✓3");
+    expect(mark.attributes("aria-label")).toBe(
+      "Mark 3 unread entries on this page as read",
+    );
+    expect(mark.attributes("title")).toBe(
+      "Mark 3 unread entries on this page as read",
+    );
   });
 
   it("marks the rendered page, not the whole selection", async () => {

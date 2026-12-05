@@ -119,7 +119,7 @@ The application SHALL bind `g a` and `g s` as the entire keyboard surface of the
 
 ### Requirement: Existing actions are available as single keys
 
-The application SHALL bind the row and list actions to single keys: `m` SHALL toggle the cursor row between read and unread, `s` SHALL toggle its starred state, `o` SHALL open the entry's original link in the browser, `v` SHALL switch the list between the All and Unread tabs where the filter is offered, `A` SHALL mark every unread row currently rendered read, and `r` SHALL refresh all feeds. Each binding SHALL have exactly the effect of the corresponding existing control, including its effect on unread counts and on the reading pane.
+The application SHALL bind the row and list actions to single keys: `m` SHALL toggle the cursor row between read and unread, `s` SHALL toggle its starred state, `o` SHALL open the entry's original link in the browser, `v` SHALL switch the list between the all-entries and unread-only filters where the filter is offered, `A` SHALL mark every unread row currently rendered read, and `r` SHALL refresh all feeds. Each binding SHALL have exactly the effect of the corresponding existing control, including its effect on unread counts and on the reading pane.
 
 #### Scenario: Toggling read state from the keyboard
 
@@ -139,7 +139,12 @@ The application SHALL bind the row and list actions to single keys: `m` SHALL to
 #### Scenario: Switching the filter
 
 - **WHEN** the reader presses `v` in a feed's list
-- **THEN** the list switches to the other tab, the newly filtered list loads from its newest row, and the sidebar selection stays on that feed
+- **THEN** the list switches to the other filter, the newly filtered list loads from its newest row, and the sidebar selection stays on that feed
+
+#### Scenario: The filter key does nothing in the Starred view
+
+- **WHEN** the reader presses `v` while the Starred view is selected
+- **THEN** the list stays on the Starred view and no new list is loaded
 
 #### Scenario: Marking the current page read
 

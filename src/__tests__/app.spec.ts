@@ -699,8 +699,66 @@ describe("list filter", () => {
 
     expect(list(wrapper).props("view")).toBe("all");
     expect(list(wrapper).props("unreadFilterAvailable")).toBe(false);
-    expect(wrapper.findAll(".view-tabs button"), "no unread tab").toHaveLength(1);
+    // No filter control at all: the Starred view has no read state to filter on.
+    expect(wrapper.find(".filter-toggle").exists()).toBe(false);
+    // The star toggle stays — it is what leaves the view.
+    expect(wrapper.find(".starred-toggle").exists()).toBe(true);
     expect(rows(wrapper).some((r) => r.is_read)).toBe(true);
+  });
+});
+
+/**
+ * The star toggle in the entry list's control row: one activation into the
+ * Starred view, one back to where it left, without the drawer. The selection it
+ * returns to is remembered in memory and checked against what the library still
+ * holds before it is used.
+ */
+describe("starred toggle", () => {
+  it("returns to the feed and the filter it left", async () => {
+    const wrapper = await mountApp({ entries: 30, feeds: 2, view: "all" });
+
+    wrapper.findComponent(Sidebar).vm.$emit("select", { kind: "feed", id: 1 });
+    await flush();
+
+    await wrapper.get(".starred-toggle").trigger("click");
+    await flush();
+
+    expect(wrapper.findComponent(Sidebar).props("selection")).toEqual({ kind: "starred" });
+    // The name offers the way back before the reader needs it.
+    expect(wrapper.get(".starred-toggle").attributes("aria-label")).toBe(
+      "Return to Feed 1",
+    );
+
+    await wrapper.get(".starred-toggle").trigger("click");
+    await flush();
+
+    expect(wrapper.findComponent(Sidebar).props("selection")).toEqual({ kind: "feed", id: 1 });
+    // The filter as it stood when the reader left, not the default they would
+    // have got from picking the feed again.
+    expect(list(wrapper).props("view")).toBe("all");
+    expect(wrapper.get(".starred-toggle").attributes("aria-label")).toBe(
+      "Switch to Starred",
+    );
+  });
+
+  it("returns to All entries when the feed it left was removed", async () => {
+    const wrapper = await mountApp({ entries: 30, feeds: 2 });
+
+    wrapper.findComponent(Sidebar).vm.$emit("select", { kind: "feed", id: 1 });
+    await flush();
+
+    await wrapper.get(".starred-toggle").trigger("click");
+    await flush();
+    expect(wrapper.findComponent(Sidebar).props("selection")).toEqual({ kind: "starred" });
+
+    // The subscription goes while the Starred view is open.
+    wrapper.findComponent(Sidebar).vm.$emit("remove", 1);
+    await flush();
+
+    await wrapper.get(".starred-toggle").trigger("click");
+    await flush();
+
+    expect(wrapper.findComponent(Sidebar).props("selection")).toEqual({ kind: "all" });
   });
 });
 

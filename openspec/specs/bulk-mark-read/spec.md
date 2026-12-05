@@ -51,12 +51,12 @@ The list and row batch actions SHALL be offered when the current list is a singl
 
 #### Scenario: Offered in the global unread view
 
-- **WHEN** the user selects "All entries" and then the Unread tab
+- **WHEN** the user selects "All entries" and then the unread filter
 - **THEN** the list offers both the list batch action and the per-row batch action
 
 #### Scenario: Not offered in the unfiltered All entries view
 
-- **WHEN** the user selects "All entries" and the All tab
+- **WHEN** the user selects "All entries" and the all-entries filter
 - **THEN** neither batch read action is offered
 
 #### Scenario: Not offered in the Starred view

@@ -174,6 +174,48 @@ describe("narrow layout", () => {
     ).toBeGreaterThan(before);
   });
 
+  /**
+   * The bottom bar's own route to Starred: the drawer stays where it is, and
+   * the selection made in the drawer is the one the toggle comes back to.
+   */
+  it("reaches Starred from the bottom bar and returns to the drawer's feed", async () => {
+    const wrapper = await mountApp();
+    const bar = wrapper.get(".list-header");
+
+    // Every control the bar carries on a triage list.
+    expect(bar.find(".nav-toggle").exists()).toBe(true);
+    expect(bar.find(".filter-toggle").exists()).toBe(true);
+    expect(bar.find(".starred-toggle").exists()).toBe(true);
+    expect(bar.find(".mark-rendered").exists()).toBe(true);
+
+    await bar.get(".starred-toggle").trigger("click");
+    await flush();
+
+    expect(sidebar(wrapper).props("selection")).toEqual({ kind: "starred" });
+    // The Starred view has no unread filter and no batch action to offer.
+    expect(wrapper.find(".filter-toggle").exists()).toBe(false);
+    expect(wrapper.find(".mark-rendered").exists()).toBe(false);
+    expect(wrapper.get(".starred-toggle").attributes("aria-label")).toBe(
+      "Return to All entries",
+    );
+
+    // A feed chosen from the drawer is what the toggle is now ready to return to.
+    await wrapper.get(".nav-toggle").trigger("click");
+    sidebar(wrapper).vm.$emit("select", { kind: "feed", id: 1 });
+    await flush();
+    expect(sidebar(wrapper).isVisible()).toBe(false);
+
+    await wrapper.get(".starred-toggle").trigger("click");
+    await flush();
+    expect(wrapper.get(".starred-toggle").attributes("aria-label")).toBe(
+      "Return to Feed 1",
+    );
+
+    await wrapper.get(".starred-toggle").trigger("click");
+    await flush();
+    expect(sidebar(wrapper).props("selection")).toEqual({ kind: "feed", id: 1 });
+  });
+
   it("opens the reading screen on a row tap and returns to the list", async () => {
     const wrapper = await mountApp();
     const row = wrapper.get(".entry");

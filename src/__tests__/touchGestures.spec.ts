@@ -545,7 +545,11 @@ describe("reading pane", () => {
     // while the article stays open.
     await openRow(wrapper, 1);
     const openId = openEntryId(wrapper);
-    await wrapper.findAll(".view-tabs button")[1].trigger("click");
+    // The list is on the all-entries filter; switching it to unread is what
+    // drops the row that opening the entry marked read.
+    list(wrapper).vm.$emit("setView", "all");
+    await flush();
+    await wrapper.get(".filter-toggle").trigger("click");
     await flush();
 
     expect(list(wrapper).props("entries").some((e) => e.id === openId)).toBe(false);

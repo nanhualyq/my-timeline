@@ -251,6 +251,11 @@ export class FakeBackend {
         };
       case "remove_feed": {
         const feedId = args.feedId as number;
+        // Removal takes the subscription with it, not only its entries: the
+        // sidebar's feed list reads this, and so does anything remembering a
+        // selection the reader left behind.
+        const keepFeeds = this.feeds.filter((f) => f.id !== feedId);
+        this.feeds.splice(0, this.feeds.length, ...keepFeeds);
         const keep = this.entries.filter((e) => e.feed_id !== feedId);
         this.entries.splice(0, this.entries.length, ...keep);
         return null;

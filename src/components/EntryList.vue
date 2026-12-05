@@ -14,6 +14,11 @@ const props = defineProps<{
   busy: boolean;
   /** False while the Starred view is selected: that view has no unread filter. */
   unreadFilterAvailable: boolean;
+  /** True while the Starred view is selected, so the star toggle can show it. */
+  starredActive: boolean;
+  /** The selection the star toggle returns to, named for its accessible name.
+   *  Read only while `starredActive`; the container passes null otherwise. */
+  starredReturnLabel: string | null;
   /** Rows loaded so far, for the progress line. */
   viewedCount: number;
   /** Entries matching the current view and scope — not a global total. */
@@ -48,6 +53,8 @@ const emit = defineEmits<{
   /** Touch layout only: a pull at the top of the list refreshes its scope. */
   pullRefresh: [];
   setView: [view: "all" | "unread"];
+  /** Switch to the Starred view, or back to the selection it was left from. */
+  toggleStarred: [];
   loadMore: [];
   /** Mark every unread row the list is showing. */
   markRendered: [];
@@ -315,6 +322,20 @@ const renderedUnread = computed(
   () => props.entries.filter((e) => !e.is_read).length,
 );
 
+/** The filter toggle's name: the action it performs. Which action is offered
+ *  already says which filter is in effect — "Show all entries" can only be
+ *  offered while the unread filter is the one applied. */
+const filterLabel = computed(() =>
+  props.view === "unread" ? "Show all entries" : "Show unread entries only",
+);
+
+/** The star toggle's name: where the next activation takes the reader. */
+const starredLabel = computed(() =>
+  props.starredActive
+    ? `Return to ${props.starredReturnLabel ?? "All entries"}`
+    : "Switch to Starred",
+);
+
 /** A touch row has no star button, so its starred state is carried by a mark.
  *  Where the button exists it already says the same thing — showing both would
  *  state it twice. */
@@ -341,33 +362,53 @@ function plural(count: number, one: string, many: string): string {
       >
         <span aria-hidden="true">&#9776;</span>
       </button>
-      <div class="view-tabs">
-        <button
-          :class="{ active: view === 'all' }"
-          @click="emit('setView', 'all')"
-        >
-          All
-        </button>
+      <!-- Two independent toggles rather than two labelled tabs: the row has to
+           hold them, the Starred control, the batch mark and sync on one line
+           at 320px. Each glyph states the state it is in — the filter dot is
+           filled while unread-only is in effect, the star is drawn whole while
+           the Starred view is shown — and each accessible name states the
+           action, the convention the reading pane's read toggle already uses. -->
+      <div class="view-toggles">
         <button
           v-if="unreadFilterAvailable"
+          type="button"
+          class="filter-toggle"
           :class="{ active: view === 'unread' }"
-          @click="emit('setView', 'unread')"
+          :aria-pressed="view === 'unread'"
+          :title="filterLabel"
+          :aria-label="filterLabel"
+          @click="emit('setView', view === 'unread' ? 'all' : 'unread')"
         >
-          Unread
+          <span aria-hidden="true">{{ view === "unread" ? "●" : "○" }}</span>
+        </button>
+        <button
+          type="button"
+          class="starred-toggle"
+          :class="{ active: starredActive }"
+          :aria-pressed="starredActive"
+          :title="starredLabel"
+          :aria-label="starredLabel"
+          @click="emit('toggleStarred')"
+        >
+          <span aria-hidden="true">{{ starredActive ? "★" : "☆" }}</span>
         </button>
       </div>
       <div class="list-actions">
         <!-- The one-pane layout refreshes by pulling the list instead, so the
              control is not offered there. -->
+        <!-- Icon only, with the busy state off the label: a label that changes
+             text is what made this row wrap. `aria-busy` and the title carry the
+             state the word "Refreshing…" used to. -->
         <button
           v-if="!narrow"
           class="refresh-all"
           :disabled="busy"
-          title="Refresh all feeds"
-          aria-label="Refresh all feeds"
+          :aria-busy="busy"
+          :title="busy ? 'Refreshing…' : 'Refresh all feeds'"
+          :aria-label="busy ? 'Refreshing…' : 'Refresh all feeds'"
           @click="emit('refreshAll')"
         >
-          {{ busy ? "Refreshing…" : "Refresh all" }}
+          <span class="glyph" :class="{ spinning: busy }" aria-hidden="true">⟳</span>
         </button>
         <button
           v-if="batchActionsAvailable"
@@ -377,7 +418,7 @@ function plural(count: number, one: string, many: string): string {
           :aria-label="`Mark ${plural(renderedUnread, 'unread entry', 'unread entries')} on this page as read`"
           @click="emit('markRendered')"
         >
-          Mark {{ renderedUnread }} read
+          <span aria-hidden="true">✓</span>{{ renderedUnread }}
         </button>
         <!-- Syncing is manual only, so the control that starts it lives where
              the reader is. It hides itself when no connection is configured. -->
@@ -542,28 +583,35 @@ function plural(count: number, one: string, many: string): string {
   line-height: 1;
   padding: 0.45rem 0.6rem;
 }
-.view-tabs {
+.view-toggles {
   display: flex;
-  gap: 2px;
+  gap: 4px;
 }
 .list-actions {
   display: flex;
   align-items: center;
   gap: 0.4rem;
 }
-.view-tabs button {
-  border: none;
-  background: transparent;
+/* The two toggles are icon-only, so they draw a box the way every other
+   control in this row does: a bare glyph has no edge to read as a button. */
+.view-toggles button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #ccc;
+  background: #f5f5f5;
   padding: 0.3rem 0.6rem;
   border-radius: 4px;
   cursor: pointer;
+  line-height: 1;
+  font-size: 1rem;
 }
 /* A touch layout has no pointer to hover with, and a tap leaves the
    last-touched row stuck in its hover state on Android. Every hover rule in
    this component is therefore gated, and :active carries the feedback. */
 @media (hover: hover) and (pointer: fine) {
-  .view-tabs button:hover {
-    background: #eef2f7;
+  .view-toggles button:hover:not(.active) {
+    background: #eaeaea;
   }
   .refresh-all:hover:not(:disabled) {
     background: #eaeaea;
@@ -572,22 +620,43 @@ function plural(count: number, one: string, many: string): string {
     background: #e2edff;
   }
 }
-.view-tabs button.active {
+.view-toggles button.active {
   background: #2d7ff9;
+  border-color: #2d7ff9;
   color: #fff;
 }
 .refresh-all {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: 1px solid #ccc;
   background: #f5f5f5;
   padding: 0.3rem 0.6rem;
   border-radius: 4px;
   cursor: pointer;
 }
+/* The state the label used to carry: a spin while a refresh is in flight. */
+.refresh-all .glyph.spinning {
+  animation: refresh-spin 900ms linear infinite;
+}
+@keyframes refresh-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .refresh-all .glyph.spinning {
+    animation: none;
+  }
+}
 .refresh-all:disabled {
   opacity: 0.6;
   cursor: default;
 }
 .mark-rendered {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.1rem;
   border: 1px solid #2d7ff9;
   background: #f2f7ff;
   color: #1d5fc4;

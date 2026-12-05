@@ -82,7 +82,10 @@ onMounted(() => {
     :title="title"
     @click="activate"
   >
-    <span aria-hidden="true">&#8635;</span>
+    <!-- Two arrows, not a circular one: the refresh control in the same row
+         draws a circle, and two matching glyphs a button apart read as one
+         action. The state marks below are the meaning that does not move. -->
+    <span aria-hidden="true">&#8645;</span>
     <!-- One mark, not two: a failure is the more urgent fact, and the pending
          statement rides in the title either way. -->
     <span v-if="failed && configured && !syncing" class="mark failed" aria-hidden="true">!</span>
