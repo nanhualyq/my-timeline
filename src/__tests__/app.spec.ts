@@ -47,6 +47,18 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: async () => undefined }));
 
+const notify = vi.hoisted(() => ({
+  notifyRefreshComplete: vi.fn(async (_newEntries: number) => undefined),
+  requestNotificationPermission: vi.fn(async () => undefined),
+}));
+
+/** The emulator's user agent: a Chrome-based Android WebView. */
+const ANDROID_UA =
+  "Mozilla/5.0 (Linux; Android 16; Medium_Phone_API_37.0) AppleWebKit/537.36 " +
+  "(KHTML, like Gecko) Chrome/145.0.0.0 Mobile Safari/537.36";
+
+vi.mock("../lib/notify", () => notify);
+
 let backend: FakeBackend;
 /** The wrapper the current test mounted, for teardown: a menu panel is drawn
  *  into the document body and would otherwise outlive its test. */
@@ -129,6 +141,8 @@ beforeEach(() => {
   vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
   dialog.confirm.mockClear();
   dialog.confirm.mockResolvedValue(true);
+  notify.notifyRefreshComplete.mockClear();
+  notify.requestNotificationPermission.mockClear();
   // The sentinel sits below the fold: one `loadMore` is one batch.
   stubScrollGeometry(false);
 });
@@ -281,6 +295,76 @@ describe("selection and refresh", () => {
 
     expect(list(wrapper).props("total")).toBe(120);
     expect(rows(wrapper)).toHaveLength(50);
+  });
+});
+
+describe("the completion notification", () => {
+  it("does not notify when the run finishes with the reader focused", async () => {
+    const wrapper = await mountApp({ entries: 12, feeds: 1, view: "all" });
+    backend.defaultRefresh = { new_entries: 12 };
+    // jsdom's document reports itself focused, which is the default case.
+
+    list(wrapper).vm.$emit("refreshAll");
+    await flush();
+
+    expect(backend.countCalls("refresh_feed")).toBe(1);
+    expect(notify.notifyRefreshComplete).not.toHaveBeenCalled();
+  });
+
+  it("notifies with the added count when the reader is not focused", async () => {
+    const wrapper = await mountApp({ entries: 12, feeds: 1, view: "all" });
+    backend.defaultRefresh = { new_entries: 12 };
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+
+    list(wrapper).vm.$emit("refreshAll");
+    await flush();
+
+    expect(notify.notifyRefreshComplete).toHaveBeenCalledTimes(1);
+    expect(notify.notifyRefreshComplete).toHaveBeenCalledWith(12);
+  });
+
+  it("stays silent when the unfocused run added nothing", async () => {
+    const wrapper = await mountApp({ entries: 12, feeds: 1, view: "all" });
+    backend.defaultRefresh = { new_entries: 0 };
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+
+    list(wrapper).vm.$emit("refreshAll");
+    await flush();
+
+    expect(backend.countCalls("refresh_feed")).toBe(1);
+    expect(notify.notifyRefreshComplete).not.toHaveBeenCalled();
+  });
+
+  it("notifies on Android in the background even though hasFocus stays true", async () => {
+    // Measured on the emulator: pressing Home leaves `hasFocus()` true and
+    // only flips the visibility, so a focus-only gate misses this case.
+    const wrapper = await mountApp({ entries: 12, feeds: 1, view: "all" });
+    backend.defaultRefresh = { new_entries: 12 };
+    vi.stubGlobal("navigator", { userAgent: ANDROID_UA });
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+
+    list(wrapper).vm.$emit("refreshAll");
+    await flush();
+
+    expect(notify.notifyRefreshComplete).toHaveBeenCalledTimes(1);
+    expect(notify.notifyRefreshComplete).toHaveBeenCalledWith(12);
+  });
+
+  it("stays silent on Android while visible but not yet focused", async () => {
+    // The other half of the same measurement: a freshly opened Android
+    // activity is visible and unfocused until the first tap — the reader is
+    // looking, so this must not notify either.
+    const wrapper = await mountApp({ entries: 12, feeds: 1, view: "all" });
+    backend.defaultRefresh = { new_entries: 12 };
+    vi.stubGlobal("navigator", { userAgent: ANDROID_UA });
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+
+    list(wrapper).vm.$emit("refreshAll");
+    await flush();
+
+    expect(notify.notifyRefreshComplete).not.toHaveBeenCalled();
   });
 });
 

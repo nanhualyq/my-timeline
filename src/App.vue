@@ -68,6 +68,10 @@ import { createBackStack, type BackStack } from "./lib/back-stack";
 import { installBackHandler } from "./lib/android-back";
 import { isAndroid } from "./lib/platform";
 import {
+  notifyRefreshComplete,
+  requestNotificationPermission,
+} from "./lib/notify";
+import {
   share,
   sharePayload,
   shareSupported,
@@ -1154,6 +1158,22 @@ const refreshRunner = createRefreshRunner({
       }, NOTICE_LINGER_MS);
     }
     if (summary.ok + summary.failed > 0) void reload();
+    // The panel is the report only for a reader looking at the application,
+    // and "looking" is measured differently per platform — both readings were
+    // taken from the running apps, not assumed:
+    //
+    // - A desktop window covered by others stays `visible` but loses focus,
+    //   so desktop needs `hasFocus()`.
+    // - An Android WebView pressed to the background keeps `hasFocus()` true
+    //   and reports only `hidden`, and a freshly opened one is `visible` while
+    //   still unfocused until the first tap — so Android needs the visibility
+    //   and must not read that transient as "away".
+    const looking =
+      document.visibilityState === "visible" &&
+      (isAndroid() || document.hasFocus());
+    if (!looking && summary.newEntries > 0) {
+      void notifyRefreshComplete(summary.newEntries);
+    }
   },
 });
 
@@ -1783,6 +1803,9 @@ onMounted(() => {
       // The default (off) is the safe reading of an unreadable setting.
     });
   startTicking();
+  // The permission dialog belongs in front of a reader who is here, not at
+  // the first run that finishes after they left.
+  void requestNotificationPermission();
   document.addEventListener("keydown", onKeydown);
   document.addEventListener("visibilitychange", onVisibilityChange);
   window.addEventListener("blur", flushOnLeave);

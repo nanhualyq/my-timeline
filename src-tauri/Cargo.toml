@@ -50,6 +50,7 @@ tauri-plugin-share = { path = "plugins/share" }
 # so the same commands work with a desktop path and an Android document
 # reference.
 tauri-plugin-fs = "2"
+tauri-plugin-notification = "2.8.1"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

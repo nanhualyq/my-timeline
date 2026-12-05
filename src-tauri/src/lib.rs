@@ -383,6 +383,9 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
+        // The refresh summary's out-of-window channel: a run that finishes
+        // while the reader is elsewhere reports its added-entry count here.
+        .plugin(tauri_plugin_notification::init())
         // Android's WebView has no `navigator.share`, so the reading screen's
         // share actions reach `Intent.ACTION_SEND` through this one.
         .plugin(tauri_plugin_share::init())
