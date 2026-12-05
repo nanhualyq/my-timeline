@@ -2,9 +2,9 @@
 //! build rather than read from a publisher feed.
 //!
 //! A source is addressed by a URL, `{scheme}://<source>/<path>`, and that URL is
-//! the subscription's whole identity — it is what `feeds.url` stores, what the
-//! sync document pairs read and star marks by, and what OPML would carry if it
-//! could. Three rules follow from that and none of them is decorative:
+//! the subscription's whole identity — it is what `feeds.url` stores and what
+//! the sync document pairs read and star marks by. Three rules follow from that
+//! and none of them is decorative:
 //!
 //! * **The URL carries no parameters.** A variant of a source is a path
 //!   (`timeline://bbc/zhongwen/trad`), so each variant is a subscription in its
@@ -196,17 +196,6 @@ pub fn resolve(input: &str) -> Result<Resolved, ResolveError> {
     })
 }
 
-/// Whether `url` addresses a custom source at all, claimed by this build or not.
-///
-/// OPML uses this to leave such subscriptions out of an export; a reader cannot
-/// collect them, so writing one into the file would only create a dead
-/// subscription on the other side.
-pub fn is_custom_url(url: &str) -> bool {
-    Url::parse(url.trim())
-        .map(|parsed| parsed.scheme() == SCHEME)
-        .unwrap_or(false)
-}
-
 fn names() -> String {
     SOURCES.iter().map(|s| s.name()).collect::<Vec<_>>().join(", ")
 }
@@ -381,12 +370,6 @@ mod tests {
             resolve("https://fixture.example/rss"),
             Err(ResolveError::NotCustom)
         ));
-    }
-
-    #[test]
-    fn an_unclaimed_custom_url_is_still_recognised_as_one() {
-        assert!(is_custom_url("timeline://example/news"));
-        assert!(!is_custom_url("https://fixture.example/rss"));
     }
 
     #[test]

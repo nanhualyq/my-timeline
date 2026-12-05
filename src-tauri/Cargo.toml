@@ -46,10 +46,10 @@ tauri-plugin-dialog = "2"
 # and this one is small enough (one command, one `Intent.ACTION_SEND`) to own.
 # See `plugins/share/src/lib.rs` for why the Web Share API cannot be used.
 tauri-plugin-share = { path = "plugins/share" }
-# OPML import/export: the frontend reads and writes the picked file, so the
-# same commands work with a desktop path and an Android document reference.
+# Sync-document import/export: the frontend reads and writes the picked file,
+# so the same commands work with a desktop path and an Android document
+# reference.
 tauri-plugin-fs = "2"
-roxmltree = "0.21.2"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

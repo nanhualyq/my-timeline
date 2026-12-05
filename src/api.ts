@@ -220,20 +220,6 @@ export function saveRefreshSettings(settings: RefreshSettings): Promise<void> {
   return invoke("save_refresh_settings", { settings });
 }
 
-export interface ImportOutcome {
-  feeds_added: number;
-  feeds_skipped: number;
-  folders_created: number;
-}
-export interface ExportOutcome {
-  feeds_exported: number;
-  /** Subscriptions this application collects itself. They are not written to
-   * the document, because another reader could not collect them. */
-  sources_skipped: number;
-  /** The rendered document; the frontend writes it where the picker pointed. */
-  xml: string;
-}
-
 export function createFolder(name: string): Promise<Folder> {
   return shared(invoke<Folder>("create_folder", { name }));
 }
@@ -270,16 +256,6 @@ export function setFeedInterval(
   minutes: number,
 ): Promise<void> {
   return shared(invoke("set_feed_interval", { feedId, minutes }));
-}
-
-/** Import OPML text. Merge-only; does not fetch any feed. */
-export function importOpml(xml: string): Promise<ImportOutcome> {
-  return shared(invoke<ImportOutcome>("import_opml", { xml }));
-}
-
-/** Render every subscription as OPML text and report how many were written. */
-export function exportOpml(): Promise<ExportOutcome> {
-  return invoke("export_opml");
 }
 
 // --- Sync document -------------------------------------------------------

@@ -2,7 +2,6 @@ mod db;
 #[cfg(desktop)]
 mod devicon;
 mod fetch;
-mod opml;
 mod reader;
 mod rowdetail;
 mod sanitize;
@@ -113,37 +112,9 @@ fn set_starred(app: tauri::AppHandle, entry_id: i64, is_starred: bool) -> Result
     db::set_starred(&guard, entry_id, is_starred)
 }
 
-/// Import OPML text chosen by the frontend. Content-only: the platform's file
-/// picker hands back a filesystem path on desktop and a document reference on
-/// Android, and only the frontend knows how to turn either into text. Merge-only;
-/// performs no fetching — entries only arrive through a later manual refresh.
-#[tauri::command]
-fn import_opml(app: tauri::AppHandle, xml: String) -> Result<opml::ImportOutcome, String> {
-    let conn = shared_conn(&app)?;
-    let guard = conn.lock().map_err(|e| e.to_string())?;
-    opml::import_opml(&guard, &xml)
-}
-
-/// Render all subscriptions (with folder grouping) as OPML text. The frontend
-/// writes it wherever the platform's file picker pointed. Subscriptions this
-/// application collects itself are not in the document; the outcome says how
-/// many were left out.
-#[tauri::command]
-fn export_opml(app: tauri::AppHandle) -> Result<opml::ExportOutcome, String> {
-    let conn = shared_conn(&app)?;
-    let guard = conn.lock().map_err(|e| e.to_string())?;
-    let exported = opml::export_opml(&guard)?;
-    Ok(opml::ExportOutcome {
-        xml: exported.xml,
-        feeds_exported: exported.feeds_exported,
-        sources_skipped: exported.sources_skipped,
-    })
-}
-
 /// Render the shared library state as sync-document text. The frontend writes it
-/// wherever the platform's file picker pointed, exactly as it does for OPML:
-/// only the frontend can turn a desktop path or an Android document reference
-/// into a file.
+/// wherever the platform's file picker pointed — only the frontend can turn a
+/// desktop path or an Android document reference into a file.
 #[tauri::command]
 fn export_sync_document(app: tauri::AppHandle) -> Result<sync::ExportOutcome, String> {
     let conn = shared_conn(&app)?;
@@ -451,8 +422,6 @@ pub fn run() {
             mark_read_many,
             mark_scope_read,
             set_starred,
-            import_opml,
-            export_opml,
             export_sync_document,
             import_sync_document,
             load_sync_config,

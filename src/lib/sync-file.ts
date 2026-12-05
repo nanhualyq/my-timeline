@@ -3,10 +3,10 @@ import { readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
 import { isAndroid } from "./platform";
 
 /**
- * The platform-specific half of sync-document interchange, shaped exactly like
- * `opml-file.ts`: a picked file is not always a filesystem path, and the two
- * platforms converge on the same two steps — ask the picker, then read or write
- * through the reference it returned. The Rust side only ever sees text.
+ * The platform-specific half of sync-document interchange: a picked file is not
+ * always a filesystem path, and the two platforms converge on the same two
+ * steps — ask the picker, then read or write through the reference it returned.
+ * The Rust side only ever sees text.
  */
 
 const SYNC_FILTER = { name: "Sync document", extensions: ["json"] };

@@ -1,10 +1,4 @@
-# opml-interchange Specification
-
-## Purpose
-
-Lets users migrate subscriptions to and from other RSS readers by importing and exporting subscriptions and folder structure in the standard OPML format.
-
-## Requirements
+## REMOVED Requirements
 
 ### Requirement: User can import an OPML file
 
@@ -45,6 +39,10 @@ The system SHALL let the user choose an `.opml` file and import it: top-level an
 - **WHEN** the reference the picker returns cannot be opened or read
 - **THEN** no folders or feeds are created and the user sees an error message naming the file
 
+**Reason**: OPML interchange is no longer wanted; the sync document is this application's portable exchange format, and a second interchange path costs code, tests, and spec surface without serving a user need.
+
+**Migration**: Move subscriptions between installations with Import Sync Document / Export Sync Document in the Settings dialog. Feeds and folders previously imported from OPML are ordinary records and stay in place — removing the feature changes no stored data. There is no in-app replacement for reading a foreign OPML file produced by another reader.
+
 ### Requirement: Import merges with existing subscriptions
 
 Import SHALL be merge-only: a feed whose URL is already subscribed SHALL be skipped, keeping its existing folder assignment and entries; feeds already present SHALL NOT be duplicated or re-created.
@@ -54,6 +52,10 @@ Import SHALL be merge-only: a feed whose URL is already subscribed SHALL be skip
 - **WHEN** the user imports an OPML file containing a URL already subscribed under folder "A", and the file lists it under folder "B"
 - **THEN** the existing subscription remains in folder "A", no duplicate feed is created, and the import reports it as skipped
 
+**Reason**: This requirement governs OPML import only; OPML interchange is being removed as a whole.
+
+**Migration**: The sync document's own merge rules (see the sync-document capability) govern exchange between installations; no OPML-specific merge behavior remains.
+
 ### Requirement: Import does not trigger fetching
 
 Import SHALL only create folder and feed records. It SHALL NOT fetch any feed; entries arrive only through a subsequent manual refresh.
@@ -62,6 +64,10 @@ Import SHALL only create folder and feed records. It SHALL NOT fetch any feed; e
 
 - **WHEN** an import adds three feeds to an empty subscription set
 - **THEN** the three feeds appear in the sidebar with zero entries until the user refreshes
+
+**Reason**: This requirement governs OPML import only; OPML interchange is being removed as a whole.
+
+**Migration**: The no-fetch guarantee for the remaining exchange path is stated by the sync-document capability.
 
 ### Requirement: User can export an OPML file
 
@@ -97,3 +103,6 @@ The system SHALL let the user export their feed subscriptions as an `.opml` file
 - **WHEN** the destination the picker returns cannot be written
 - **THEN** the user sees an error message naming the destination and the subscriptions are unchanged
 
+**Reason**: OPML interchange is no longer wanted; export moves to the sync document, which is this application's own format and carries the same folder grouping.
+
+**Migration**: Use Export Sync Document in the Settings dialog. Note the difference: the sync document is meant to be read back by this application, not by third-party readers, so a file another RSS reader can consume is no longer produced.

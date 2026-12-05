@@ -10,9 +10,7 @@ import {
 import {
   addFeed,
   createFolder,
-  exportOpml,
   exportSyncDocument,
-  importOpml,
   importSyncDocument,
   loadRefreshSettings,
   listSourceUrls,
@@ -28,11 +26,6 @@ import type {
   SyncStatus,
 } from "../api";
 import { blockKeyboard } from "../lib/keyboard-blocks";
-import {
-  pickOpmlDestination,
-  pickOpmlText,
-  writeOpmlText,
-} from "../lib/opml-file";
 import {
   pickSyncDestination,
   pickSyncText,
@@ -55,7 +48,7 @@ const emit = defineEmits<{
   schedule: [settings: RefreshSettings];
 }>();
 
-/** Success/outcome messages (add feed, folder created, OPML summaries). */
+/** Success/outcome messages (add feed, folder created, sync summaries). */
 const notice = ref<string | null>(null);
 
 // --- Automatic updating ----------------------------------------------------
@@ -153,47 +146,6 @@ async function submitFolder() {
     folderError.value = String(e);
   } finally {
     folderBusy.value = false;
-  }
-}
-
-// --- OPML import/export (alert() replaced by the inline notice) ---
-const opmlError = ref<string | null>(null);
-
-async function doImport() {
-  opmlError.value = null;
-  notice.value = null;
-  try {
-    // The picker returns a path on desktop and a document reference on
-    // Android; reading through it is the same call either way.
-    const xml = await pickOpmlText();
-    if (xml === null) return;
-    const outcome = await importOpml(xml);
-    notice.value =
-      `Import complete: ${outcome.feeds_added} added, ` +
-      `${outcome.feeds_skipped} skipped, ` +
-      `${outcome.folders_created} folder(s) created`;
-    emit("changed");
-  } catch (e) {
-    opmlError.value = String(e);
-  }
-}
-
-async function doExport() {
-  opmlError.value = null;
-  notice.value = null;
-  try {
-    const destination = await pickOpmlDestination();
-    if (!destination) return;
-    const outcome = await exportOpml();
-    await writeOpmlText(destination, outcome.xml);
-    // A collected subscription cannot travel to another reader, so the file is
-    // smaller than the library. Say so, or the file looks like it lost rows.
-    const omitted = outcome.sources_skipped
-      ? `; ${outcome.sources_skipped} source(s) kept in this app`
-      : "";
-    notice.value = `Exported ${outcome.feeds_exported} feeds${omitted}`;
-  } catch (e) {
-    opmlError.value = String(e);
   }
 }
 
@@ -430,29 +382,6 @@ onBeforeUnmount(() => {
         </section>
 
         <section class="section">
-          <h3 class="section-title">OPML</h3>
-          <div class="row opml">
-            <button
-              type="button"
-              :disabled="busy"
-              title="Import subscriptions from an OPML file"
-              @click="doImport"
-            >
-              Import OPML
-            </button>
-            <button
-              type="button"
-              :disabled="busy"
-              title="Export all subscriptions to an OPML file"
-              @click="doExport"
-            >
-              Export OPML
-            </button>
-          </div>
-          <p v-if="opmlError" class="dialog-error">{{ opmlError }}</p>
-        </section>
-
-        <section class="section">
           <h3 class="section-title">Sync</h3>
           <div class="row sync">
             <button
@@ -629,9 +558,6 @@ onBeforeUnmount(() => {
   background: #f5f5f5;
   cursor: pointer;
   font-size: 0.85rem;
-}
-.row.opml button {
-  flex: 1;
 }
 .row button:disabled {
   opacity: 0.6;

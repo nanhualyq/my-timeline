@@ -2,28 +2,23 @@
 
 ## Purpose
 
-Gathers infrequent subscription-management actions — adding a feed, creating a folder, OPML import/export, sync-document import/export, and WebDAV sync — into a single Settings dialog opened from one sidebar entry, so the sidebar's first screen stays dedicated to navigation.
+Gathers infrequent subscription-management actions — adding a feed, creating a folder, sync-document import/export, and WebDAV sync — into a single Settings dialog opened from one sidebar entry, so the sidebar's first screen stays dedicated to navigation.
 
 ## Requirements
 
-### Requirement: Settings dialog hosts infrequent subscription-management actions
+### Requirement: Settings dialog hosts subscription-management actions
 
-The system SHALL provide a Settings dialog containing an add-feed-by-URL input, a create-folder action, OPML import and export actions, sync-document import and export actions, and a WebDAV sync section with the connection settings, the last sync status, and a "Sync now" action. Each action SHALL retain the behavior required by its own capability (adding a feed, creating a folder, OPML import/export, sync-document import/export, WebDAV sync), and every validation error and outcome message for these actions SHALL be visible while the Settings dialog is open.
+The system SHALL provide a Settings dialog containing an add-feed-by-URL input, a create-folder action, sync-document import and export actions, and a WebDAV sync section with the connection settings, the last sync status, and a "Sync now" action. Each action SHALL retain the behavior required by its own capability (adding a feed, creating a folder, sync-document import/export, WebDAV sync), and every validation error and outcome message for these actions SHALL be visible while the Settings dialog is open. The dialog SHALL NOT offer OPML import or export.
 
 #### Scenario: Opening settings reveals the management actions
 
 - **WHEN** the user opens the Settings dialog
-- **THEN** it shows a feed URL input, a folder-name input, Import OPML / Export OPML controls, Import Sync Document / Export Sync Document controls, and a sync section with the server URL, remote path, username, password, certificate toggle, last-sync status, and a "Sync now" button
+- **THEN** it shows a feed URL input, a folder-name input, Import Sync Document / Export Sync Document controls, and a sync section with the server URL, remote path, username, password, certificate toggle, last-sync status, and a "Sync now" button
 
 #### Scenario: Adding a feed from the Settings dialog
 
 - **WHEN** the user enters a valid feed URL in the Settings dialog and submits it
 - **THEN** a success or error message is shown inside the dialog and, on success, the new feed appears in the sidebar
-
-#### Scenario: Import summary is reported in the Settings dialog
-
-- **WHEN** the user imports an OPML file from the Settings dialog
-- **THEN** the import summary (feeds added, feeds skipped, folders created) is shown in the dialog, and the imported feeds and folders appear in the sidebar
 
 #### Scenario: Creating a folder from the Settings dialog
 
@@ -65,6 +60,11 @@ The system SHALL provide a Settings dialog containing an add-feed-by-URL input, 
 - **WHEN** the Settings dialog is open and the user presses Escape or clicks the overlay
 - **THEN** the dialog closes and the current selection and data are unchanged
 
+#### Scenario: No OPML controls are offered
+
+- **WHEN** the user inspects the Settings dialog
+- **THEN** it offers no Import OPML or Export OPML control
+
 ### Requirement: Single settings entry point in the sidebar
 
 The system SHALL expose exactly one settings control in the sidebar, and activating it SHALL open the Settings dialog. The dialog SHALL be dismissible via the Escape key and via clicking the overlay, and opening or closing it SHALL NOT alter the current selection or any feed, folder, or entry data.
@@ -81,12 +81,12 @@ The system SHALL expose exactly one settings control in the sidebar, and activat
 
 ### Requirement: Sidebar first screen is dedicated to navigation
 
-The sidebar SHALL NOT display an add-feed URL form, OPML import/export buttons, or a new-folder button in its body. Below the settings control, the sidebar's first screen SHALL begin with the global views (All entries, Starred), followed by the folders and feeds list, and the "Folders" group header SHALL carry no action control.
+The sidebar SHALL NOT display an add-feed URL form or a new-folder button in its body. Below the settings control, the sidebar's first screen SHALL begin with the global views (All entries, Starred), followed by the folders and feeds list, and the "Folders" group header SHALL carry no action control.
 
 #### Scenario: First screen shows navigation only
 
 - **WHEN** the sidebar is displayed
-- **THEN** it shows the settings control, the global views, and the folders/feeds list, with no add-feed input, no OPML buttons, and no "+" button on the Folders header
+- **THEN** it shows the settings control, the global views, and the folders/feeds list, with no add-feed input and no "+" button on the Folders header
 
 #### Scenario: Add feed remains reachable
 
