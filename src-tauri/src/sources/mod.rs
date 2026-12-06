@@ -34,6 +34,7 @@ pub mod caixin;
 pub mod douban;
 pub mod dxy;
 pub mod fitgirl;
+pub mod gold;
 
 /// The scheme a custom-source subscription's URL begins with.
 pub const SCHEME: &str = "timeline";
@@ -74,6 +75,7 @@ static CAIXIN: caixin::Caixin = caixin::Caixin;
 static DOUBAN: douban::Douban = douban::Douban;
 static DXY: dxy::Dxy = dxy::Dxy;
 static FITGIRL: fitgirl::FitGirl = fitgirl::FitGirl;
+static GOLD: gold::Gold = gold::Gold;
 
 // The tests need a subscription that exists without an upstream: every real
 // source is network-backed, and a test that reached the internet is a test that
@@ -82,9 +84,9 @@ static FITGIRL: fitgirl::FitGirl = fitgirl::FitGirl;
 #[cfg(test)]
 static FIXTURE: fixture::Fixture = fixture::Fixture;
 #[cfg(not(test))]
-static SOURCES: &[&dyn Source] = &[&BBC, &CAIXIN, &DOUBAN, &DXY, &FITGIRL];
+static SOURCES: &[&dyn Source] = &[&BBC, &CAIXIN, &DOUBAN, &DXY, &FITGIRL, &GOLD];
 #[cfg(test)]
-static SOURCES: &[&dyn Source] = &[&BBC, &CAIXIN, &DOUBAN, &DXY, &FITGIRL, &FIXTURE];
+static SOURCES: &[&dyn Source] = &[&BBC, &CAIXIN, &DOUBAN, &DXY, &FITGIRL, &GOLD, &FIXTURE];
 
 #[cfg(test)]
 pub mod fixture {
@@ -316,6 +318,26 @@ mod tests {
     }
 
     #[test]
+    fn a_gold_price_url_resolves_to_its_canonical_form() {
+        let resolved = resolve("timeline://gold-price/new").unwrap();
+        assert_eq!(resolved.source.name(), "gold-price");
+        assert_eq!(resolved.url, "timeline://gold-price/new");
+
+        let shouting = resolve("timeline://GOLD-PRICE/NEW").unwrap();
+        assert_eq!(shouting.url, resolved.url);
+    }
+
+    #[test]
+    fn the_gold_price_offer_is_the_url_it_resolves_to() {
+        let offers: Vec<_> = suggestions()
+            .into_iter()
+            .filter(|url| url.contains("gold-price"))
+            .collect();
+        assert_eq!(offers, vec!["timeline://gold-price/new"]);
+        assert_eq!(resolve(&offers[0]).unwrap().url, offers[0]);
+    }
+
+    #[test]
     fn the_fitgirl_offer_is_the_url_it_resolves_to() {
         let offers: Vec<_> = suggestions()
             .into_iter()
@@ -353,7 +375,7 @@ mod tests {
     #[test]
     fn the_unknown_source_error_names_every_source_this_build_has() {
         let message = rejection("timeline://example/news");
-        for name in ["bbc", "caixin", "douban", "dxy", "fitgirl"] {
+        for name in ["bbc", "caixin", "douban", "dxy", "fitgirl", "gold-price"] {
             assert!(message.contains(name), "{message}");
         }
     }

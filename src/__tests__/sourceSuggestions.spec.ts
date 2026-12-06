@@ -21,6 +21,7 @@ const PROVIDED = [
   "timeline://bbc/zhongwen/simp",
   "timeline://bbc/zhongwen/trad",
   "timeline://douban/movie_hot",
+  "timeline://gold-price/new",
 ];
 
 interface Call {
