@@ -14,13 +14,16 @@ import {
   importSyncDocument,
   loadRefreshSettings,
   listSourceUrls,
+  loadRetention,
   loadSyncConfig,
   saveRefreshSettings,
+  saveRetention,
   saveSyncConfig,
   testSyncConnection,
 } from "../api";
 import type {
   RefreshSettings,
+  RetentionSetting,
   SyncConfig,
   SyncImportSummary,
   SyncStatus,
@@ -83,6 +86,31 @@ async function persistSchedule(next: RefreshSettings) {
 function setScheduleEnabled(event: Event) {
   const enabled = (event.target as HTMLInputElement).checked;
   void persistSchedule({ ...schedule.value, enabled });
+}
+
+// --- Retention -------------------------------------------------------------
+// Device-local like the schedule, and saved the moment a choice changes. The
+// default shown before anything is saved is the backend's default (one year),
+// so the dialog can never promise a window the cleanup would not apply.
+const RETENTION_CHOICES: { value: RetentionSetting; label: string }[] = [
+  { value: "days90", label: "90 days" },
+  { value: "days365", label: "1 year" },
+  { value: "never", label: "Never" },
+];
+const retention = ref<RetentionSetting>("days365");
+const retentionError = ref<string | null>(null);
+
+async function setRetention(next: RetentionSetting) {
+  const previous = retention.value;
+  retention.value = next;
+  retentionError.value = null;
+  try {
+    await saveRetention(next);
+  } catch (e) {
+    // A refused save leaves the control showing what is actually stored.
+    retention.value = previous;
+    retentionError.value = String(e);
+  }
 }
 
 /** Read-only: the check itself runs in the application, and the dialog reports
@@ -328,6 +356,16 @@ onMounted(() => {
     .catch((e) => {
       scheduleError.value = String(e);
     });
+  void loadRetention()
+    .then((saved) => {
+      // The default (one year) is the safe reading of an unreadable setting.
+      if (saved === "days90" || saved === "days365" || saved === "never") {
+        retention.value = saved;
+      }
+    })
+    .catch(() => {
+      retention.value = "days365";
+    });
 });
 onBeforeUnmount(() => {
   document.removeEventListener("keydown", onKey);
@@ -421,6 +459,32 @@ onBeforeUnmount(() => {
             interval. Set it from that subscription's edit dialog.
           </p>
           <p v-if="scheduleError" class="dialog-error">{{ scheduleError }}</p>
+        </section>
+
+        <section class="section">
+          <h3 class="section-title">Retention</h3>
+          <label
+            v-for="choice in RETENTION_CHOICES"
+            :key="choice.value"
+            class="schedule-switch"
+          >
+            <input
+              type="radio"
+              name="retention"
+              :value="choice.value"
+              :checked="retention === choice.value"
+              :disabled="busy"
+              @change="setRetention(choice.value)"
+            />
+            <span>{{ choice.label }}</span>
+          </label>
+          <p class="schedule-hint">
+            Entries older than the chosen window are removed automatically.
+            Starred entries are never removed.
+          </p>
+          <p v-if="retentionError" class="dialog-error">
+            {{ retentionError }}
+          </p>
         </section>
 
         <section class="section">

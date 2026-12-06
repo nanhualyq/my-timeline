@@ -289,7 +289,15 @@ pub fn store_feed(conn: &Connection, url: &str, parsed: &ParsedFeed) -> Result<S
     let feed_id = db::insert_or_update_feed(&tx, url, &parsed.title, parsed.site_url.as_deref())
         .map_err(|e| e.to_string())?;
     let before = db::count_feed_entries(&tx, feed_id).map_err(|e| e.to_string())?;
+    let window = db::load_retention(&tx)?.window_days();
     for e in &parsed.entries {
+        // The write side of the retention window: an over-age item is left
+        // out here rather than pruned later, so a feed whose payload still
+        // carries old items cannot reintroduce rows a cleanup removed. With
+        // retention off, nothing is refused.
+        if window.is_some_and(|days| db::entry_over_window(e.published_at.as_deref(), days)) {
+            continue;
+        }
         db::upsert_entry(
             &tx,
             feed_id,
@@ -839,5 +847,102 @@ mod tests {
 
         let error = Same;
         assert_eq!(describe(&error), "same text");
+    }
+
+    /// One item far outside any window and one just inside — the shape an
+    /// archive-carrying feed presents on every fetch.
+    fn retention_fixture(now: chrono::DateTime<Utc>) -> String {
+        let old = chrono::DateTime::parse_from_rfc3339("2021-01-01T00:00:00+00:00").unwrap();
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Retention Feed</title>
+    <link>https://fixture.example/</link>
+    <item>
+      <title>Old post</title>
+      <link>https://fixture.example/old</link>
+      <guid isPermaLink="false">old-1</guid>
+      <pubDate>{}</pubDate>
+      <description>old body</description>
+    </item>
+    <item>
+      <title>Fresh post</title>
+      <link>https://fixture.example/fresh</link>
+      <guid isPermaLink="false">fresh-1</guid>
+      <pubDate>{}</pubDate>
+      <description>fresh body</description>
+    </item>
+  </channel>
+</rss>"#,
+            old.format("%a, %d %b %Y %H:%M:%S +00:00"),
+            now.format("%a, %d %b %Y %H:%M:%S +00:00")
+        )
+    }
+
+    #[test]
+    fn the_floor_refuses_over_age_items_and_stores_the_rest() {
+        let conn = open_memory().unwrap();
+        db::save_retention(&conn, db::RetentionSetting::Days90).unwrap();
+        let parsed = parse_feed(retention_fixture(Utc::now()).as_bytes()).unwrap();
+
+        let stored = store_feed(&conn, "https://fixture.example/rss", &parsed).unwrap();
+
+        assert_eq!(stored.new_entries, 1, "only the in-window item is stored");
+        let guids: Vec<String> = {
+            let mut stmt = conn.prepare("SELECT guid FROM entries ORDER BY guid").unwrap();
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0)).unwrap();
+            rows.collect::<Result<_, _>>().unwrap()
+        };
+        assert_eq!(
+            guids,
+            vec!["fresh-1"],
+            "the over-age item is left out at write time"
+        );
+    }
+
+    #[test]
+    fn retention_off_stores_everything_the_feed_carries() {
+        let conn = open_memory().unwrap();
+        db::save_retention(&conn, db::RetentionSetting::Never).unwrap();
+        let parsed = parse_feed(retention_fixture(Utc::now()).as_bytes()).unwrap();
+
+        let stored = store_feed(&conn, "https://fixture.example/rss", &parsed).unwrap();
+
+        assert_eq!(stored.new_entries, 2, "with retention off nothing is refused");
+    }
+
+    /// The churn the floor exists to stop: a row a cleanup removed, from a
+    /// payload the feed still carries, must not come back on the next fetch.
+    #[test]
+    fn a_pruned_item_does_not_come_back_on_the_next_refresh() {
+        let conn = open_memory().unwrap();
+        db::save_retention(&conn, db::RetentionSetting::Days90).unwrap();
+        let feed =
+            db::insert_or_update_feed(&conn, "https://fixture.example/rss", "R", None).unwrap();
+        // Stored before this build existed — no floor stood in its way then.
+        conn.execute(
+            "INSERT INTO entries (feed_id, guid, title, content_html, published_at, created_at)
+             VALUES (?1, 'old-1', 'Old', '<p>x</p>', '2021-01-01T00:00:00+00:00', datetime('now'))",
+            rusqlite::params![feed],
+        )
+        .unwrap();
+
+        assert_eq!(
+            db::prune_next_batch(&conn).unwrap(),
+            1,
+            "the cleanup removes it"
+        );
+
+        let parsed = parse_feed(retention_fixture(Utc::now()).as_bytes()).unwrap();
+        let stored = store_feed(&conn, "https://fixture.example/rss", &parsed).unwrap();
+
+        assert_eq!(stored.new_entries, 1, "only the fresh item is stored");
+        let old: i64 = conn
+            .query_row("SELECT count(*) FROM entries WHERE guid = 'old-1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(old, 0, "the old item stays gone");
     }
 }

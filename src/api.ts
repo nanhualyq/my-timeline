@@ -106,6 +106,11 @@ export interface RefreshSettings {
   enabled: boolean;
 }
 
+/** How long this installation keeps stored entries. Device-local like the
+ *  refresh schedule: it governs this installation's own rows and never enters
+ *  the sync document. Exactly these three choices, stored as these strings. */
+export type RetentionSetting = "days90" | "days365" | "never";
+
 export type EntryView = "all" | "unread";
 
 /** Aggregate counts for the two global sidebar rows. Both count read and
@@ -218,6 +223,21 @@ export function loadRefreshSettings(): Promise<RefreshSettings> {
 
 export function saveRefreshSettings(settings: RefreshSettings): Promise<void> {
   return invoke("save_refresh_settings", { settings });
+}
+
+export function loadRetention(): Promise<RetentionSetting> {
+  return invoke<RetentionSetting>("load_retention");
+}
+
+export function saveRetention(setting: RetentionSetting): Promise<void> {
+  return invoke("save_retention", { setting });
+}
+
+/** One retention cleanup run, in batches; resolves with the rows removed.
+ *  The refresh scheduler's tick calls this; application startup runs the same
+ *  batches in Rust without asking anyone. */
+export function pruneNow(): Promise<number> {
+  return invoke<number>("prune_now");
 }
 
 export function createFolder(name: string): Promise<Folder> {

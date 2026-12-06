@@ -919,6 +919,154 @@ pub fn save_refresh_settings(conn: &Connection, settings: &RefreshSettings) -> R
     meta_set(conn, REFRESH_SETTINGS_KEY, &text).map_err(|e| e.to_string())
 }
 
+/// How long stored entries are kept. Device-local like the refresh schedule:
+/// it governs this installation's own rows and never enters the sync document
+/// (which carries no entries at all).
+///
+/// Stored as one of exactly these three strings — never as a raw number — so
+/// the dialog offers exactly the three choices the specification names, and a
+/// future build's new choice degrades to the default here rather than being
+/// silently accepted as some other window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RetentionSetting {
+    Days90,
+    Days365,
+    Never,
+}
+
+const RETENTION_KEY: &str = "retention";
+
+impl Default for RetentionSetting {
+    fn default() -> Self {
+        // The specification's default: one year, in force from the first
+        // cleanup on a library that has saved no choice.
+        Self::Days365
+    }
+}
+
+impl RetentionSetting {
+    /// The window in days, or `None` when retention is off.
+    pub fn window_days(&self) -> Option<i64> {
+        match self {
+            Self::Days90 => Some(90),
+            Self::Days365 => Some(365),
+            Self::Never => None,
+        }
+    }
+}
+
+/// The saved retention choice, or the default (one year) when none was saved.
+/// A value this build cannot parse falls back to the default rather than
+/// failing the dialog the reader cannot fix — the same contract as the refresh
+/// schedule above.
+pub fn load_retention(conn: &Connection) -> Result<RetentionSetting, String> {
+    let raw = meta_get(conn, RETENTION_KEY).map_err(|e| e.to_string())?;
+    let Some(raw) = raw else {
+        return Ok(RetentionSetting::default());
+    };
+    Ok(serde_json::from_str(&raw).unwrap_or_default())
+}
+
+pub fn save_retention(conn: &Connection, setting: RetentionSetting) -> Result<(), String> {
+    let text = serde_json::to_string(&setting).map_err(|e| e.to_string())?;
+    meta_set(conn, RETENTION_KEY, &text).map_err(|e| e.to_string())
+}
+
+/// An entry's age as one SQLite expression: publication time when that date
+/// is present and plausible, arrival time otherwise. This is *the* age rule —
+/// the write-side floor and the periodic prune must both derive from it,
+/// because any divergence between them re-creates the delete/insert churn the
+/// floor exists to prevent.
+///
+/// A publication date before 2000-01-01 counts as absent: feeds ship
+/// epoch-era dates, and trusting them would have every entry from such a feed
+/// refused at write time and pruned on the next cleanup, forever. NULL and
+/// unparseable dates fall through to `created_at` the same way. Rows where
+/// neither date exists evaluate to NULL and are kept — deleting on no
+/// evidence would be the wrong direction.
+pub const ENTRY_AGE_EXPR: &str =
+    "datetime(COALESCE(CASE WHEN published_at >= '2000-01-01' THEN published_at END, created_at))";
+
+/// The write-side half of the same rule, for an entry about to be stored:
+/// arrival time is `now` for a fresh row, so only a plausible publication
+/// date older than the window can refuse an entry. Mirrors `ENTRY_AGE_EXPR`
+/// — the two are checked against the same dates in one test, because a
+/// drift between them is exactly the churn loop the floor exists to stop.
+pub fn entry_over_window(published_at: Option<&str>, window_days: i64) -> bool {
+    let Some(published) = published_at else {
+        return false;
+    };
+    let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(published) else {
+        return false;
+    };
+    let Some(minimum) = chrono::NaiveDate::from_ymd_opt(2000, 1, 1) else {
+        return false;
+    };
+    if parsed.date_naive() < minimum {
+        return false;
+    }
+    parsed < Utc::now() - chrono::Duration::days(window_days)
+}
+
+/// How many entries one cleanup batch removes. Bounded because the connection
+/// is shared with every UI command: a single transaction over a first
+/// cleanup's tens of thousands of rows would hold it for the whole run, and
+/// the specification requires the list and counts to stay usable while
+/// removal proceeds.
+pub const PRUNE_BATCH: i64 = 500;
+
+/// One bounded batch of the cleanup: over-age, unstarred entries, deleted
+/// together. Starred entries are never candidates — a deleted starred entry
+/// would be re-materialized as an empty placeholder by its surviving mark
+/// (`materialize_waiting_stars`), so deleting it would only flash it back.
+///
+/// Reads the saved window per batch rather than taking it as an argument, so
+/// a narrowed setting applies to the very next batch with no restart and no
+/// cached window anywhere.
+pub fn prune_next_batch(conn: &Connection) -> Result<usize, String> {
+    let Some(days) = load_retention(conn)?.window_days() else {
+        return Ok(0);
+    };
+    let ids: Vec<i64> = {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT id FROM entries
+                 WHERE is_starred = 0 AND {ENTRY_AGE_EXPR} < datetime('now', ?1)
+                 LIMIT ?2"
+            ))
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![format!("-{days} days"), PRUNE_BATCH], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<i64>, _>>().map_err(|e| e.to_string())?
+    };
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    conn.execute(
+        &format!("DELETE FROM entries WHERE id IN ({placeholders})"),
+        rusqlite::params_from_iter(ids.iter()),
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// The full cleanup: repeats batches until fewer than a batch comes back.
+/// With retention set to "never" the first batch reports zero and nothing is
+/// deleted at all.
+pub fn prune_with_retention(conn: &Connection) -> Result<usize, String> {
+    let mut total = 0usize;
+    loop {
+        let deleted = prune_next_batch(conn)?;
+        total += deleted;
+        if deleted < PRUNE_BATCH as usize {
+            break;
+        }
+    }
+    Ok(total)
+}
+
 /// Per-remote records are keyed by the resolved document URL, not by "the
 /// connection": a reader who points the settings at a different document must
 /// not inherit the previous one's version, or the first sync against the new
@@ -2998,6 +3146,253 @@ mod tests {
         save_refresh_settings(&conn, &wanted).unwrap();
 
         assert_eq!(load_refresh_settings(&conn).unwrap(), wanted);
+    }
+
+    #[test]
+    fn retention_round_trips_and_defaults_to_one_year() {
+        let conn = open_memory().unwrap();
+
+        // Nothing saved yet: the default is one year, in force from the very
+        // first cleanup.
+        assert_eq!(load_retention(&conn).unwrap(), RetentionSetting::Days365);
+        assert_eq!(load_retention(&conn).unwrap().window_days(), Some(365));
+
+        for setting in [
+            RetentionSetting::Days90,
+            RetentionSetting::Days365,
+            RetentionSetting::Never,
+        ] {
+            save_retention(&conn, setting).unwrap();
+            assert_eq!(load_retention(&conn).unwrap(), setting);
+        }
+        assert_eq!(
+            load_retention(&conn).unwrap().window_days(),
+            None,
+            "never means no window"
+        );
+
+        // A value this build cannot parse — another build's choice, or a
+        // differently shaped record — falls back to the default rather than
+        // failing the dialog the reader cannot fix.
+        meta_set(&conn, RETENTION_KEY, "\"days180\"").unwrap();
+        assert_eq!(load_retention(&conn).unwrap(), RetentionSetting::Days365);
+        meta_set(&conn, RETENTION_KEY, "{\"days\":90}").unwrap();
+        assert_eq!(load_retention(&conn).unwrap(), RetentionSetting::Days365);
+    }
+
+    /// The age rule on both sides — the SQL expression the prune uses and the
+    /// Rust floor the store path uses — judged against the same dates. A
+    /// divergence here is the delete/insert churn loop.
+    #[test]
+    fn the_age_rule_counts_arrival_when_the_date_says_nothing() {
+        let conn = open_memory().unwrap();
+        let feed = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let now = Utc::now();
+        let recent = now.to_rfc3339();
+        let old = (now - chrono::Duration::days(400)).to_rfc3339();
+        conn.execute(
+            "INSERT INTO entries (feed_id, guid, title, content_html, published_at, created_at)
+             VALUES (?1, 'no-date', 't', '<p>x</p>', NULL, datetime('now')),
+                    (?1, 'epoch', 't', '<p>x</p>', '1970-01-01T00:00:00+00:00', datetime('now')),
+                    (?1, 'old', 't', '<p>x</p>', ?2, datetime('now')),
+                    (?1, 'recent', 't', '<p>x</p>', ?3, datetime('now')),
+                    (?1, 'stale-arrival', 't', '<p>x</p>', NULL, datetime('now', '-400 days'))",
+            params![feed, old, recent],
+        )
+        .unwrap();
+
+        // SQL side: only a plausible old publication date, or a row that
+        // arrived long ago with no date of its own, is over the window.
+        let over: Vec<String> = {
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT guid FROM entries
+                     WHERE {ENTRY_AGE_EXPR} < datetime('now', '-365 days')
+                     ORDER BY guid"
+                ))
+                .unwrap();
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0)).unwrap();
+            rows.collect::<Result<_, _>>()
+        }
+        .unwrap();
+        assert_eq!(over, vec!["old", "stale-arrival"]);
+
+        // Rust side: the floor a fresh insert would apply — arrival is `now`,
+        // so only the plausible old date refuses.
+        assert!(!entry_over_window(None, 365), "no date: arrival counts");
+        assert!(
+            !entry_over_window(Some("1970-01-01T00:00:00+00:00"), 365),
+            "epoch date: arrival counts"
+        );
+        assert!(entry_over_window(Some(&old), 365), "plausible old date: refused");
+        assert!(!entry_over_window(Some(&recent), 365), "recent date: kept");
+    }
+
+    /// One row per batch-boundary shape: a starred entry, an unstarred one
+    /// too new to go, and more over-age rows than one batch holds.
+    fn library_with_cleanup_candidates(conn: &Connection) -> (usize, &'static str) {
+        save_retention(conn, RetentionSetting::Days90).unwrap();
+        let feed = insert_or_update_feed(conn, "https://a.example/feed", "A", None).unwrap();
+        let old = (Utc::now() - chrono::Duration::days(400)).to_rfc3339();
+        let recent = Utc::now().to_rfc3339();
+        let mut over_age = 0usize;
+        for index in 0..(PRUNE_BATCH + 20) {
+            conn.execute(
+                "INSERT INTO entries (feed_id, guid, title, content_html, published_at, created_at)
+                 VALUES (?1, ?2, 't', '<p>x</p>', ?3, datetime('now'))",
+                params![feed, format!("row-{index}"), old],
+            )
+            .unwrap();
+            over_age += 1;
+        }
+        // The star that must survive, and a young row that must too.
+        conn.execute(
+            "UPDATE entries SET is_starred = 1 WHERE guid = 'row-7'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO entries (feed_id, guid, title, content_html, published_at, created_at)
+             VALUES (?1, 'young', 't', '<p>x</p>', ?2, datetime('now'))",
+            params![feed, recent],
+        )
+        .unwrap();
+        (over_age, "row-7")
+    }
+
+    #[test]
+    fn the_cleanup_keeps_starred_entries_and_empties_the_rest_across_batches() {
+        let conn = open_memory().unwrap();
+        let (over_age, starred) = library_with_cleanup_candidates(&conn);
+
+        // Repeated calls, as the tick and the startup loop drive it: batches
+        // of PRUNE_BATCH until an empty batch reports completion.
+        let mut deleted = 0usize;
+        let mut non_empty_batches = 0usize;
+        loop {
+            let n = prune_next_batch(&conn).unwrap();
+            if n > 0 {
+                non_empty_batches += 1;
+            }
+            deleted += n;
+            if n == 0 {
+                break;
+            }
+        }
+
+        assert_eq!(
+            deleted,
+            over_age - 1,
+            "every over-age row except the starred one"
+        );
+        assert!(
+            non_empty_batches >= 2,
+            "a library larger than one batch takes repeated calls"
+        );
+        let remaining: Vec<String> = {
+            let mut stmt = conn.prepare("SELECT guid FROM entries ORDER BY guid").unwrap();
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0)).unwrap();
+            rows.collect::<Result<_, _>>()
+        }
+        .unwrap();
+        assert_eq!(remaining, vec![starred, "young"]);
+    }
+
+    #[test]
+    fn never_deletes_nothing() {
+        let conn = open_memory().unwrap();
+        library_with_cleanup_candidates(&conn);
+        save_retention(&conn, RetentionSetting::Never).unwrap();
+
+        assert_eq!(prune_with_retention(&conn).unwrap(), 0);
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM entries", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count as i64, PRUNE_BATCH + 21, "every row is still there");
+    }
+
+    /// The floor a fresh insert applies and the cleanup an existing library
+    /// gets must give the same verdict for the same date: a verdict split
+    /// between them is either data the reader asked to keep disappearing or
+    /// the delete/insert churn loop.
+    #[test]
+    fn the_floor_and_the_cleanup_give_the_same_verdict() {
+        let conn = open_memory().unwrap();
+        save_retention(&conn, RetentionSetting::Days365).unwrap();
+        let feed = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let old = (Utc::now() - chrono::Duration::days(400)).to_rfc3339();
+        let recent = Utc::now().to_rfc3339();
+
+        let cases = [
+            ("no-date", None, false),
+            ("epoch", Some("1970-01-01T00:00:00+00:00"), false),
+            ("old", Some(old.as_str()), true),
+            ("recent", Some(recent.as_str()), false),
+        ];
+        for (guid, published, _expected) in &cases {
+            conn.execute(
+                "INSERT INTO entries (feed_id, guid, title, content_html, published_at, created_at)
+                 VALUES (?1, ?2, 't', '<p>x</p>', ?3, datetime('now'))",
+                params![feed, guid, published],
+            )
+            .unwrap();
+        }
+
+        // The cleanup's verdict for each row stored at this instant…
+        let deleted: Vec<String> = {
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT guid FROM entries
+                     WHERE is_starred = 0 AND {ENTRY_AGE_EXPR} < datetime('now', '-365 days')
+                     ORDER BY guid"
+                ))
+                .unwrap();
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0)).unwrap();
+            rows.collect::<Result<_, _>>()
+        }
+        .unwrap();
+
+        // …must equal the floor's verdict for the same publication date.
+        let refused: Vec<&str> = cases
+            .iter()
+            .filter(|(_, published, _)| entry_over_window(*published, 365))
+            .map(|(guid, _, _)| *guid)
+            .collect();
+        assert_eq!(deleted, refused, "one verdict, whichever side asks");
+        assert_eq!(deleted, vec!["old"], "the plausible old date is the only one over the window");
+    }
+
+    #[test]
+    fn a_narrowed_window_applies_to_the_next_batch_without_a_restart() {
+        let conn = open_memory().unwrap();
+        save_retention(&conn, RetentionSetting::Days365).unwrap();
+        let feed = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let over_year = (Utc::now() - chrono::Duration::days(400)).to_rfc3339();
+        let over_quarter = (Utc::now() - chrono::Duration::days(200)).to_rfc3339();
+        for (guid, published) in [("year", &over_year), ("quarter", &over_quarter)] {
+            conn.execute(
+                "INSERT INTO entries (feed_id, guid, title, content_html, published_at, created_at)
+                 VALUES (?1, ?2, 't', '<p>x</p>', ?3, datetime('now'))",
+                params![feed, guid, published],
+            )
+            .unwrap();
+        }
+
+        assert_eq!(
+            prune_with_retention(&conn).unwrap(),
+            1,
+            "the one-year window takes only the older row"
+        );
+
+        // The reader narrows the setting on the same live connection: the
+        // window is read fresh per batch, so no restart and no cached window
+        // anywhere stands between the choice and the next cleanup.
+        save_retention(&conn, RetentionSetting::Days90).unwrap();
+        assert_eq!(prune_with_retention(&conn).unwrap(), 1);
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM entries", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "the ninety-day window takes the rest");
     }
 
     /// A build that still stored a library-wide interval wrote one more field.

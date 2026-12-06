@@ -233,6 +233,47 @@ fn save_refresh_settings(
     db::save_refresh_settings(&guard, &settings)
 }
 
+/// How long this installation keeps stored entries. Device-local like the
+/// refresh schedule, and applied from the next cleanup with no restart.
+#[tauri::command]
+fn load_retention(app: tauri::AppHandle) -> Result<db::RetentionSetting, String> {
+    let conn = shared_conn(&app)?;
+    let guard = conn.lock().map_err(|e| e.to_string())?;
+    db::load_retention(&guard)
+}
+
+#[tauri::command]
+fn save_retention(app: tauri::AppHandle, setting: db::RetentionSetting) -> Result<(), String> {
+    let conn = shared_conn(&app)?;
+    let guard = conn.lock().map_err(|e| e.to_string())?;
+    db::save_retention(&guard, setting)
+}
+
+/// One cleanup run for the refresh scheduler's tick. Batches, holding the
+/// shared connection only for each batch, so a first cleanup on an old
+/// library removes thousands of rows without the list, counts, and open
+/// entry waiting on one long transaction. The window is read per batch from
+/// the saved setting, so a narrowed choice applies to the very next batch.
+#[tauri::command]
+async fn prune_now(app: tauri::AppHandle) -> Result<u64, String> {
+    let conn = shared_conn(&app)?;
+    let mut total = 0u64;
+    loop {
+        let deleted = {
+            let guard = conn.lock().map_err(|e| e.to_string())?;
+            db::prune_next_batch(&guard)?
+        };
+        total += deleted as u64;
+        if deleted < db::PRUNE_BATCH as usize {
+            break;
+        }
+        // The connection is free between batches: let the UI's own commands
+        // through before the next one.
+        tokio::task::yield_now().await;
+    }
+    Ok(total)
+}
+
 /// Set or clear a feed's custom display title (`title: null` reverts to the
 /// feed-provided title).
 #[tauri::command]
@@ -401,6 +442,10 @@ pub fn run() {
             // uploaded fingerprint, and status forever (110 KB in the
             // production library). Local only; no server is contacted.
             db::prune_retired_remote_records_for_config(&conn).map_err(|e| e.to_string())?;
+            // The other half of storage hygiene, on every launch: entries
+            // older than the saved window go, starred ones stay. Runs before
+            // any window exists, so nothing UI-side has to trigger it.
+            db::prune_with_retention(&conn).map_err(|e| e.to_string())?;
             app.manage(Arc::new(Mutex::new(conn)) as SharedConn);
             // One sync at a time, decided here rather than by the triggers.
             app.manage(Arc::new(sync::SyncEngine::new()));
@@ -444,7 +489,10 @@ pub fn run() {
             refresh_feed,
             starred_feed_ids,
             load_refresh_settings,
-            save_refresh_settings
+            save_refresh_settings,
+            load_retention,
+            save_retention,
+            prune_now
         ])
         .run(context)
         .expect("error while running tauri application");
@@ -513,6 +561,9 @@ mod tests {
             "set_feed_interval",
             "load_refresh_settings",
             "save_refresh_settings",
+            "load_retention",
+            "save_retention",
+            "prune_now",
             "load_sync_config",
             "save_sync_config",
             "test_sync_connection",
@@ -523,6 +574,19 @@ mod tests {
         ] {
             assert!(handler.contains(command), "{command} is not registered");
         }
+    }
+
+    /// The startup hook is the one cleanup trigger every installation gets —
+    /// sync is manual and the scheduler tick only runs with the schedule — so
+    /// its presence is wiring worth pinning, the same way the handler list
+    /// above is. The behavior itself lives in `prune_with_retention`'s tests.
+    #[test]
+    fn the_startup_hook_runs_the_retention_cleanup() {
+        let source = include_str!("lib.rs");
+        assert!(
+            source.contains("db::prune_with_retention(&conn)"),
+            "setup must run the retention cleanup on every launch"
+        );
     }
 
     #[test]

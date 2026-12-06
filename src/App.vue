@@ -31,6 +31,7 @@ import {
   refreshFeed,
   starredFeedIds,
   loadRefreshSettings,
+  pruneNow,
   removeFeed,
   markReadMany,
   setRead,
@@ -1743,6 +1744,12 @@ function scheduledCheck() {
   if (!refreshSettings.value.enabled) return;
   if (document.visibilityState === "hidden") return;
   lastCheckAt.value = new Date().toISOString();
+  // The retention cleanup rides this schedule rather than a timer of its own:
+  // it runs in batches on the Rust side, so a large first run leaves the list
+  // and counts usable, and a failure is simply retried at the next tick.
+  void pruneNow().catch(() => {
+    // Nothing to report here: the next tick runs it again.
+  });
   void dueRefresh({ kind: "all" });
 }
 

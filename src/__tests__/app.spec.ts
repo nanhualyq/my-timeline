@@ -9,7 +9,7 @@ import UndoBar from "../components/UndoBar.vue";
 import TouchMenu from "../components/TouchMenu.vue";
 import FeedEditDialog from "../components/FeedEditDialog.vue";
 import { nextTick } from "vue";
-import type { EntryListItem } from "../api";
+import { saveRetention, type EntryListItem } from "../api";
 import { NOTICE_LINGER_MS } from "../lib/notice";
 import { syncState } from "../lib/sync-state";
 import { clickMenuItem, clickMenuItemStartingWith, menuItemLabels } from "./menuPanel";
@@ -69,6 +69,8 @@ async function mountApp(
     entries?: number;
     feeds?: number;
     view?: "all" | "unread";
+    /** The library updates on its own, so the schedule's tick is running. */
+    refreshEnabled?: boolean;
     /** A saved WebDAV connection, as the settings dialog would have left it. */
     sync?: {
       url?: string;
@@ -81,6 +83,9 @@ async function mountApp(
   } = {},
 ): Promise<VueWrapper> {
   backend = new FakeBackend(options);
+  if (options.refreshEnabled) {
+    backend.refreshSettings = { enabled: true };
+  }
   if (options.sync) {
     backend.syncConfig = {
       url: options.sync.url ?? "https://dav.example/dav",
@@ -1368,5 +1373,47 @@ describe("unstarring inside the Starred view", () => {
     expect(backend.countCalls("list_entries")).toBe(listsBefore);
     expect(list(wrapper).props("total")).toBe(totalBefore);
     expect(wrapper.findComponent(Sidebar).props("starredCount")).toBe(totalBefore);
+  });
+});
+
+describe("the retention schedule", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("runs the cleanup on the refresh schedule's tick", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await mountApp({ refreshEnabled: true });
+
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(
+      backend.calls.some((c) => c.cmd === "prune_now"),
+      "one tick of the schedule is one cleanup run",
+    ).toBe(true);
+  });
+
+  it("applies a narrowed window at the next tick, after the setting lands", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await mountApp({ refreshEnabled: true });
+
+    await saveRetention("days90");
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    const cmds = backend.calls.map((c) => c.cmd);
+    expect(cmds).toContain("save_retention");
+    expect(
+      cmds.indexOf("prune_now"),
+      "the tick runs after the choice is saved; Rust reads the window fresh per batch",
+    ).toBeGreaterThan(cmds.indexOf("save_retention"));
+  });
+
+  it("leaves the cleanup alone while automatic updating is off", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await mountApp();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(backend.calls.some((c) => c.cmd === "prune_now")).toBe(false);
   });
 });
