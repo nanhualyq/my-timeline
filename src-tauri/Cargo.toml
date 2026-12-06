@@ -51,6 +51,12 @@ tauri-plugin-share = { path = "plugins/share" }
 # reference.
 tauri-plugin-fs = "2"
 tauri-plugin-notification = "2.8.1"
+# Fingerprints the document last uploaded to WebDAV instead of storing its
+# text: the stored comparison value drops from the document's size (~424 KB
+# in the production library) to 32 bytes, with SHA-256's collision odds in
+# the safe direction — a mismatch costs one redundant upload, never a missed
+# one.
+sha2 = "0.10"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

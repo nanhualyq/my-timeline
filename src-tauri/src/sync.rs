@@ -886,7 +886,7 @@ async fn cycle(conn: &crate::reader::SharedConn, target: &webdav::Target) -> Syn
             Ok(etag) => etag,
             Err(e) => return SyncStatus::now(SyncOutcome::Failed, e.to_string()),
         };
-        let uploaded = match db::remote_uploaded_text(&guard, key) {
+        let uploaded = match db::remote_uploaded_fingerprint(&guard, key) {
             Ok(uploaded) => uploaded,
             Err(e) => return SyncStatus::now(SyncOutcome::Failed, e.to_string()),
         };
@@ -949,9 +949,16 @@ async fn cycle(conn: &crate::reader::SharedConn, target: &webdav::Target) -> Syn
 
         // The server already holding this exact text is the same "nothing to
         // send" as having uploaded it a minute ago, so compare against both the
-        // version just read and the one last written.
-        let unchanged = Some(merged.as_str()) == remote.as_deref()
-            || Some(merged.as_str()) == uploaded.as_deref();
+        // version just read and the fingerprint of the one last written.
+        //
+        // A server that has lost the document (creating) must never take the
+        // short-circuit: reporting "nothing changed" while the server holds
+        // nothing would leave the document unrecreated until the render next
+        // differs. The comparison is about a server that demonstrably holds
+        // our document.
+        let unchanged = !creating
+            && (Some(merged.as_str()) == remote.as_deref()
+                || Some(db::fingerprint(&merged)) == uploaded);
 
         if unchanged {
             if let Err(e) = store_remote_state(conn, key, etag.as_deref(), &merged, baseline) {
@@ -1045,7 +1052,10 @@ fn store_remote_state(
     let guard = conn.lock().map_err(|e| e.to_string())?;
     db::set_remote_etag(&guard, key, etag).map_err(|e| e.to_string())?;
     db::set_remote_baseline(&guard, key, Some(baseline)).map_err(|e| e.to_string())?;
-    db::set_remote_uploaded_text(&guard, key, Some(text)).map_err(|e| e.to_string())
+    // The fingerprint, not the text: the stored comparison value stays 32
+    // bytes no matter how large the document grows.
+    db::set_remote_uploaded_fingerprint(&guard, key, Some(&db::fingerprint(text)))
+        .map_err(|e| e.to_string())
 }
 
 /// The last sync's status for the configured connection, for the dialog to show
@@ -1978,6 +1988,106 @@ mod tests {
 
         assert_eq!(status.outcome, SyncOutcome::NothingChanged);
         assert_eq!(stub.put_count(), puts, "nothing needed sending");
+    }
+
+    /// The stored comparison value is the fingerprint, not the document: in
+    /// the production library the full text measured 424 KB against a 32-byte
+    /// hash, and the document keeps growing while the record must not.
+    #[tokio::test]
+    async fn the_uploaded_record_is_stored_as_a_fingerprint() {
+        let stub = Stub::start();
+        let conn = shared(seeded_library());
+        configure(&conn, &stub);
+        let engine = Arc::new(SyncEngine::new());
+        engine.sync(&conn).await.unwrap();
+
+        // Read the raw record, not through the getter — the getter would hash
+        // a legacy value into the same shape and prove nothing about storage.
+        let raw = {
+            let guard = conn.lock().unwrap();
+            db::meta_get(&guard, &format!("sync.uploaded.{}", stub.document_url()))
+                .unwrap()
+                .expect("the uploaded record exists")
+        };
+        assert_eq!(raw.len(), 64, "the stored value is a fingerprint: {raw}");
+        assert!(
+            raw.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()),
+            "64 lowercase hex characters"
+        );
+
+        // …and an unchanged library still reports nothing changed, with no
+        // write to the server.
+        let puts = stub.put_count();
+        let status = engine.sync(&conn).await.unwrap();
+        assert_eq!(status.outcome, SyncOutcome::NothingChanged);
+        assert_eq!(stub.put_count(), puts, "an unchanged library is not uploaded");
+    }
+
+    /// The server loses the document while the library has not changed since
+    /// the last upload. The "nothing to send" short-circuit must not fire: the
+    /// server holds nothing, so there is something to send.
+    #[tokio::test]
+    async fn a_missing_document_is_recreated_even_when_the_library_is_unchanged() {
+        let stub = Stub::start();
+        let conn = shared(seeded_library());
+        configure(&conn, &stub);
+        let engine = Arc::new(SyncEngine::new());
+        engine.sync(&conn).await.unwrap();
+        let puts = stub.put_count();
+
+        stub.delete_document();
+        let status = engine.sync(&conn).await.unwrap();
+
+        assert_eq!(status.outcome, SyncOutcome::Created, "it is reported as created, not as nothing changed");
+        assert_eq!(stub.put_count(), puts + 1, "the document is uploaded again");
+        assert!(stub.body().is_some(), "the server holds the document");
+        let requests = stub.requests();
+        let last = requests.last().unwrap();
+        assert_eq!(last.method, "PUT");
+        assert_eq!(last.if_match, None, "created without any version to replace");
+    }
+
+    /// A build that stored the full text leaves that text behind; the read
+    /// hashes it, so the first cycle after the upgrade uploads nothing extra
+    /// and rewrites the record as a fingerprint.
+    #[tokio::test]
+    async fn a_legacy_uploaded_text_costs_no_redundant_upload() {
+        let stub = Stub::start();
+        let conn = shared(seeded_library());
+        configure(&conn, &stub);
+        let engine = Arc::new(SyncEngine::new());
+        engine.sync(&conn).await.unwrap();
+
+        // The record exactly as a pre-upgrade build wrote it: the text it
+        // uploaded, which for an unchanged library is the current render.
+        let legacy = export(&conn.lock().unwrap()).unwrap().text;
+        let puts = {
+            let guard = conn.lock().unwrap();
+            db::meta_set(
+                &guard,
+                &format!("sync.uploaded.{}", stub.document_url()),
+                &legacy,
+            )
+            .unwrap();
+            stub.put_count()
+        };
+
+        let status = engine.sync(&conn).await.unwrap();
+
+        assert_eq!(status.outcome, SyncOutcome::NothingChanged);
+        assert_eq!(
+            stub.put_count(),
+            puts,
+            "the legacy value fingerprints equal; nothing needs resending"
+        );
+        let raw = {
+            let guard = conn.lock().unwrap();
+            db::meta_get(&guard, &format!("sync.uploaded.{}", stub.document_url()))
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(raw.len(), 64, "the record is rewritten as a fingerprint");
+        assert_ne!(raw, legacy);
     }
 
     /// The shape that used to go unreported: the document on the server already

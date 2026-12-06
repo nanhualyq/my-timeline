@@ -1,6 +1,7 @@
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::path::Path;
 
 pub const SCHEMA: &str = "
@@ -873,6 +874,10 @@ pub fn save_sync_config(conn: &Connection, config: &SyncConfig) -> Result<(), ru
             config.accept_invalid_certs as i64
         ],
     )?;
+    // The document the per-document records belong to may have just changed:
+    // records for any other document are retired with it. Local only — saving
+    // never contacts the server.
+    prune_retired_remote_records_for_config(conn)?;
     Ok(())
 }
 
@@ -955,21 +960,52 @@ pub fn set_remote_etag(
     remote_set(conn, "etag", document_url, etag)
 }
 
-/// The canonical text last written to the remote document, so an unchanged
+/// SHA-256 of `text` as 64 lowercase hex characters: the comparison value
+/// kept for the document last written to a remote URL, in place of the
+/// document's text (which in the production library measured 424 KB).
+///
+/// A mismatch can only mean "upload once more": collisions are the direction
+/// that costs a redundant write, never a missed one.
+pub fn fingerprint(text: &str) -> String {
+    let digest = Sha256::digest(text.as_bytes());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Whether a stored value already is a fingerprint. A legacy value is the
+/// document's text — JSON, starting with `{` — which can never parse as one,
+/// so the two forms cannot be confused.
+fn is_fingerprint(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// The fingerprint of the document last uploaded to this URL, so an unchanged
 /// library produces no upload at all.
-pub fn remote_uploaded_text(
+///
+/// A value stored by a build that kept the full text is hashed here instead:
+/// the stored text *is* the document that was uploaded, so its fingerprint
+/// compares equal to a fresh render of the same state — the upgrade costs no
+/// redundant upload and needs no migration pass.
+pub fn remote_uploaded_fingerprint(
     conn: &Connection,
     document_url: &str,
 ) -> Result<Option<String>, rusqlite::Error> {
-    remote_get(conn, "uploaded", document_url)
+    Ok(
+        remote_get(conn, "uploaded", document_url)?.map(|value| {
+            if is_fingerprint(&value) {
+                value
+            } else {
+                fingerprint(&value)
+            }
+        }),
+    )
 }
 
-pub fn set_remote_uploaded_text(
+pub fn set_remote_uploaded_fingerprint(
     conn: &Connection,
     document_url: &str,
-    text: Option<&str>,
+    fingerprint: Option<&str>,
 ) -> Result<(), rusqlite::Error> {
-    remote_set(conn, "uploaded", document_url, text)
+    remote_set(conn, "uploaded", document_url, fingerprint)
 }
 
 /// The ordering value the library had when the last successful sync rendered
@@ -1010,6 +1046,92 @@ pub fn set_remote_status_json(
     json: &str,
 ) -> Result<(), rusqlite::Error> {
     remote_set(conn, "status", document_url, Some(json))
+}
+
+/// Drop the per-document records kept for any document URL other than the one
+/// now configured, so pointing the settings at a different document does not
+/// leave the previous one's etag, baseline, uploaded fingerprint, and status
+/// growing in `app_meta` forever (the production library carried 110 KB for a
+/// document it no longer used).
+///
+/// Matching is a plain string comparison in Rust rather than a `LIKE` pattern:
+/// document URLs contain dots and percent-encoding, and a pattern built from a
+/// user-controlled URL would treat `%` and `_` as wildcards. The rows are few —
+/// one per URL ever configured — so loading them first is free.
+///
+/// Only records this application writes are touched: `sync.<kind>.<url>` with
+/// a known kind. Anything else under the `sync.` prefix is left alone.
+pub fn prune_retired_remote_records(
+    conn: &Connection,
+    document_url: &str,
+) -> Result<usize, rusqlite::Error> {
+    let keys: Vec<String> = {
+        let mut stmt = conn.prepare("SELECT key FROM app_meta WHERE key LIKE 'sync.%'")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let mut pruned = 0usize;
+    for key in keys {
+        let Some(rest) = key.strip_prefix("sync.") else {
+            continue;
+        };
+        let Some((kind, url)) = rest.split_once('.') else {
+            continue;
+        };
+        if !matches!(kind, "etag" | "baseline" | "uploaded" | "status") {
+            continue;
+        }
+        if url != document_url {
+            pruned += conn.execute("DELETE FROM app_meta WHERE key = ?1", params![key])?;
+        }
+    }
+    Ok(pruned)
+}
+
+/// The prune for the connection as it is now configured. A no-op while none
+/// is: a disabled connection keeps its records, so re-pointing at the same
+/// document later resumes its status and pending state instead of claiming
+/// never-synced. An unparseable server URL names no document either, and
+/// guessing which records are retired would be worse than keeping them.
+///
+/// The configured document's uploaded record is also brought to fingerprint
+/// form here rather than at the next sync's read: the rewrite is
+/// observationally silent (the stored text *is* the document that was
+/// uploaded, so its fingerprint compares equal to a fresh render of the same
+/// state) and self-terminating, and it means one run of the application is
+/// enough to shrink the record.
+pub fn prune_retired_remote_records_for_config(
+    conn: &Connection,
+) -> Result<usize, rusqlite::Error> {
+    let Some(config) = load_sync_config(conn)? else {
+        return Ok(0);
+    };
+    if !config.is_configured() {
+        return Ok(0);
+    }
+    let Ok(document_url) = crate::webdav::document_url(&config.url, &config.path) else {
+        return Ok(0);
+    };
+    migrate_uploaded_fingerprint(conn, &document_url)?;
+    prune_retired_remote_records(conn, &document_url)
+}
+
+/// Rewrite a legacy full-text uploaded record as its fingerprint. A value
+/// already in fingerprint form is left alone, so this runs at most once per
+/// document URL.
+fn migrate_uploaded_fingerprint(
+    conn: &Connection,
+    document_url: &str,
+) -> Result<usize, rusqlite::Error> {
+    let Some(raw) = remote_get(conn, "uploaded", document_url)? else {
+        return Ok(0);
+    };
+    if is_fingerprint(&raw) {
+        return Ok(0);
+    }
+    let hashed = fingerprint(&raw);
+    remote_set(conn, "uploaded", document_url, Some(&hashed))?;
+    Ok(1)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -3740,13 +3862,13 @@ mod tests {
         let b = "https://dav.example/dav/b.json";
 
         set_remote_etag(&conn, a, Some("\"3\"")).unwrap();
-        set_remote_uploaded_text(&conn, a, Some("{\"doc_version\":1}")).unwrap();
+        set_remote_uploaded_fingerprint(&conn, a, Some(&fingerprint("{\"doc_version\":1}"))).unwrap();
         set_remote_status_json(&conn, a, "{\"outcome\":\"synced\"}").unwrap();
 
         assert_eq!(remote_etag(&conn, a).unwrap().as_deref(), Some("\"3\""));
         assert_eq!(
-            remote_uploaded_text(&conn, a).unwrap().as_deref(),
-            Some("{\"doc_version\":1}")
+            remote_uploaded_fingerprint(&conn, a).unwrap().as_deref(),
+            Some(fingerprint("{\"doc_version\":1}").as_str())
         );
         assert_eq!(
             remote_status_json(&conn, a).unwrap().as_deref(),
@@ -3756,13 +3878,164 @@ mod tests {
         // Pointing the settings at another document must not inherit anything:
         // otherwise the first sync there would be skipped as "nothing changed".
         assert!(remote_etag(&conn, b).unwrap().is_none());
-        assert!(remote_uploaded_text(&conn, b).unwrap().is_none());
+        assert!(remote_uploaded_fingerprint(&conn, b).unwrap().is_none());
         assert!(remote_status_json(&conn, b).unwrap().is_none());
 
         // Clearing one record leaves the others.
         set_remote_etag(&conn, a, None).unwrap();
         assert!(remote_etag(&conn, a).unwrap().is_none());
-        assert!(remote_uploaded_text(&conn, a).unwrap().is_some());
+        assert!(remote_uploaded_fingerprint(&conn, a).unwrap().is_some());
+    }
+
+    #[test]
+    fn the_uploaded_record_is_a_fingerprint_and_migrates_legacy_text() {
+        let conn = open_memory().unwrap();
+        let url = "https://dav.example/dav/doc.json";
+        let text = "{\"doc_version\":1}";
+
+        // A value stored by a build that kept the full text hashes to the
+        // same fingerprint the text would have been stored as — pinned to the
+        // published SHA-256 digest so this cannot drift with the helper.
+        meta_set(&conn, &remote_key("uploaded", url), text).unwrap();
+        assert_eq!(
+            remote_uploaded_fingerprint(&conn, url).unwrap().as_deref(),
+            Some("0f4a3c3d79f307df835d7f5ca88b468c5ccd1e9d77c2ed41142f22e80404ad7b")
+        );
+        // Reading does not rewrite the value; the next store does.
+        assert_eq!(meta_get(&conn, &remote_key("uploaded", url)).unwrap().unwrap(), text);
+
+        // A fingerprint round-trips as itself, in 64 lowercase hex characters.
+        let stored = fingerprint(text);
+        assert_eq!(stored.len(), 64);
+        assert!(stored.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
+        set_remote_uploaded_fingerprint(&conn, url, Some(&stored)).unwrap();
+        assert_eq!(
+            remote_uploaded_fingerprint(&conn, url).unwrap().as_deref(),
+            Some(stored.as_str())
+        );
+
+        // Equal texts fingerprint equal; different texts do not.
+        assert_eq!(fingerprint(text), fingerprint(text));
+        assert_ne!(fingerprint(text), fingerprint("{}"));
+    }
+
+    #[test]
+    fn retired_remote_records_are_pruned_by_exact_url() {
+        let conn = open_memory().unwrap();
+        // Percent-encoding and dots in the URLs: a LIKE pattern built from
+        // either would be wrong, which is why matching is a plain comparison.
+        let current = "https://dav.example/dav/state%20one.json";
+        let retired = "https://dav.example/dav/old%20file.json";
+        let other = "http://0.0.0.123/my-timeline-sync.json";
+
+        for kind in ["etag", "baseline", "uploaded", "status"] {
+            remote_set(&conn, kind, current, Some("keep")).unwrap();
+            remote_set(&conn, kind, retired, Some("drop")).unwrap();
+            remote_set(&conn, kind, other, Some("drop")).unwrap();
+        }
+        meta_set(&conn, "unrelated_key", "keep").unwrap();
+        meta_set(&conn, "sync.not-ours", "keep").unwrap();
+        meta_set(&conn, "sync.weird.unknown-kind", "keep").unwrap();
+
+        let pruned = prune_retired_remote_records(&conn, current).unwrap();
+
+        assert_eq!(pruned, 8, "four kinds times two retired URLs");
+        for kind in ["etag", "baseline", "uploaded", "status"] {
+            assert_eq!(
+                remote_get(&conn, kind, current).unwrap().as_deref(),
+                Some("keep"),
+                "the configured document keeps its records"
+            );
+            assert!(remote_get(&conn, kind, retired).unwrap().is_none());
+            assert!(remote_get(&conn, kind, other).unwrap().is_none());
+        }
+        assert_eq!(meta_get(&conn, "unrelated_key").unwrap().as_deref(), Some("keep"));
+        assert_eq!(meta_get(&conn, "sync.not-ours").unwrap().as_deref(), Some("keep"));
+        assert_eq!(
+            meta_get(&conn, "sync.weird.unknown-kind").unwrap().as_deref(),
+            Some("keep"),
+            "only the kinds this application writes are pruned"
+        );
+    }
+
+    #[test]
+    fn saving_a_changed_document_retires_the_old_records() {
+        let conn = open_memory().unwrap();
+        let a = "https://dav.example/one/doc.json";
+
+        let mut config = SyncConfig::default();
+        config.url = "https://dav.example/one/".into();
+        config.path = "doc.json".into();
+        save_sync_config(&conn, &config).unwrap();
+        set_remote_etag(&conn, a, Some("\"1\"")).unwrap();
+        set_remote_status_json(&conn, a, "{\"outcome\":\"synced\"}").unwrap();
+
+        // Same server and document, different credentials: nothing is
+        // retired, so the last status and pending state survive the edit.
+        config.username = "reader".into();
+        save_sync_config(&conn, &config).unwrap();
+        assert!(remote_etag(&conn, a).unwrap().is_some());
+        assert!(remote_status_json(&conn, a).unwrap().is_some());
+
+        // A different document: the old one's records go with it. Saving is
+        // local-only — this test runs with no server in reach.
+        config.url = "https://dav.example/two/".into();
+        save_sync_config(&conn, &config).unwrap();
+        assert!(remote_etag(&conn, a).unwrap().is_none());
+        assert!(remote_status_json(&conn, a).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_configured_prune_cleans_pollution_and_an_unconfigured_library_is_untouched() {
+        // What the application-startup hook calls: a library polluted by
+        // switches made before this cleanup existed loses the dead records.
+        let conn = open_memory().unwrap();
+        let live = "https://dav.example/live/doc.json";
+        let dead = "https://dav.example/dead/doc.json";
+        let mut config = SyncConfig::default();
+        config.url = "https://dav.example/live/".into();
+        config.path = "doc.json".into();
+        save_sync_config(&conn, &config).unwrap();
+        set_remote_etag(&conn, live, Some("\"1\"")).unwrap();
+        set_remote_etag(&conn, dead, Some("\"9\"")).unwrap();
+        set_remote_status_json(&conn, dead, "{\"outcome\":\"failed\"}").unwrap();
+
+        assert_eq!(prune_retired_remote_records_for_config(&conn).unwrap(), 2);
+        assert!(remote_etag(&conn, live).unwrap().is_some());
+        assert!(remote_etag(&conn, dead).unwrap().is_none());
+        assert!(remote_status_json(&conn, dead).unwrap().is_none());
+
+        // No connection configured: records are kept, so a temporarily
+        // disabled connection resumes rather than claiming never-synced.
+        let plain = open_memory().unwrap();
+        set_remote_etag(&plain, dead, Some("\"9\"")).unwrap();
+        assert_eq!(prune_retired_remote_records_for_config(&plain).unwrap(), 0);
+        assert!(remote_etag(&plain, dead).unwrap().is_some());
+    }
+
+    #[test]
+    fn the_configured_prune_rewrites_a_legacy_uploaded_text_as_a_fingerprint() {
+        let conn = open_memory().unwrap();
+        let live = "https://dav.example/live/doc.json";
+        let mut config = SyncConfig::default();
+        config.url = "https://dav.example/live/".into();
+        config.path = "doc.json".into();
+        save_sync_config(&conn, &config).unwrap();
+
+        let legacy = "{\"doc_version\":1,\"marks\":[]}";
+        meta_set(&conn, &remote_key("uploaded", live), legacy).unwrap();
+
+        assert_eq!(prune_retired_remote_records_for_config(&conn).unwrap(), 0);
+        let raw = meta_get(&conn, &remote_key("uploaded", live)).unwrap().unwrap();
+        assert_eq!(raw, fingerprint(legacy), "the record is the fingerprint now");
+        assert_eq!(raw.len(), 64);
+
+        // Self-terminating: a second run leaves the fingerprint alone.
+        prune_retired_remote_records_for_config(&conn).unwrap();
+        assert_eq!(
+            meta_get(&conn, &remote_key("uploaded", live)).unwrap().unwrap(),
+            raw
+        );
     }
 
     #[test]

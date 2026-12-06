@@ -395,6 +395,12 @@ pub fn run() {
                 .app_data_dir()
                 .map_err(|e| format!("app data dir: {e}"))?;
             let conn = db::open(&data_dir.join("reader.db")).map_err(|e| e.to_string())?;
+            // Per-document sync records for a document the reader is no
+            // longer configured to use are dropped on every start: switching
+            // documents used to accumulate the old one's etag, baseline,
+            // uploaded fingerprint, and status forever (110 KB in the
+            // production library). Local only; no server is contacted.
+            db::prune_retired_remote_records_for_config(&conn).map_err(|e| e.to_string())?;
             app.manage(Arc::new(Mutex::new(conn)) as SharedConn);
             // One sync at a time, decided here rather than by the triggers.
             app.manage(Arc::new(sync::SyncEngine::new()));

@@ -368,6 +368,13 @@ pub mod stub {
             state.version += 1;
         }
 
+        /// The server loses the document, as a deleted file would: reads
+        /// answer 404 until something writes it again.
+        pub fn delete_document(&self) {
+            let mut state = self.state.lock().unwrap();
+            state.body = None;
+        }
+
         /// Another installation writes just before the next `PUT` is checked.
         pub fn interfere_on_next_put(&self, body: &str) {
             self.state.lock().unwrap().interference = Some(body.to_string());
