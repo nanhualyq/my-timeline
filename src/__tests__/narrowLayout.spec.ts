@@ -713,15 +713,15 @@ describe("foot bar height for the floating notices", () => {
  * this WebView does not record `pushState` entries as navigable. The page
  * answers with one boolean: did it close a layer?
  */
-describe("android back bridge", () => {
-  function pageBack(): boolean {
-    const handler = (
-      window as unknown as { __closeTopLayer?: () => boolean }
-    ).__closeTopLayer;
-    expect(typeof handler).toBe("function");
-    return (handler as () => boolean)();
-  }
+function pageBack(): boolean {
+  const handler = (
+    window as unknown as { __closeTopLayer?: () => boolean }
+  ).__closeTopLayer;
+  expect(typeof handler).toBe("function");
+  return (handler as () => boolean)();
+}
 
+describe("android back bridge", () => {
   it("closes the reading screen and reports that it did", async () => {
     android();
     const wrapper = await mountApp();
@@ -787,5 +787,105 @@ describe("android back bridge", () => {
 
     // Three columns are not layers: the platform's back may leave the app.
     expect(pageBack()).toBe(false);
+  });
+});
+
+/**
+ * The list reveals the selected row whenever it becomes visible again — the
+ * invariant behind every exit route from the reading screen. jsdom has no
+ * layout, so what can be observed is the request: the row asked for and the
+ * options it carries. The recorder is cleared right before each exit, so a
+ * record can only come from the reveal on the way out, never from the cursor
+ * move that preceded it (the list's own cursor watch fires at that moment
+ * too, against the then-hidden list).
+ */
+describe("revealing the list when it becomes visible again", () => {
+  let revealed: { id: string; block?: string }[] = [];
+  let originalScrollIntoView: unknown;
+
+  beforeEach(() => {
+    revealed = [];
+    originalScrollIntoView = Element.prototype.scrollIntoView;
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      value: function (this: Element, options?: ScrollIntoViewOptions) {
+        const id = this.getAttribute("data-entry-id");
+        if (id !== null) revealed.push({ id, block: options?.block });
+      },
+      writable: true,
+      configurable: true,
+    });
+  });
+
+  afterEach(() => {
+    if (originalScrollIntoView === undefined) {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    } else {
+      Object.defineProperty(Element.prototype, "scrollIntoView", {
+        value: originalScrollIntoView,
+        writable: true,
+        configurable: true,
+      });
+    }
+  });
+
+  /** Open the first entry, step to the next one as a swipe does, and return
+   *  the id of the entry last read — with the recorder cleared, so only the
+   *  way out of the reading screen can add records. */
+  async function openAndStep(wrapper: VueWrapper): Promise<number> {
+    await wrapper.get(".entry").trigger("click");
+    await flush();
+    pane(wrapper).vm.$emit("next");
+    await flush();
+    const id = list(wrapper).props("selectedEntryId") as number | null;
+    expect(typeof id).toBe("number");
+    revealed.length = 0;
+    return id as number;
+  }
+
+  /** What the way out must look like: the entry last read was asked for, and
+   *  asked for with `block: "nearest"` — the spec's "leave the list's scroll
+   *  position alone when the row is already visible", as far as jsdom can
+   *  show it. A change to `center` or `start` fails here. */
+  function expectRevealed(lastRead: number): void {
+    const requests = revealed.filter((r) => r.id === String(lastRead));
+    expect(requests.length).toBeGreaterThan(0);
+    expect(requests.every((r) => r.block === "nearest")).toBe(true);
+  }
+
+  it("reveals the entry last read when the platform's back closes the screen", async () => {
+    android();
+    const wrapper = await mountApp();
+    const lastRead = await openAndStep(wrapper);
+
+    expect(pageBack()).toBe(true);
+    await nextTick();
+    await flush();
+
+    expect(list(wrapper).isVisible()).toBe(true);
+    expectRevealed(lastRead);
+  });
+
+  it("reveals the entry last read when the history pop closes the screen", async () => {
+    const wrapper = await mountApp();
+    const lastRead = await openAndStep(wrapper);
+
+    systemBack();
+    await nextTick();
+    await flush();
+
+    expect(list(wrapper).isVisible()).toBe(true);
+    expectRevealed(lastRead);
+  });
+
+  it("reveals the open entry when the viewport widens back", async () => {
+    const wrapper = await mountApp();
+    const lastRead = await openAndStep(wrapper);
+
+    desktop();
+    await nextTick();
+    await flush();
+
+    expect(list(wrapper).isVisible()).toBe(true);
+    expectRevealed(lastRead);
   });
 });

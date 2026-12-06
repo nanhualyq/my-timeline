@@ -204,27 +204,46 @@ function closeDrawer() {
 
 /**
  * Leave the reading screen. The selection is kept, so the row the reader was
- * on stays marked and reopening it is one tap away.
- *
- * The list comes back where the reader left it, except that swiping through
- * articles moves the cursor and the list has to follow: a list still parked
- * three screens above what was just read would be a list that lost its place.
- * `revealEntry` runs post-render, because the list is only measurable once it
- * is on screen again.
+ * on stays marked and reopening it is one tap away. Revealing the list is not
+ * this function's job — it belongs to the list becoming visible again, below,
+ * so that every way out of the reading screen gets it.
  */
 function closeReader() {
   readerOpen.value = false;
   // A sheet left open over a screen that is going away would be stranded: the
   // two menus are layers of the reading screen, not of the application.
   paneMenu.value = false;
-  const id = selectedEntryId.value;
-  if (id === null) return;
-  void nextTick(() => listRef.value?.revealEntry(id));
 }
 
 function openReader() {
   if (narrow.value) readerOpen.value = true;
 }
+
+/** The list's visibility, mirroring its `v-show` in the template: hidden only
+ *  while the reading screen owns a narrow viewport. */
+const listVisible = computed(() => !narrow.value || !readerOpen.value);
+
+/**
+ * Bring the selected row into view whenever the list becomes visible again.
+ * The reveal belongs to this transition rather than to any one way of leaving
+ * the reading screen, so the platform's back action, the pane's back control,
+ * and the viewport widening back to the wide layout are all the same event —
+ * no route can close the reader without the list following the cursor.
+ *
+ * A move made while the list was hidden — a reader swiping through articles —
+ * could not scroll it: `scrollIntoView` does nothing on a `display: none`
+ * subtree, and `EntryList`'s own cursor watch has already run and no-op'd. The
+ * `nextTick` waits for the `v-show` patch, because a reveal requested before
+ * the list is on screen is precisely the silent no-op this replaces.
+ * `revealEntry` uses `block: "nearest"`, so a row already within the visible
+ * rows leaves the list's scroll position alone.
+ */
+watch(listVisible, (visible) => {
+  if (!visible) return;
+  const id = selectedEntryId.value;
+  if (id === null) return;
+  void nextTick(() => listRef.value?.revealEntry(id));
+});
 
 /**
  * The row's actions menu: what the row can do, in one list, for both of the

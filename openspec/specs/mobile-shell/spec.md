@@ -107,7 +107,7 @@ On a narrow viewport the sidebar SHALL be reachable from a control that is alway
 
 ### Requirement: The reading pane is a separate screen on narrow viewports
 
-On a narrow viewport, selecting an entry SHALL replace the entry list with the reading screen for that entry, and returning from the reading screen SHALL restore the entry list with the entry that is open shown as the selected row and brought into view if it is outside the visible rows. Marking an entry read on opening it SHALL behave as it does on desktop. The reading screen SHALL show no fixed header of its own: the entry's title SHALL open the scrolling article, and the controls and figures the header used to hold SHALL sit in a bar fixed at the foot of the screen — the entry's star and action-menu control, the feed title and publication time, and the return control or unread figure. The entry's title SHALL remain the link to the original article. It SHALL NOT place its actions in a further row of text-labelled buttons.
+On a narrow viewport, selecting an entry SHALL replace the entry list with the reading screen for that entry, and whenever the entry list becomes visible again while an entry is open — the reader returning from the reading screen by any of the routes the platform offers, or the viewport widening back to the three-column layout — the list SHALL show the entry that is open as the selected row and bring it into view if it is outside the visible rows. When the row is already within the visible rows, the list's own scroll position SHALL be left as it was. Marking an entry read on opening it SHALL behave as it does on desktop. The reading screen SHALL show no fixed header of its own: the entry's title SHALL open the scrolling article, and the controls and figures the header used to hold SHALL sit in a bar fixed at the foot of the screen — the entry's star and action-menu control, the feed title and publication time, and the return control or unread figure. The entry's title SHALL remain the link to the original article. It SHALL NOT place its actions in a further row of text-labelled buttons.
 
 #### Scenario: Opening an entry
 
@@ -123,6 +123,16 @@ On a narrow viewport, selecting an entry SHALL replace the entry list with the r
 
 - **WHEN** the reader opens an entry, swipes through several further entries, and then leaves the reading screen
 - **THEN** the entry list is shown with the entry last read as its selected row and visible within the list
+
+#### Scenario: Returning through the platform's back action
+
+- **WHEN** the reader opens an entry, swipes to a further entry, and leaves the reading screen with the platform's back action or back gesture — the only route a platform that provides one offers
+- **THEN** the entry list reappears with the entry last read as its selected row, visible within the list
+
+#### Scenario: Crossing back to the wide layout
+
+- **WHEN** the reader has an entry open on a narrow viewport and the viewport widens to the three-column layout
+- **THEN** the entry list is shown with the open entry as its selected row and visible within the list
 
 #### Scenario: The reading screen has its own actions
 
