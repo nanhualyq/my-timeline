@@ -18,6 +18,7 @@ import {
   FakeIntersectionObserver,
   flush,
   stubScrollGeometry,
+  type StoredEntry,
 } from "./fakeBackend";
 
 /** The IPC bridge the mocked `@tauri-apps/api/core` dispatches into. */
@@ -1415,5 +1416,132 @@ describe("the retention schedule", () => {
     await vi.advanceTimersByTimeAsync(60_000);
 
     expect(backend.calls.some((c) => c.cmd === "prune_now")).toBe(false);
+  });
+});
+
+describe("an automatic run and the loaded rows", () => {
+  /** One stored entry newer than everything the seeded library holds. */
+  function newerEntry(id: number): StoredEntry {
+    return {
+      id,
+      feed_id: 1,
+      title: `Entry ${id}`,
+      link: `https://example.test/${id}`,
+      content_html: `<p>Body ${id}</p>`,
+      excerpt: `Body ${id}`,
+      image_url: null,
+      published_at: "2026-01-01T03:00:00+00:00",
+      sort_key: "2026-01-01T03:00:00+00:00",
+      is_read: false,
+      is_starred: false,
+    };
+  }
+
+  it("leaves the loaded rows alone while the counts catch up", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const wrapper = await mountApp({ entries: 150, feeds: 1, refreshEnabled: true });
+    const loaded = rows(wrapper);
+    expect(loaded, "100 of 150 start unread; one batch is 50").toHaveLength(50);
+    // The reader has read every row on screen — re-querying the unread view
+    // now would drop all of them from under the scroll position.
+    for (const row of loaded) {
+      const stored = backend.entries.find((e) => e.id === row.id);
+      if (stored) stored.is_read = true;
+    }
+    // The entry opens as read already, so opening it writes no counts of its
+    // own: what the figures hold below is exactly what the tick must fix.
+    list(wrapper).vm.$emit("select", rows(wrapper)[0]);
+    await flush();
+    expect(pane(wrapper).props("entry")?.id).toBe(rows(wrapper)[0].id);
+
+    const before = {
+      rows: rows(wrapper).map((r) => r.id),
+      lists: listCalls().length,
+      gets: backend.countCalls("get_entry"),
+      hasMore: list(wrapper).props("hasMore"),
+      total: list(wrapper).props("total"),
+      badge: wrapper.findComponent(Sidebar).props("unreadCount"),
+    };
+    expect(before.total, "the figure has not caught up with the reads yet").toBe(100);
+    expect(before.hasMore).toBe(true);
+
+    // The scheduled fetch stores one more entry for this scope.
+    backend.entries.push(newerEntry(151));
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await flush();
+
+    expect(rows(wrapper).map((r) => r.id), "not one row moves").toEqual(before.rows);
+    expect(listCalls().length, "the window is not re-queried").toBe(before.lists);
+    expect(backend.countCalls("get_entry"), "the open entry is not re-read").toBe(before.gets);
+    expect(list(wrapper).props("hasMore")).toBe(before.hasMore);
+    // The figures describe the scope, not the loaded rows, so they advance:
+    // 50 unread left below the window, plus the one the run stored.
+    expect(list(wrapper).props("total")).toBe(51);
+    expect(wrapper.findComponent(Sidebar).props("unreadCount")).toBe(51);
+  });
+
+  it("loads the first batch when the list holds nothing", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const wrapper = await mountApp({ entries: 0, feeds: 1, refreshEnabled: true });
+    expect(rows(wrapper)).toHaveLength(0);
+
+    backend.entries.push(newerEntry(1));
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await flush();
+
+    expect(rows(wrapper), "an empty list has nothing to disturb").toHaveLength(1);
+    expect(list(wrapper).props("total")).toBe(1);
+  });
+
+  it("reloads when the reader refreshes while a scheduled run is in flight", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const wrapper = await mountApp({ entries: 150, feeds: 1, refreshEnabled: true });
+    const gate = backend.holdNext("refresh_feed");
+
+    await vi.advanceTimersByTimeAsync(30_000); // the schedule's run starts...
+    list(wrapper).vm.$emit("refreshAll"); // ...and the reader joins it
+    await flush();
+    const listsBefore = listCalls().length;
+
+    gate.release();
+    await flush();
+
+    expect(listCalls().length, "the merged run reloads").toBeGreaterThan(listsBefore);
+  });
+
+  it("keeps reloading when the schedule joins a run the reader started", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const wrapper = await mountApp({ entries: 150, feeds: 1, refreshEnabled: true });
+    const gate = backend.holdNext("refresh_feed");
+
+    list(wrapper).vm.$emit("refreshAll"); // the reader's run starts...
+    await flush();
+    const listsBefore = listCalls().length;
+
+    await vi.advanceTimersByTimeAsync(30_000); // ...and the schedule joins it
+    gate.release();
+    await flush();
+
+    expect(listCalls().length, "the merged run still reloads").toBeGreaterThan(listsBefore);
+  });
+
+  it("still re-applies the unread filter on a reader's own refresh", async () => {
+    const wrapper = await mountApp({ entries: 60, feeds: 1 });
+    const loaded = rows(wrapper);
+    expect(loaded, "40 of 60 start unread").toHaveLength(40);
+    for (const row of loaded) {
+      const stored = backend.entries.find((e) => e.id === row.id);
+      if (stored) stored.is_read = true;
+    }
+    const listsBefore = listCalls().length;
+
+    list(wrapper).vm.$emit("refreshAll");
+    await flush();
+
+    expect(listCalls().length, "the reader's refresh re-queries").toBeGreaterThan(listsBefore);
+    expect(rows(wrapper), "the filter applies again").toHaveLength(0);
+    expect(list(wrapper).props("total")).toBe(0);
   });
 });

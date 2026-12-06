@@ -720,6 +720,36 @@ async function reload() {
   }
 }
 
+/**
+ * What a run that only the schedule started leaves behind: the figures the
+ * run changed, and not one row of what the reader is looking at.
+ *
+ * The loaded window is deliberately not re-queried: in the unread view a
+ * re-query would filter out every row the reader has read since loading it,
+ * contracting the list under their scroll position. Those rows leave when the
+ * reader navigates or refreshes explicitly, where the view's filter applies
+ * again. The counts are a different question — badges and the browsing-
+ * progress total describe the scope rather than the loaded rows, and would be
+ * lying if they stayed behind. The open entry is not re-read either: it is a
+ * separate object the pane already holds, and re-reading it mid-article could
+ * re-render what the reader is reading.
+ */
+async function refreshAfterAutomaticRun(): Promise<void> {
+  try {
+    await refreshCounts();
+    if (entries.value.length === 0) {
+      // Nothing is loaded, so nothing can be disturbed: a feed whose first
+      // entries arrive on their own must not keep showing an empty list.
+      await loadFirstBatch();
+    } else {
+      total.value = await countEntries(activeView(), scopeOf(selection.value));
+    }
+    loadError.value = null;
+  } catch (e) {
+    loadError.value = String(e);
+  }
+}
+
 /** Any change of view or scope starts over from the newest batch. */
 function startOver() {
   // Whatever the cursor did before this keypress belongs to the list that is
@@ -1177,7 +1207,13 @@ const refreshRunner = createRefreshRunner({
         closePanel();
       }, NOTICE_LINGER_MS);
     }
-    if (summary.ok + summary.failed > 0) void reload();
+    // A run only the schedule touched updates the figures without moving a
+    // row the reader is looking at; a run any reader trigger joined reloads,
+    // because the reader asked for fresh rows.
+    if (summary.ok + summary.failed > 0) {
+      if (runManualTouched) void reload();
+      else void refreshAfterAutomaticRun();
+    }
     // The panel is the report only for a reader looking at the application,
     // and "looking" is measured differently per platform — both readings were
     // taken from the running apps, not assumed:
@@ -1237,6 +1273,15 @@ let scopeSkips: { skipped: number; nextDueAt: number | null } = {
   nextDueAt: null,
 };
 
+/** Whether a reader-initiated trigger has joined the run in flight.
+ *
+ * A run only the schedule started leaves the loaded rows alone when it
+ * finishes (`refreshAfterAutomaticRun`); any reader action — including a pull
+ * while such a run is still going — claims the run, and the completion
+ * reloads as an explicit refresh does. Reset only when a fresh run starts,
+ * so a claim cannot leak into the next one. */
+let runManualTouched = false;
+
 function sooner(a: number | null, b: number | null): number | null {
   if (a === null) return b;
   if (b === null) return a;
@@ -1252,13 +1297,15 @@ function sooner(a: number | null, b: number | null): number | null {
  * reader asked for it by name — a force item on a row's menu says "this scope,
  * now", while an ordinary refresh says "catch up". `quiet` suppresses the report
  * for a check that found nothing due, so the timer never announces its own
- * idleness.
+ * idleness. `origin` records what started the run: only the schedule's check
+ * passes `auto`, and a run no reader has touched leaves the list alone when
+ * it finishes (see `refreshAfterAutomaticRun`).
  *
  * Returns whether a run started.
  */
 async function refreshScope(
   sel: Selection,
-  options: { gate?: boolean; quiet?: boolean } = {},
+  options: { gate?: boolean; quiet?: boolean; origin?: "auto" | "manual" } = {},
 ): Promise<boolean> {
   let targets: RefreshTarget[];
   try {
@@ -1282,9 +1329,15 @@ async function refreshScope(
     if (skipped > 0 && !options.quiet) reportNothingDue(skipped, nextAt);
     return false;
   }
-  // A fresh run starts with no skips of its own; extending a live one keeps
-  // what the earlier trigger skipped.
-  if (!refreshRunner.isRunning()) scopeSkips = { skipped: 0, nextDueAt: null };
+  // A fresh run starts with no skips of its own and carries only this
+  // trigger's claim on it; extending a live one keeps what the earlier
+  // trigger skipped and never gives up a reader's claim to the merged run.
+  if (!refreshRunner.isRunning()) {
+    scopeSkips = { skipped: 0, nextDueAt: null };
+    runManualTouched = options.origin !== "auto";
+  } else if (options.origin !== "auto") {
+    runManualTouched = true;
+  }
   scopeSkips = {
     skipped: scopeSkips.skipped + skipped,
     nextDueAt: sooner(scopeSkips.nextDueAt, nextAt),
@@ -1379,6 +1432,9 @@ async function retryFailedFeeds() {
   // feeds' clocks, and waiting out their intervals is exactly what the reader
   // is asking not to do.
   scopeSkips = { skipped: 0, nextDueAt: null };
+  // The retry is a button the reader pressed, so the run it starts (or joins)
+  // is theirs: it reloads on completion like any explicit refresh.
+  runManualTouched = true;
   refreshRunner.start(targets);
 }
 
@@ -1745,8 +1801,9 @@ async function dueRefresh(sel: Selection) {
   if (dueCheckRunning) return;
   dueCheckRunning = true;
   // Quiet: a check that finds everything inside its interval says nothing. The
-  // reader did not ask for it, so there is nothing to answer.
-  const started = await refreshScope(sel, { quiet: true });
+  // reader did not ask for it, so there is nothing to answer — and the run it
+  // does start is the schedule's, which leaves the loaded rows alone.
+  const started = await refreshScope(sel, { quiet: true, origin: "auto" });
   if (!started) dueCheckRunning = false;
 }
 
