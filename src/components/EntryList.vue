@@ -474,13 +474,16 @@ function plural(count: number, one: string, many: string): string {
         </template>
         <div class="entry-surface">
           <!-- Decorative: the title carries the meaning. Lazy so covers are
-               only fetched for rows that actually come into view. -->
+               only fetched for rows that actually come into view. No referrer:
+               an image CDN that refuses hotlinking answers 403 to this app's
+               own origin, which would hide every cover it serves. -->
           <img
             v-if="coverFor(entry)"
             class="entry-cover"
             :src="coverFor(entry) ?? ''"
             alt=""
             loading="lazy"
+            referrerpolicy="no-referrer"
             @error="markCoverBroken(entry.id)"
           />
           <div class="entry-body">

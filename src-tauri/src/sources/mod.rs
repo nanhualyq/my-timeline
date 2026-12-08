@@ -35,6 +35,7 @@ pub mod douban;
 pub mod dxy;
 pub mod fitgirl;
 pub mod gold;
+pub mod lianhezaobao;
 
 /// The scheme a custom-source subscription's URL begins with.
 pub const SCHEME: &str = "timeline";
@@ -76,6 +77,7 @@ static DOUBAN: douban::Douban = douban::Douban;
 static DXY: dxy::Dxy = dxy::Dxy;
 static FITGIRL: fitgirl::FitGirl = fitgirl::FitGirl;
 static GOLD: gold::Gold = gold::Gold;
+static LIANHEZAOBAO: lianhezaobao::Lianhezaobao = lianhezaobao::Lianhezaobao;
 
 // The tests need a subscription that exists without an upstream: every real
 // source is network-backed, and a test that reached the internet is a test that
@@ -84,9 +86,18 @@ static GOLD: gold::Gold = gold::Gold;
 #[cfg(test)]
 static FIXTURE: fixture::Fixture = fixture::Fixture;
 #[cfg(not(test))]
-static SOURCES: &[&dyn Source] = &[&BBC, &CAIXIN, &DOUBAN, &DXY, &FITGIRL, &GOLD];
+static SOURCES: &[&dyn Source] = &[&BBC, &CAIXIN, &DOUBAN, &DXY, &FITGIRL, &GOLD, &LIANHEZAOBAO];
 #[cfg(test)]
-static SOURCES: &[&dyn Source] = &[&BBC, &CAIXIN, &DOUBAN, &DXY, &FITGIRL, &GOLD, &FIXTURE];
+static SOURCES: &[&dyn Source] = &[
+    &BBC,
+    &CAIXIN,
+    &DOUBAN,
+    &DXY,
+    &FITGIRL,
+    &GOLD,
+    &LIANHEZAOBAO,
+    &FIXTURE,
+];
 
 #[cfg(test)]
 pub mod fixture {
@@ -375,7 +386,15 @@ mod tests {
     #[test]
     fn the_unknown_source_error_names_every_source_this_build_has() {
         let message = rejection("timeline://example/news");
-        for name in ["bbc", "caixin", "douban", "dxy", "fitgirl", "gold-price"] {
+        for name in [
+            "bbc",
+            "caixin",
+            "douban",
+            "dxy",
+            "fitgirl",
+            "gold-price",
+            "lianhezaobao",
+        ] {
             assert!(message.contains(name), "{message}");
         }
     }

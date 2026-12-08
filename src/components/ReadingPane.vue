@@ -436,10 +436,14 @@ defineExpose({ scrollByScreens, articleText });
                one — stays put; `alt` names the entry once, the way the
                collectors' own body image does. -->
           <figure v-if="leadCover" class="lead-cover">
+            <!-- No referrer, for the same reason as a row's cover: an image
+                 CDN that refuses hotlinking answers 403 to this app's own
+                 origin. -->
             <img
               :src="leadCover"
               :alt="entry.title"
               decoding="async"
+              referrerpolicy="no-referrer"
               @error="coverFailed"
             />
           </figure>
