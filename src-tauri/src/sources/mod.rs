@@ -36,6 +36,7 @@ pub mod dxy;
 pub mod fitgirl;
 pub mod gold;
 pub mod lianhezaobao;
+pub mod x;
 
 /// The scheme a custom-source subscription's URL begins with.
 pub const SCHEME: &str = "timeline";
@@ -78,6 +79,7 @@ static DXY: dxy::Dxy = dxy::Dxy;
 static FITGIRL: fitgirl::FitGirl = fitgirl::FitGirl;
 static GOLD: gold::Gold = gold::Gold;
 static LIANHEZAOBAO: lianhezaobao::Lianhezaobao = lianhezaobao::Lianhezaobao;
+static X: x::X = x::X;
 
 // The tests need a subscription that exists without an upstream: every real
 // source is network-backed, and a test that reached the internet is a test that
@@ -86,7 +88,7 @@ static LIANHEZAOBAO: lianhezaobao::Lianhezaobao = lianhezaobao::Lianhezaobao;
 #[cfg(test)]
 static FIXTURE: fixture::Fixture = fixture::Fixture;
 #[cfg(not(test))]
-static SOURCES: &[&dyn Source] = &[&BBC, &CAIXIN, &DOUBAN, &DXY, &FITGIRL, &GOLD, &LIANHEZAOBAO];
+static SOURCES: &[&dyn Source] = &[&BBC, &CAIXIN, &DOUBAN, &DXY, &FITGIRL, &GOLD, &LIANHEZAOBAO, &X];
 #[cfg(test)]
 static SOURCES: &[&dyn Source] = &[
     &BBC,
@@ -96,6 +98,7 @@ static SOURCES: &[&dyn Source] = &[
     &FITGIRL,
     &GOLD,
     &LIANHEZAOBAO,
+    &X,
     &FIXTURE,
 ];
 
@@ -329,6 +332,18 @@ mod tests {
     }
 
     #[test]
+    fn an_x_home_url_resolves_to_its_canonical_form() {
+        let resolved = resolve("timeline://x.com/home").unwrap();
+        assert_eq!(resolved.source.name(), "x.com");
+        assert_eq!(resolved.url, "timeline://x.com/home");
+
+        // The host is opaque for a non-special scheme, so the case the reader
+        // types is folded here and the path by the source.
+        let shouting = resolve("timeline://X.COM/Home").unwrap();
+        assert_eq!(shouting.url, resolved.url);
+    }
+
+    #[test]
     fn a_gold_price_url_resolves_to_its_canonical_form() {
         let resolved = resolve("timeline://gold-price/new").unwrap();
         assert_eq!(resolved.source.name(), "gold-price");
@@ -394,6 +409,7 @@ mod tests {
             "fitgirl",
             "gold-price",
             "lianhezaobao",
+            "x.com",
         ] {
             assert!(message.contains(name), "{message}");
         }

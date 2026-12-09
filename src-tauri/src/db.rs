@@ -919,6 +919,32 @@ pub fn save_refresh_settings(conn: &Connection, settings: &RefreshSettings) -> R
     meta_set(conn, REFRESH_SETTINGS_KEY, &text).map_err(|e| e.to_string())
 }
 
+/// The cookie the X source collects with, as the reader pasted it.
+///
+/// Device-local like the refresh schedule: it lives in `app_meta`, which never
+/// leaves this database, so a sync document never carries it — the settings
+/// specification requires exactly that, and it is why this is not a field of
+/// anything shareable.
+///
+/// Stored as one string rather than split into the parts a request needs:
+/// everything else the request carries is derived from it (see `sources::x`).
+const X_COOKIE_KEY: &str = "x_cookie";
+
+/// The stored cookie, or `None` when none is stored.
+///
+/// Clearing the field stores an empty value, which reads back as no cookie, so
+/// a cleared cookie fails the collection for want of one instead of being sent.
+pub fn load_x_cookie(conn: &Connection) -> Result<Option<String>, String> {
+    let raw = meta_get(conn, X_COOKIE_KEY).map_err(|e| e.to_string())?;
+    Ok(raw
+        .map(|raw| raw.trim().to_string())
+        .filter(|raw| !raw.is_empty()))
+}
+
+pub fn save_x_cookie(conn: &Connection, cookie: &str) -> Result<(), String> {
+    meta_set(conn, X_COOKIE_KEY, cookie.trim()).map_err(|e| e.to_string())
+}
+
 /// How long stored entries are kept. Device-local like the refresh schedule:
 /// it governs this installation's own rows and never enters the sync document
 /// (which carries no entries at all).
@@ -3146,6 +3172,38 @@ mod tests {
         save_refresh_settings(&conn, &wanted).unwrap();
 
         assert_eq!(load_refresh_settings(&conn).unwrap(), wanted);
+    }
+
+    #[test]
+    fn x_cookie_is_none_when_nothing_was_saved() {
+        let conn = open_memory().unwrap();
+        assert_eq!(load_x_cookie(&conn).unwrap(), None, "a fresh library holds no cookie");
+    }
+
+    #[test]
+    fn x_cookie_round_trips_as_pasted() {
+        let conn = open_memory().unwrap();
+        let wanted = "auth_token=abc; ct0=xyz";
+        save_x_cookie(&conn, wanted).unwrap();
+
+        assert_eq!(load_x_cookie(&conn).unwrap(), Some(wanted.to_string()));
+        // Saved again with the reader's own whitespace around it: one stored
+        // value, not a second one that differs only in padding.
+        save_x_cookie(&conn, "  auth_token=abc; ct0=xyz\n").unwrap();
+        assert_eq!(load_x_cookie(&conn).unwrap(), Some(wanted.to_string()));
+    }
+
+    #[test]
+    fn a_cleared_x_cookie_reads_as_none() {
+        let conn = open_memory().unwrap();
+        save_x_cookie(&conn, "auth_token=abc; ct0=xyz").unwrap();
+        save_x_cookie(&conn, "   ").unwrap();
+
+        assert_eq!(
+            load_x_cookie(&conn).unwrap(),
+            None,
+            "a cleared field must not be sent as a cookie"
+        );
     }
 
     #[test]

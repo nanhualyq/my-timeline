@@ -1,0 +1,28 @@
+<!--
+  SYNTHETIC FIXTURE — not a capture of x.com.
+
+  Chosen deliberately (see this change's design.md): a real page of this shape
+  is behind the reader's login, so what is asserted here is that the script
+  addresses are read out of a document and resolved against the host that
+  served it — an absolute address, a root-relative one, a relative one, an
+  inline script, and a URL that is not JavaScript at all.
+
+  The scripts are all in the body, in load order, because that order is what
+  the derivation walks: the first one that names the operation is the last one
+  it fetches.
+-->
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>X. It's what's happening</title>
+  </head>
+  <body>
+    <div id="react-root"></div>
+    <script nonce="uY2gbfKKXpQFeIM411vBJg==" src="/x-web/entry-client.js"></script>
+    <script nonce="uY2gbfKKXpQFeIM411vBJg==" src="https://abs.twimg.com/x-web/x-web/vendor.js" defer></script>
+    <script nonce="uY2gbfKKXpQFeIM411vBJg==" src="x-web/manifest.js"></script>
+    <script nonce="uY2gbfKKXpQFeIM411vBJg==">window.__INITIAL_STATE__={};</script>
+    <script nonce="uY2gbfKKXpQFeIM411vBJg==" src="/i/jot/scripts/load_failure?failedScript=entry-client"></script>
+  </body>
+</html>

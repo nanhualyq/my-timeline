@@ -1265,6 +1265,23 @@ mod tests {
         assert_eq!(document.settings, None);
     }
 
+    /// The X cookie is device-local: it lives in `app_meta`, which the document
+    /// never reads, and `settings` is reserved. Pinned at the document rather
+    /// than at the table, because carrying it there is what the settings
+    /// specification forbids — another installation must not gain the ability
+    /// to collect X by syncing with this one.
+    #[test]
+    fn a_stored_cookie_never_reaches_the_sync_document() {
+        let conn = seeded_library();
+        db::save_x_cookie(&conn, "auth_token=abc; ct0=xyz").unwrap();
+
+        let text = export(&conn).unwrap().text;
+
+        for secret in ["ct0", "auth_token", "x_cookie"] {
+            assert!(!text.contains(secret), "{secret} leaked into: {text}");
+        }
+    }
+
     // --- Merge properties ------------------------------------------------
 
     /// Small deterministic generator: the properties below need many document

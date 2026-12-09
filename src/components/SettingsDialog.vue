@@ -16,9 +16,11 @@ import {
   listSourceUrls,
   loadRetention,
   loadSyncConfig,
+  loadXCookie,
   saveRefreshSettings,
   saveRetention,
   saveSyncConfig,
+  saveXCookie,
   testSyncConnection,
 } from "../api";
 import type {
@@ -110,6 +112,45 @@ async function setRetention(next: RetentionSetting) {
     // A refused save leaves the control showing what is actually stored.
     retention.value = previous;
     retentionError.value = String(e);
+  }
+}
+
+// --- X timeline credentials -----------------------------------------------
+// Device-local like the retention window, and saved from this dialog: the X
+// source collects with this value and nothing else in the application can
+// supply one. It is a secret the reader pastes, so the field holds it as a
+// password and the section reports whether one is stored rather than echoing
+// it back.
+const xCookie = ref("");
+const xCookieStored = ref(false);
+const xCookieError = ref<string | null>(null);
+
+async function loadXCookieValue() {
+  try {
+    const stored = await loadXCookie();
+    xCookie.value = typeof stored === "string" ? stored : "";
+    xCookieStored.value = xCookie.value !== "";
+  } catch {
+    // A bridge that does not answer leaves the section showing no cookie,
+    // which is what the source would see too.
+    xCookie.value = "";
+    xCookieStored.value = false;
+  }
+}
+
+async function saveXCookieValue() {
+  xCookieError.value = null;
+  notice.value = null;
+  const cookie = xCookie.value.trim();
+  try {
+    await saveXCookie(cookie);
+    // Read back rather than assumed: the stored value is what the source will
+    // collect with, and it is trimmed on the way in.
+    xCookie.value = cookie;
+    xCookieStored.value = cookie !== "";
+    notice.value = cookie ? "Cookie stored" : "No cookie stored";
+  } catch (e) {
+    xCookieError.value = String(e);
   }
 }
 
@@ -366,6 +407,7 @@ onMounted(() => {
     .catch(() => {
       retention.value = "days365";
     });
+  void loadXCookieValue();
 });
 onBeforeUnmount(() => {
   document.removeEventListener("keydown", onKey);
@@ -485,6 +527,28 @@ onBeforeUnmount(() => {
           <p v-if="retentionError" class="dialog-error">
             {{ retentionError }}
           </p>
+        </section>
+
+        <section class="section">
+          <h3 class="section-title">X timeline</h3>
+          <form class="row" @submit.prevent="saveXCookieValue">
+            <input
+              v-model="xCookie"
+              type="password"
+              placeholder="Cookie — auth_token=…; ct0=…"
+              autocomplete="off"
+              :disabled="busy"
+            />
+            <div class="row">
+              <button type="submit" :disabled="busy">Save</button>
+            </div>
+          </form>
+          <p class="schedule-hint">
+            timeline://x.com/home collects with the cookie stored here. It is
+            kept on this device and never travels with a sync document.
+            {{ xCookieStored ? "A cookie is stored." : "No cookie is stored yet." }}
+          </p>
+          <p v-if="xCookieError" class="dialog-error">{{ xCookieError }}</p>
         </section>
 
         <section class="section">

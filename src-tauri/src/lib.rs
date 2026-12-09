@@ -249,6 +249,32 @@ fn save_retention(app: tauri::AppHandle, setting: db::RetentionSetting) -> Resul
     db::save_retention(&guard, setting)
 }
 
+/// The cookie the X source collects with. Device-local like the retention
+/// window: it is read from and written to this library only, and never enters
+/// the sync document.
+#[tauri::command]
+fn load_x_cookie(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let conn = shared_conn(&app)?;
+    let guard = conn.lock().map_err(|e| e.to_string())?;
+    db::load_x_cookie(&guard)
+}
+
+#[tauri::command]
+fn save_x_cookie(app: tauri::AppHandle, cookie: String) -> Result<(), String> {
+    let conn = shared_conn(&app)?;
+    let stored = {
+        let guard = conn.lock().map_err(|e| e.to_string())?;
+        db::save_x_cookie(&guard, &cookie)?;
+        db::load_x_cookie(&guard)?
+    };
+    // Refreshed here rather than read from the database inside a collection:
+    // `Source::collect` is handed the subscription's URL and nothing else, so
+    // this save is the moment the running build learns the new value. It takes
+    // effect at the next collection without a restart.
+    sources::x::set_cookie(stored);
+    Ok(())
+}
+
 /// One cleanup run for the refresh scheduler's tick. Batches, holding the
 /// shared connection only for each batch, so a first cleanup on an old
 /// library removes thousands of rows without the list, counts, and open
@@ -446,6 +472,10 @@ pub fn run() {
             // older than the saved window go, starred ones stay. Runs before
             // any window exists, so nothing UI-side has to trigger it.
             db::prune_with_retention(&conn).map_err(|e| e.to_string())?;
+            // The X source collects with a cookie the reader stores, and a
+            // collector is handed only the subscription's URL, so the running
+            // build takes its copy of the stored value from here.
+            sources::x::set_cookie(db::load_x_cookie(&conn)?);
             app.manage(Arc::new(Mutex::new(conn)) as SharedConn);
             // One sync at a time, decided here rather than by the triggers.
             app.manage(Arc::new(sync::SyncEngine::new()));
@@ -492,6 +522,8 @@ pub fn run() {
             save_refresh_settings,
             load_retention,
             save_retention,
+            load_x_cookie,
+            save_x_cookie,
             prune_now
         ])
         .run(context)
@@ -563,6 +595,8 @@ mod tests {
             "save_refresh_settings",
             "load_retention",
             "save_retention",
+            "load_x_cookie",
+            "save_x_cookie",
             "prune_now",
             "load_sync_config",
             "save_sync_config",

@@ -94,6 +94,59 @@ pub async fn fetch_bytes(url: &str) -> Result<(Vec<u8>, String), FetchError> {
     fetch_bytes_with(url, &[]).await
 }
 
+/// POST a JSON body to `url` with the caller's headers, returning the bytes.
+///
+/// The same client, timeout, user agent and non-2xx rule as
+/// [`fetch_bytes_with`], because a collector that posts must fail the way every
+/// other ingest path fails. One thing differs: a refusal carries the response
+/// body after the status. A JSON endpoint answers a refusal with a body saying
+/// *why* — an unknown query id, an expired credential — and that sentence is
+/// both the diagnosis the reader is shown and what tells the caller which kind
+/// of refusal it is looking at. A feed endpoint has no such body, which is why
+/// the plain fetch says only `HTTP {status}`.
+pub async fn post_json(
+    url: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Result<Vec<u8>, FetchError> {
+    let client = reqwest::Client::builder()
+        .timeout(FETCH_TIMEOUT)
+        .user_agent("my-timeline-rss/0.1")
+        .build()
+        .map_err(|e| FetchError::plain(e.to_string()))?;
+    let mut request = client
+        .post(url)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body.to_string());
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let resp = request
+        .send()
+        .await
+        .map_err(|e| FetchError::plain(format!("request failed: {}", describe(&e))))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let detail = resp.text().await.unwrap_or_default();
+        let detail = detail.split_whitespace().collect::<Vec<_>>().join(" ");
+        let detail: String = detail.chars().take(200).collect();
+        return Err(FetchError {
+            message: if detail.is_empty() {
+                format!("HTTP {status}")
+            } else {
+                format!("HTTP {status}: {detail}")
+            },
+            status: Some(status.as_u16()),
+        });
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| FetchError::plain(format!("read body failed: {}", describe(&e))))?
+        .to_vec();
+    Ok(bytes)
+}
+
 /// The same, with request headers of the caller's choosing.
 ///
 /// A collector that reads an API rather than a feed sometimes has to send one:
@@ -690,6 +743,84 @@ mod tests {
         let (bytes, _) = fetch_bytes(&base).await.unwrap();
         let head = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
         assert!(!head.contains("referer:"), "{head}");
+    }
+
+    /// A local server that answers every request with `status` and `body`.
+    fn status_server(status: u16, body: &str) -> String {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = body.to_string();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let resp = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn post_json_sends_its_body_and_headers() {
+        let base = echo_server();
+        let bytes = post_json(
+            &base,
+            &[("x-csrf-token", "tok-1"), ("authorization", "Bearer public")],
+            r#"{"variables":{"count":20}}"#,
+        )
+        .await
+        .unwrap();
+        let echoed = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+
+        assert!(echoed.starts_with("post /"), "{echoed}");
+        assert!(
+            echoed.contains("content-type: application/json"),
+            "{echoed}"
+        );
+        assert!(echoed.contains("x-csrf-token: tok-1"), "{echoed}");
+        assert!(echoed.contains("authorization: bearer public"), "{echoed}");
+        assert!(
+            echoed.contains(r#"{"variables":{"count":20}}"#),
+            "the body is what the endpoint reads: {echoed}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_post_refusal_carries_its_status_and_what_the_endpoint_said() {
+        let base = status_server(
+            404,
+            r#"{"errors":[{"message":"No query found by id: old-id"}]}"#,
+        );
+
+        let error = post_json(&base, &[], "{}").await.unwrap_err();
+
+        assert_eq!(error.status, Some(404));
+        assert!(error.message.starts_with("HTTP 404"), "{}", error.message);
+        assert!(
+            error.message.contains("No query found by id"),
+            "the reason is the part a caller acts on: {}",
+            error.message
+        );
+    }
+
+    #[tokio::test]
+    async fn a_post_refusal_without_a_body_says_only_the_status() {
+        let base = status_server(403, "");
+
+        let error = post_json(&base, &[], "{}").await.unwrap_err();
+
+        assert_eq!(error.status, Some(403));
+        // `StatusCode`'s Display carries the reason phrase, exactly as the plain
+        // fetch's refusal does.
+        assert_eq!(error.message, "HTTP 403 Forbidden");
     }
 
     /// The refresh path does not know what a source is: a subscription whose URL

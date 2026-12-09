@@ -1,0 +1,1424 @@
+//! X's home timeline as a custom source, addressed as `timeline://x.com/home`.
+//!
+//! Three things shape this file, and none of them is decorative:
+//!
+//! * **It collects the reader's own timeline, so it cannot read anything
+//!   without a cookie.** `Source::collect` is handed the subscription's URL and
+//!   nothing else — no database, no application handle — so the cookie reaches
+//!   this module as a process-wide snapshot that the startup path fills and the
+//!   save path refreshes. With none stored, no request is sent: a refusal from
+//!   X would say "unauthorized" where the truth is "you have not stored one".
+//! * **The endpoint is routed by an id X rotates** when it ships front-end
+//!   code. The id is compiled in and used first; a refusal that says X no
+//!   longer knows it sends the source to X's own JavaScript to find the current
+//!   one, once, and retries. When that finds nothing, the failure is the
+//!   hard-coded attempt's, status and all.
+//! * **Body order is a list-design decision.** The row's cover is the first
+//!   image in the body, so pictures come first and the author row — which holds
+//!   the avatar — comes after: a tweet with a picture is covered by the picture
+//!   and one without is covered by the avatar, and neither case leaves a row
+//!   without a thumbnail.
+
+use super::{Collecting, Source};
+use crate::fetch::{self, EntryParts, FetchError, ParsedEntry, ParsedFeed};
+use serde_json::{json, Value};
+use std::sync::RwLock;
+use url::Url;
+
+/// The path this source offers. There is one home timeline per account, so
+/// there is one path and no continuation after it.
+const PATHS: &[&str] = &["home"];
+
+/// What the sidebar calls the subscription, and where its entries point.
+const TITLE: &str = "X 首页时间线";
+const SITE_URL: &str = "https://x.com/home";
+
+/// What one collection asks X for. X answers with what it judges a home
+/// timeline to be, which is commonly more than this and is its own to choose:
+/// the collection stores every item of the answer that carries a tweet.
+const COUNT: u64 = 20;
+
+/// The operation, and the id X's front end currently routes it by. The id
+/// rotates with X's releases — see [`derive_query_id`].
+const OPERATION: &str = "HomeLatestTimeline";
+const QUERY_ID: &str = "iCyHMXVutL66dZyvMtyChA";
+
+/// The bearer token of X's own web client. It is published by every unofficial
+/// client and is not a secret of the reader's: what identifies the reader is
+/// the cookie, and the only credential stored is that one.
+const BEARER: &str = "AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA";
+
+/// A browser's user agent, as the route this was migrated from sent. X's edge
+/// is in front of the same WAF the route worked behind; sending this app's own
+/// `my-timeline-rss/0.1` there is unmeasured, and parity with the working
+/// request is the side to be on.
+const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36";
+
+/// Where X is. Tests point the same code at a local server; a build never
+/// does, which is why this is a constant rather than a setting.
+const X_HOST: &str = "https://x.com";
+
+/// How many of the page's scripts are searched before the derivation gives up.
+/// The operation sits in a chunk reached from the entry bundle, not in every
+/// script the page lists, so this is a bound on cost rather than a claim about
+/// which one it is.
+const SCRIPT_CAP: usize = 12;
+
+/// The message a collection fails with when nothing is stored. It names the
+/// credential and where it is stored, because "unauthorized" would send the
+/// reader to the wrong place.
+const NO_COOKIE: &str = "X timeline collects with a cookie, and none is stored: paste one in Settings under \"X timeline\"";
+
+/// The CSRF token X checks is `ct0`, which is a cookie the reader already has
+/// rather than a second secret. A cookie without it cannot be used.
+const NO_CSRF: &str = "the stored X cookie carries no ct0, the CSRF token X checks";
+
+/// The feature flags the endpoint's answer depends on, as X's web client sends
+/// them. Unknown keys are harmless to X and a missing one is not, so the whole
+/// set travels with every request.
+fn features() -> Value {
+    json!({
+        "rweb_video_screen_enabled": false,
+        "rweb_cashtags_enabled": true,
+        "profile_label_improvements_pcf_label_in_post_enabled": true,
+        "responsive_web_profile_redirect_enabled": false,
+        "rweb_tipjar_consumption_enabled": false,
+        "verified_phone_label_enabled": false,
+        "creator_subscriptions_tweet_preview_api_enabled": true,
+        "responsive_web_graphql_timeline_navigation_enabled": true,
+        "responsive_web_graphql_skip_user_profile_image_extensions_enabled": false,
+        "premium_content_api_read_enabled": false,
+        "communities_web_enable_tweet_community_results_fetch": true,
+        "c9s_tweet_anatomy_moderator_badge_enabled": true,
+        "responsive_web_grok_analyze_button_fetch_trends_enabled": false,
+        "responsive_web_grok_analyze_post_followups_enabled": true,
+        "responsive_web_jetfuel_frame": true,
+        "responsive_web_grok_share_attachment_enabled": true,
+        "responsive_web_grok_annotations_enabled": true,
+        "articles_preview_enabled": true,
+        "responsive_web_edit_tweet_api_enabled": true,
+        "graphql_is_translatable_rweb_tweet_is_translatable_enabled": true,
+        "view_counts_everywhere_api_enabled": true,
+        "longform_notetweets_consumption_enabled": true,
+        "responsive_web_twitter_article_tweet_consumption_enabled": true,
+        "content_disclosure_indicator_enabled": true,
+        "content_disclosure_ai_generated_indicator_enabled": true,
+        "responsive_web_grok_show_grok_translated_post": true,
+        "responsive_web_grok_analysis_button_from_backend": true,
+        "post_ctas_fetch_enabled": true,
+        "freedom_of_speech_not_reach_fetch_enabled": true,
+        "standardized_nudges_misinfo": true,
+        "tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled": true,
+        "longform_notetweets_rich_text_read_enabled": true,
+        "longform_notetweets_inline_media_enabled": false,
+        "responsive_web_grok_image_annotation_enabled": true,
+        "responsive_web_grok_imagine_annotation_enabled": true,
+        "responsive_web_grok_community_note_auto_translation_is_enabled": true,
+        "responsive_web_enhance_cards_enabled": false
+    })
+}
+
+pub struct X;
+
+impl Source for X {
+    fn name(&self) -> &'static str {
+        "x.com"
+    }
+
+    fn paths(&self) -> &'static [&'static str] {
+        PATHS
+    }
+
+    fn canonical_path(&self, path: &str) -> Option<String> {
+        let path = path.trim_matches('/').to_ascii_lowercase();
+        PATHS.contains(&path.as_str()).then_some(path)
+    }
+
+    fn collect<'a>(&'a self, canonical: &'a str) -> Collecting<'a> {
+        Box::pin(collect(canonical))
+    }
+}
+
+// --- Credentials ------------------------------------------------------------
+
+/// The cookie the running build collects with, held where a collector can read
+/// it without a connection.
+///
+/// The startup path fills it from the stored value and the save path refreshes
+/// it, which is why there is exactly one writer per save and none per refresh:
+/// a collection reads it once, before any await, and never holds the lock
+/// across one.
+static COOKIE: RwLock<Option<String>> = RwLock::new(None);
+
+/// Replace the cookie the next collection will use. Called with `None` when the
+/// reader clears the field.
+pub fn set_cookie(cookie: Option<String>) {
+    let mut guard = COOKIE.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = cookie;
+}
+
+/// The cookie the next collection will use, or `None` when none is stored.
+///
+/// A poisoned lock is not a reason to fail every later collection: the value is
+/// only ever replaced as a whole, so the state a poisoned guard leaves behind
+/// is still a coherent one.
+pub fn cookie() -> Option<String> {
+    COOKIE
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// The value of `name` in a `Cookie:` header, as X reads it back.
+///
+/// The CSRF token X checks is the `ct0` cookie, so a reader pasting a cookie
+/// without it gets told so rather than a 403 they cannot interpret.
+fn cookie_value<'a>(cookie: &'a str, name: &str) -> Option<&'a str> {
+    cookie.split(';').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        (key.trim() == name && !value.trim().is_empty()).then(|| value.trim())
+    })
+}
+
+// --- The request ------------------------------------------------------------
+
+fn api_url(query_id: &str, host: &str) -> String {
+    format!("{host}/i/api/graphql/{query_id}/{OPERATION}")
+}
+
+async fn post(
+    query_id: &str,
+    cookie: &str,
+    csrf: &str,
+    host: &str,
+) -> Result<Vec<u8>, FetchError> {
+    let body = json!({
+        "variables": {
+            "count": COUNT,
+            "enableRanking": false,
+            "includePromotedContent": true,
+            "requestContext": "launch"
+        },
+        "features": features(),
+        "queryId": query_id
+    })
+    .to_string();
+    let authorization = format!("Bearer {BEARER}");
+    fetch::post_json(
+        &api_url(query_id, host),
+        &[
+            ("authorization", authorization.as_str()),
+            ("x-csrf-token", csrf),
+            ("cookie", cookie),
+            ("user-agent", USER_AGENT),
+        ],
+        &body,
+    )
+    .await
+}
+
+/// One collection's answer, re-deriving the query id if X has stopped knowing
+/// the one compiled in.
+///
+/// The derivation runs only after a refusal that points at the id, never after
+/// a credential refusal: downloading X's front end to reach the same 403 would
+/// be cost without information. When it finds nothing, the original attempt's
+/// error is what the reader sees — the behaviour of a hard-coded id, status
+/// included.
+async fn answer(cookie: &str, csrf: &str) -> Result<Vec<u8>, FetchError> {
+    answer_at(cookie, csrf, X_HOST).await
+}
+
+/// [`answer`] against `host`: X itself in a build, a fixture server in a test.
+///
+/// Everything the flow does — the first attempt, the refusal that points at the
+/// query id, the derivation, the retry, the remembering — is the same code in
+/// both, which is the only way a test of it means anything.
+async fn answer_at(cookie: &str, csrf: &str, host: &str) -> Result<Vec<u8>, FetchError> {
+    let query_id = current_query_id();
+    let first = post(&query_id, cookie, csrf, host).await;
+    let error = match first {
+        Ok(bytes) => return Ok(bytes),
+        Err(error) => error,
+    };
+    if !points_at_a_rotated_query_id(&error) {
+        return Err(error);
+    }
+    let Some(query_id) = derive_query_id(cookie, host).await else {
+        return Err(error);
+    };
+    match post(&query_id, cookie, csrf, host).await {
+        Ok(bytes) => {
+            remember_query_id(query_id);
+            Ok(bytes)
+        }
+        Err(retry) => Err(retry),
+    }
+}
+
+/// Whether a refusal says the endpoint no longer knows the query id rather than
+/// that the credentials were refused.
+///
+/// An unknown id answers `404`; the body says so in words when the status alone
+/// would be a guess, and `post_json` keeps that sentence on the error.
+fn points_at_a_rotated_query_id(error: &FetchError) -> bool {
+    if error.status == Some(404) {
+        return true;
+    }
+    let message = error.message.to_ascii_lowercase();
+    message.contains("no query found") || message.contains("query id")
+}
+
+// --- Re-derivation ----------------------------------------------------------
+
+/// The query id in force for this run: the derived one once a derivation has
+/// succeeded, otherwise the compiled-in one.
+static DERIVED_QUERY_ID: RwLock<Option<String>> = RwLock::new(None);
+
+fn current_query_id() -> String {
+    DERIVED_QUERY_ID
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+        .unwrap_or_else(|| QUERY_ID.to_string())
+}
+
+fn remember_query_id(query_id: String) {
+    let mut guard = DERIVED_QUERY_ID
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = Some(query_id);
+}
+
+/// X's current query id for [`OPERATION`], read from X's own front end, or
+/// `None` when it cannot be found.
+///
+/// The page is fetched with the reader's cookie: the chunk list is behind the
+/// logged-in shell, and the logged-out page's single entry script carries no
+/// timeline operations at all. Each script the page lists is then fetched and
+/// searched, stopping at the first one that names the operation.
+async fn derive_query_id(cookie: &str, host: &str) -> Option<String> {
+    let page = format!("{host}/home");
+    let (bytes, _) = fetch::fetch_bytes_with(&page, &[("cookie", cookie), ("user-agent", USER_AGENT)])
+        .await
+        .ok()?;
+    let html = String::from_utf8_lossy(&bytes).to_string();
+    for url in script_urls(&html, host) {
+        let Ok((bytes, _)) = fetch::fetch_bytes(&url).await else {
+            continue;
+        };
+        if let Some(query_id) = query_id_in(&String::from_utf8_lossy(&bytes)) {
+            return Some(query_id);
+        }
+    }
+    None
+}
+
+/// The script addresses a page loads, resolved against the host that served it.
+fn script_urls(html: &str, host: &str) -> Vec<String> {
+    let document = scraper::Html::parse_fragment(html);
+    let selector = scraper::Selector::parse("script[src]").expect("static selector");
+    let base = Url::parse(host).expect("a static url");
+    document
+        .select(&selector)
+        .filter_map(|script| script.value().attr("src"))
+        .filter(|src| src.contains(".js"))
+        .filter_map(|src| base.join(src).ok())
+        .map(|url| url.to_string())
+        .take(SCRIPT_CAP)
+        .collect()
+}
+
+/// The query id X's front end routes [`OPERATION`] by, read out of a bundle.
+///
+/// The id and the operation name are written next to each other, but the bundle
+/// is minified JavaScript and is not this program's to interpret, so the search
+/// is positional: for every place the operation is named, the query id nearest
+/// to it wins, and of those the nearest pair wins overall.
+///
+/// Both halves of that rule were needed by measurements against the fixtures:
+///
+/// * **The nearest id, not the first in a window.** A bundle carries both
+///   orders — `{queryId:"…",operationName:"…"}` and
+///   `{operationName:"…",queryId:"…"}` — so the first id in a window belongs
+///   to whichever operation happened to be written first.
+/// * **Every mention, not the first one.** The name also occurs in places that
+///   are not an operation at all (a comment, a string), and anchoring on the
+///   first occurrence pairs the name with an unrelated id.
+///
+/// An id further than [`MAX_ID_DISTANCE`] bytes from a mention is not written
+/// beside one, and guessing from it would be worse than failing.
+fn query_id_in(bundle: &str) -> Option<String> {
+    const MAX_ID_DISTANCE: usize = 512;
+
+    let bytes = bundle.as_bytes();
+    let mut best: Option<(usize, String)> = None;
+    let mut from = 0;
+    while let Some(found) = find(&bytes[from..], OPERATION.as_bytes()) {
+        let at = from + found;
+        let start = at.saturating_sub(2_000);
+        let end = (at + 4_000).min(bytes.len());
+        let window = String::from_utf8_lossy(&bytes[start..end]);
+        let operation_at = at - start;
+
+        let mut closest: Option<(usize, String)> = None;
+        for quote in ['"', '\''] {
+            let pattern = format!("queryId:{quote}");
+            let mut scan = 0;
+            while let Some(found) = window[scan..].find(&pattern) {
+                let value_at = scan + found + pattern.len();
+                let Some(value_len) = window[value_at..].find(quote) else {
+                    break;
+                };
+                if value_len == 0 {
+                    break;
+                }
+                let distance = (scan + found).abs_diff(operation_at);
+                let nearer = closest.as_ref().is_none_or(|(best, _)| distance < *best);
+                if distance <= MAX_ID_DISTANCE && nearer {
+                    closest = Some((distance, window[value_at..value_at + value_len].to_string()));
+                }
+                scan = value_at + value_len;
+            }
+        }
+        if let Some((distance, query_id)) = closest {
+            let better = best.as_ref().is_none_or(|(best, _)| distance < *best);
+            if better {
+                best = Some((distance, query_id));
+            }
+        }
+        from = at + OPERATION.len();
+    }
+    best.map(|(_, query_id)| query_id)
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+// --- Reading the answer -----------------------------------------------------
+
+/// One collection's answer as a feed, or the reason it is not one.
+///
+/// An answer that carries no item this build can read is a failure rather than
+/// a successful empty refresh: a home timeline that parses to nothing means the
+/// shape changed, and "no new entries" would hide that.
+fn feed_from(answer: &Value) -> Result<ParsedFeed, FetchError> {
+    let mut entries = Vec::new();
+    if let Some(instructions) = answer
+        .pointer("/data/home/home_timeline_urt/instructions")
+        .and_then(Value::as_array)
+    {
+        for instruction in instructions {
+            let Some(items) = instruction.get("entries").and_then(Value::as_array) else {
+                continue;
+            };
+            for item in items {
+                if let Some(entry) = entry_from(item) {
+                    entries.push(entry);
+                }
+            }
+        }
+    }
+    if entries.is_empty() {
+        return Err(FetchError::plain(no_item_message(answer)));
+    }
+    Ok(ParsedFeed {
+        title: TITLE.to_string(),
+        site_url: Some(SITE_URL.to_string()),
+        entries,
+    })
+}
+
+fn no_item_message(answer: &Value) -> String {
+    let mut message = "X answered, but no timeline item was read from the answer".to_string();
+    if let Some(reason) = answer.pointer("/errors/0/message").and_then(Value::as_str) {
+        message.push_str(&format!(": {reason}"));
+    }
+    message
+}
+
+/// One timeline item as an entry, or `None` when it is not a tweet.
+///
+/// The filter is the entry's own id: promoted slots, conversation modules and
+/// cursors are items of the answer that carry no tweet, and a promoted slot
+/// does carry a tweet-shaped object, which is why the id — not the payload —
+/// decides.
+fn entry_from(item: &Value) -> Option<ParsedEntry> {
+    let entry_id = item.get("entryId")?.as_str()?;
+    if !entry_id.starts_with("tweet-") {
+        return None;
+    }
+    let result = item.pointer("/content/itemContent/tweet_results/result")?;
+    if result.get("__typename").and_then(Value::as_str) != Some("Tweet") {
+        return None;
+    }
+    if !result.get("legacy").is_some_and(Value::is_object) {
+        return None;
+    }
+
+    // A retweet stands for the tweet it retweets: that tweet's address is the
+    // entry's identity, so a tweet and a retweet of it are one stored entry
+    // rather than two rows carrying the same text.
+    let inner = result
+        .pointer("/legacy/retweeted_status_result/result")
+        .filter(|tweet| {
+            tweet.get("__typename").and_then(Value::as_str) == Some("Tweet")
+                && tweet.get("legacy").is_some_and(Value::is_object)
+        });
+    let (tweet, retweeter) = match inner {
+        Some(inner) => (inner, user_of(result).and_then(screen_name)),
+        None => (result, None),
+    };
+
+    let user = user_of(tweet)?;
+    let author = screen_name(&user)?;
+    let id = tweet_id(tweet)?;
+    let link = format!("https://x.com/{author}/status/{id}");
+
+    let text = tweet_text(tweet);
+    let title = truncate(&text, 80);
+    let body = body_html(tweet, retweeter.as_deref());
+
+    Some(fetch::finish_entry(EntryParts {
+        guid: &link,
+        title: Some(&title),
+        link: Some(&link),
+        // The list's snippet is the author line, not the opening of the text:
+        // the body begins with pictures and the author row, so an excerpt taken
+        // from it would name the author instead of saying what was written.
+        summary_html: &author_line(user),
+        body_html: &body,
+        fallback_html: "",
+        published_at: published_at(tweet),
+        declared_cover: None,
+        bases: &[SITE_URL],
+    }))
+}
+
+fn tweet_id(tweet: &Value) -> Option<String> {
+    tweet
+        .get("rest_id")
+        .or_else(|| tweet.pointer("/legacy/id_str"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+fn user_of(tweet: &Value) -> Option<&Value> {
+    tweet
+        .pointer("/core/user_results/result")
+        .filter(|value| value.is_object())
+}
+
+fn screen_name(user: &Value) -> Option<String> {
+    user.pointer("/core/screen_name")
+        .or_else(|| user.pointer("/legacy/screen_name"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+fn display_name(user: &Value) -> String {
+    user.pointer("/core/name")
+        .or_else(|| user.pointer("/legacy/name"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The author as the list shows it: who, then the handle that names them.
+fn author_line(user: &Value) -> String {
+    let name = display_name(user);
+    match screen_name(user) {
+        Some(handle) if !name.is_empty() => format!("{name} @{handle}"),
+        Some(handle) => format!("@{handle}"),
+        None => name,
+    }
+}
+
+/// The tweet's own text: an article's title, else a long-form note, else the
+/// text with anything past the display range cut off — the same three-step read
+/// the route this was migrated from made, in the same order.
+fn tweet_text(tweet: &Value) -> String {
+    if let Some(article) = article(tweet) {
+        if !article.title.is_empty() {
+            return article.title;
+        }
+    }
+    if let Some(note) = tweet
+        .pointer("/note_tweet/note_tweet_results/result/text")
+        .and_then(Value::as_str)
+    {
+        if !note.is_empty() {
+            return note.to_string();
+        }
+    }
+    let full = tweet
+        .pointer("/legacy/full_text")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let Some(end) = tweet
+        .pointer("/legacy/display_text_range")
+        .and_then(Value::as_array)
+        .and_then(|range| range.get(1))
+        .and_then(Value::as_u64)
+    else {
+        return full.to_string();
+    };
+    let end = end as usize;
+    if end >= full.encode_utf16().count() {
+        return full.to_string();
+    }
+    // X's range is an offset in UTF-16 units, which is what the browser's own
+    // slice counted; slicing characters instead would cut a different place for
+    // anything outside the basic plane.
+    let units: Vec<u16> = full.encode_utf16().take(end).collect();
+    String::from_utf16(&units).unwrap_or_else(|_| full.to_string())
+}
+
+/// An article tweet's own parts, when the item carries one.
+struct Article {
+    title: String,
+    preview: String,
+    cover: String,
+}
+
+fn article(tweet: &Value) -> Option<Article> {
+    let article = tweet.pointer("/article/article_results/result")?;
+    Some(Article {
+        title: article
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        preview: article
+            .get("preview_text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        cover: article
+            .pointer("/cover_media/media_info/original_img_url")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    })
+}
+
+fn published_at(tweet: &Value) -> Option<String> {
+    let raw = tweet.pointer("/legacy/created_at").and_then(Value::as_str)?;
+    chrono::DateTime::parse_from_str(raw, "%a %b %d %H:%M:%S %z %Y")
+        .ok()
+        .map(|stamp| stamp.with_timezone(&chrono::Utc).to_rfc3339())
+}
+
+// --- The body ---------------------------------------------------------------
+
+/// The entry's body, in the order that makes its cover well defined:
+/// pictures, then the author row, then the text, then a quoted tweet.
+///
+/// A retweet is shown as what it retweets, with a line naming who retweeted it.
+/// That line carries no image, so it does not move the cover.
+fn body_html(tweet: &Value, retweeter: Option<&str>) -> String {
+    let mut html = String::new();
+    if let Some(who) = retweeter {
+        html.push_str(&format!(
+            "<p style=\"color:#666;font-size:0.9em\">转推自 @{}</p>",
+            escape(who)
+        ));
+    }
+    html.push_str(&pictures(tweet));
+    if let Some(user) = user_of(tweet) {
+        html.push_str(&author_row(user));
+    }
+    if let Some(article) = article(tweet) {
+        if !article.title.is_empty() {
+            html.push_str(&format!("<p><strong>{}</strong></p>", escape(&article.title)));
+        }
+        if !article.preview.is_empty() {
+            html.push_str(&format!("<p>{}</p>", escape(&article.preview)));
+        }
+    } else {
+        html.push_str(&format!("<p>{}</p>", escape(&tweet_text(tweet))));
+    }
+    if let Some(quoted) = tweet
+        .pointer("/quoted_status_result/result")
+        .filter(|quoted| {
+            quoted.get("__typename").and_then(Value::as_str) == Some("Tweet")
+                && quoted.get("legacy").is_some_and(Value::is_object)
+        })
+    {
+        html.push_str(&quote_html(quoted));
+    }
+    html
+}
+
+/// Every picture the tweet carries, first, so the first of them is the row's
+/// cover: the tweet's own picture when there is one.
+fn pictures(tweet: &Value) -> String {
+    let mut html = String::new();
+    if let Some(article) = article(tweet) {
+        if !article.cover.is_empty() {
+            html.push_str(&format!(
+                "<p><img src=\"{}\" alt=\"\" /></p>",
+                escape(&article.cover)
+            ));
+        }
+    }
+    let media = tweet
+        .pointer("/legacy/extended_entities/media")
+        .or_else(|| tweet.pointer("/legacy/entities/media"))
+        .and_then(Value::as_array);
+    for media in media.into_iter().flatten() {
+        let kind = media.get("type").and_then(Value::as_str).unwrap_or("photo");
+        let src = media.get("media_url_https").and_then(Value::as_str).unwrap_or("");
+        if src.is_empty() {
+            continue;
+        }
+        if kind == "photo" {
+            html.push_str(&format!("<br/><img src=\"{}\" alt=\"\" />", escape(src)));
+            continue;
+        }
+        // A video is linked rather than embedded: the poster is the picture,
+        // and the largest mp4 is what the link opens.
+        let href = best_mp4(media)
+            .or_else(|| {
+                media
+                    .get("expanded_url")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        let label = if kind == "animated_gif" { "GIF" } else { "Video" };
+        html.push_str(&format!(
+            "<br/><a href=\"{}\"><img src=\"{}\" alt=\"\" /><br/><span style=\"font-size:0.9em;color:#666\">▶ {label}</span></a>",
+            escape(&href),
+            escape(src)
+        ));
+    }
+    html
+}
+
+/// The highest-bitrate mp4 of a video, which is the one worth opening.
+fn best_mp4(media: &Value) -> Option<String> {
+    let variants = media.pointer("/video_info/variants")?.as_array()?;
+    variants
+        .iter()
+        .filter(|variant| variant.get("content_type").and_then(Value::as_str) == Some("video/mp4"))
+        .filter_map(|variant| {
+            let url = variant.get("url")?.as_str()?.to_string();
+            let bitrate = variant.get("bitrate").and_then(Value::as_u64).unwrap_or(0);
+            Some((bitrate, url))
+        })
+        .max_by_key(|(bitrate, _)| *bitrate)
+        .map(|(_, url)| url)
+}
+
+/// The author row: avatar, name, handle. It sits after the pictures so that a
+/// tweet with a picture is covered by the picture, and is the first image —
+/// and therefore the cover — when there is none.
+fn author_row(user: &Value) -> String {
+    let avatar = user
+        .pointer("/avatar/image_url")
+        .or_else(|| user.pointer("/legacy/profile_image_url_https"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let name = display_name(user);
+    let handle = screen_name(user).unwrap_or_default();
+
+    let mut html = String::from("<table><tr>");
+    if !avatar.is_empty() {
+        html.push_str(&format!(
+            "<td valign=\"top\"><img src=\"{}\" width=\"48\" height=\"48\" alt=\"\" /></td>",
+            escape(avatar)
+        ));
+    }
+    html.push_str(&format!(
+        "<td style=\"padding-left:10px\"><strong>{}</strong><br/><span style=\"color:#666\">@{}</span></td></tr></table>",
+        escape(&name),
+        escape(&handle)
+    ));
+    html
+}
+
+fn quote_html(quoted: &Value) -> String {
+    let user = match user_of(quoted) {
+        Some(user) => user,
+        None => return String::new(),
+    };
+    let name = display_name(user);
+    let handle = screen_name(user).unwrap_or_default();
+    format!(
+        "<blockquote style=\"border-left:4px solid #ccc;padding-left:10px;margin:10px 0;color:#555\"><strong>{}</strong> <span style=\"color:#666\">@{}</span><br/>{}</blockquote>",
+        escape(&name),
+        escape(&handle),
+        escape(&tweet_text(quoted))
+    )
+}
+
+/// Text escaped for the HTML this module builds.
+///
+/// `finish_entry` sanitises what comes out of here, but ammonia parses it
+/// first: an unescaped `<` in a tweet would be read as markup rather than as
+/// the tweet's own character.
+fn escape(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
+/// The title, cut at `limit` characters.
+fn truncate(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_string();
+    }
+    let mut cut: String = text.chars().take(limit).collect();
+    cut.push('…');
+    cut
+}
+
+// --- One collection ---------------------------------------------------------
+
+async fn collect(_canonical: &str) -> Result<ParsedFeed, FetchError> {
+    // Before any request: with no cookie, X could only answer "unauthorized",
+    // which would send the reader looking for a credential they have not been
+    // asked for yet.
+    let cookie = cookie().ok_or_else(|| FetchError::plain(NO_COOKIE))?;
+    let csrf = cookie_value(&cookie, "ct0").ok_or_else(|| FetchError::plain(NO_CSRF))?;
+    let bytes = answer(&cookie, csrf).await?;
+    let value: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| FetchError::plain(format!("X's timeline answer did not parse: {e}")))?;
+    feed_from(&value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// The credential snapshot is process-wide, so every test that touches it
+    /// takes this: without it, a test asserting "no cookie is stored" would
+    /// race one that had just stored one.
+    fn credentials() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    const FIXTURE: &str = include_str!("../../testdata/x-home.json");
+    const PAGE: &str = include_str!("../../testdata/x-page.html");
+    const BUNDLE: &str = include_str!("../../testdata/x-bundle.js");
+
+    /// The id the synthetic bundle carries beside the operation.
+    const DERIVED_ID: &str = "f0RMer3333CCCC";
+
+    /// The derivation is process-wide once a run has succeeded, so every test
+    /// that exercises it takes this and starts from the compiled-in id.
+    fn derivation() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn forget_the_derived_id() {
+        *DERIVED_QUERY_ID
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
+    /// A local server that answers by path with a status and a body, and
+    /// records the path of every request it was asked for.
+    fn server(routes: Vec<(String, u16, String)>) -> (String, std::sync::Arc<Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut request = Vec::new();
+                let mut chunk = [0u8; 4096];
+                // Read the whole request: a POST's body can arrive after its
+                // head, and answering on the head alone would lose it.
+                loop {
+                    let read = stream.read(&mut chunk).unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&chunk[..read]);
+                    let Some(head_end) = find(&request, b"\r\n\r\n") else {
+                        continue;
+                    };
+                    let head = String::from_utf8_lossy(&request[..head_end]).to_ascii_lowercase();
+                    let body = head
+                        .lines()
+                        .find(|line| line.starts_with("content-length:"))
+                        .and_then(|line| line.split(':').nth(1))
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if request.len() >= head_end + 4 + body {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&request).to_string();
+                let path = text.split_whitespace().nth(1).unwrap_or("/").to_string();
+                log.lock().unwrap().push(path.clone());
+                let (status, body) = routes
+                    .iter()
+                    .find(|(route, _, _)| *route == path)
+                    .map(|(_, status, body)| (*status, body.clone()))
+                    .unwrap_or((404, r#"{"errors":[{"message":"not found"}]}"#.to_string()));
+                let reason = match status {
+                    200 => "OK",
+                    403 => "Forbidden",
+                    404 => "Not Found",
+                    _ => "",
+                };
+                let response = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        (format!("http://{addr}"), seen)
+    }
+
+    /// The path the compiled-in id answers on, which a rotation makes a 404.
+    fn compiled_route() -> String {
+        format!("/i/api/graphql/{QUERY_ID}/{OPERATION}")
+    }
+
+    fn derived_route() -> String {
+        format!("/i/api/graphql/{DERIVED_ID}/{OPERATION}")
+    }
+
+    /// A one-entry timeline, as a body the reader would recognise.
+    fn timeline_body() -> String {
+        answer_with(&[tweet_item("111", tweet("111", "author", "hello"))]).to_string()
+    }
+
+    /// The failure a result carries, without needing the feed half to be
+    /// printable: `unwrap_err` would ask for `Debug` on a `ParsedFeed`.
+    fn failure(result: Result<ParsedFeed, FetchError>) -> FetchError {
+        match result {
+            Ok(_) => panic!("expected a failure, got a feed"),
+            Err(error) => error,
+        }
+    }
+
+    fn answer() -> Value {
+        serde_json::from_str(FIXTURE).expect("the captured answer parses")
+    }
+
+    fn feed() -> ParsedFeed {
+        feed_from(&answer()).expect("the captured answer is a feed")
+    }
+
+    /// A minimal answer carrying one item, for the cases the capture does not
+    /// hold — built here rather than in the fixture, because it is a shape to
+    /// be asserted and not a capture of anything.
+    fn answer_with(items: &[Value]) -> Value {
+        json!({"data": {"home": {"home_timeline_urt": {"instructions": [
+            {"type": "TimelineAddEntries", "entries": items}
+        ]}}}})
+    }
+
+    fn tweet_item(id: &str, tweet: Value) -> Value {
+        json!({
+            "entryId": format!("tweet-{id}"),
+            "content": {"itemContent": {"tweet_results": {"result": tweet}}}
+        })
+    }
+
+    /// A bare tweet: an id, an author, a time, and text.
+    fn tweet(id: &str, handle: &str, text: &str) -> Value {
+        json!({
+            "__typename": "Tweet",
+            "rest_id": id,
+            "legacy": {
+                "id_str": id,
+                "full_text": text,
+                "created_at": "Wed Oct 05 20:19:24 +0000 2022",
+                "display_text_range": [0, text.chars().count()]
+            },
+            "core": {"user_results": {"result": {
+                "core": {"name": "Some One", "screen_name": handle},
+                "avatar": {"image_url": "https://pbs.twimg.com/profile_images/1/a_normal.jpg"}
+            }}}
+        })
+    }
+
+    #[test]
+    fn the_captured_answer_is_read_into_one_entry_per_tweet() {
+        let feed = feed();
+        assert_eq!(feed.title, "X 首页时间线");
+        assert_eq!(feed.site_url.as_deref(), Some("https://x.com/home"));
+        assert_eq!(
+            feed.entries.len(),
+            24,
+            "the capture holds 24 tweets among promoted slots, a conversation \
+             module and a cursor"
+        );
+    }
+
+    #[test]
+    fn items_that_carry_no_tweet_are_not_entries() {
+        let mut ids: Vec<String> = answer()["data"]["home"]["home_timeline_urt"]["instructions"][0]
+            ["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["entryId"].as_str().unwrap().to_string())
+            .collect();
+        assert!(ids.iter().any(|id| id.starts_with("promoted-")));
+        assert!(ids.iter().any(|id| id.starts_with("home-")));
+        assert!(ids.iter().any(|id| id.starts_with("cursor-")));
+        ids.retain(|id| id.starts_with("tweet-"));
+        assert_eq!(feed().entries.len(), ids.len());
+
+        let feed = feed();
+        for entry in &feed.entries {
+            assert!(
+                entry.link.as_deref().is_some_and(|link| link.starts_with("https://x.com/")),
+                "{} has no status address",
+                entry.title
+            );
+        }
+    }
+
+    #[test]
+    fn an_entry_is_identified_by_the_status_address_it_stands_for() {
+        // The capture's one retweet: identified by the tweet it retweets, so a
+        // tweet and a retweet of it are the same stored entry.
+        let feed = feed();
+        let retweet = feed
+            .entries
+            .iter()
+            .find(|entry| entry.guid.contains("2130597433419903261"))
+            .expect("the retweeted tweet is an entry");
+        assert_eq!(
+            retweet.guid,
+            retweet.link.as_deref().unwrap(),
+            "identity and link are one address"
+        );
+        assert!(
+            retweet.content_html.contains("转推自 @"),
+            "a retweet names who retweeted it: {}",
+            retweet.content_html
+        );
+    }
+
+    #[test]
+    fn a_tweet_and_a_retweet_of_it_are_one_entry() {
+        // Not in the capture, so it is built: the two items of one answer that
+        // stand for the same tweet.
+        let original = tweet("111", "author", "the original");
+        let mut retweet = tweet("222", "reader", "reading this");
+        retweet["legacy"]["retweeted_status_result"] = json!({"result": original});
+        let feed = feed_from(&answer_with(&[
+            tweet_item("222", retweet),
+            tweet_item("111", tweet("111", "author", "the original")),
+        ]))
+        .unwrap();
+
+        let ids: std::collections::HashSet<&str> =
+            feed.entries.iter().map(|entry| entry.guid.as_str()).collect();
+        assert_eq!(
+            ids.len(),
+            1,
+            "the retweet and the tweet it retweets are one row: {ids:?}"
+        );
+        assert!(ids.contains("https://x.com/author/status/111"));
+    }
+
+    #[test]
+    fn two_different_tweets_are_two_entries() {
+        let feed = feed_from(&answer_with(&[
+            tweet_item("111", tweet("111", "a", "one")),
+            tweet_item("222", tweet("222", "b", "two")),
+        ]))
+        .unwrap();
+        assert_eq!(feed.entries.len(), 2);
+        assert_ne!(feed.entries[0].guid, feed.entries[1].guid);
+    }
+
+    #[test]
+    fn an_entry_is_dated_by_when_the_tweet_was_posted() {
+        // The first tweet of the capture, and the entry it became: the stored
+        // time is the tweet's own `created_at`, read as the instant it states.
+        let captured = answer();
+        let items = captured["data"]["home"]["home_timeline_urt"]["instructions"][0]["entries"]
+            .as_array()
+            .unwrap();
+        let item = items
+            .iter()
+            .find(|item| item["entryId"].as_str().is_some_and(|id| id.starts_with("tweet-")))
+            .unwrap();
+        let tweet = &item["content"]["itemContent"]["tweet_results"]["result"];
+        let posted = published_at(tweet).expect("a publication time");
+
+        let expected = chrono::DateTime::parse_from_str(
+            tweet["legacy"]["created_at"].as_str().unwrap(),
+            "%a %b %d %H:%M:%S %z %Y",
+        )
+        .unwrap()
+        .with_timezone(&chrono::Utc)
+        .to_rfc3339();
+        assert_eq!(posted, expected);
+
+        let id = tweet["rest_id"].as_str().unwrap();
+        let captured_feed = feed();
+        let entry = captured_feed
+            .entries
+            .iter()
+            .find(|entry| entry.guid.ends_with(&format!("/{id}")))
+            .expect("the tweet is an entry");
+        assert_eq!(entry.published_at.as_deref(), Some(posted.as_str()));
+    }
+
+    #[test]
+    fn the_title_is_the_text_cut_at_eighty_characters() {
+        let feed = feed();
+        let long = feed
+            .entries
+            .iter()
+            .max_by_key(|entry| entry.title.chars().count())
+            .unwrap();
+        assert!(
+            long.title.chars().count() <= 81,
+            "eighty characters and the ellipsis: {}",
+            long.title.chars().count()
+        );
+        for entry in &feed.entries {
+            assert!(
+                entry.title.chars().count() <= 81,
+                "{} is longer than the title allows",
+                entry.title.chars().count()
+            );
+        }
+    }
+
+    #[test]
+    fn the_snippet_is_the_author_line() {
+        let feed = feed();
+        for entry in &feed.entries {
+            assert!(
+                entry.excerpt.contains('@'),
+                "the author line is what a reader scans for: {:?}",
+                entry.excerpt
+            );
+            assert!(
+                !entry.excerpt.starts_with(&entry.title),
+                "the snippet must not repeat the title: {:?}",
+                entry.excerpt
+            );
+        }
+    }
+
+    #[test]
+    fn a_tweet_with_a_picture_is_covered_by_the_picture() {
+        let feed = feed();
+        let picture = feed
+            .entries
+            .iter()
+            .find(|entry| {
+                entry
+                    .image_url
+                    .as_deref()
+                    .is_some_and(|url| url.contains("pbs.twimg.com/media"))
+            })
+            .expect("the capture holds a tweet with a photograph");
+        assert!(
+            picture.content_html.contains("pbs.twimg.com/media"),
+            "the cover is the picture the body opens with"
+        );
+    }
+
+    #[test]
+    fn a_tweet_without_a_picture_is_covered_by_the_avatar() {
+        let feed = feed();
+        let plain = feed
+            .entries
+            .iter()
+            .find(|entry| {
+                entry
+                    .image_url
+                    .as_deref()
+                    .is_some_and(|url| url.contains("profile_images"))
+            })
+            .expect("the capture holds a text-only tweet");
+        // And the avatar is what the body opens with when nothing else is
+        // there to open with: it is the first image, so it is the cover.
+        let first_image = plain.content_html.find("<img").expect("an avatar");
+        let name_at = plain
+            .content_html
+            .find("<strong>")
+            .expect("the author row follows it");
+        assert!(first_image < name_at, "picture before the author row");
+    }
+
+    #[test]
+    fn the_body_puts_the_picture_before_the_author() {
+        let feed = feed();
+        for entry in &feed.entries {
+            // An entry with neither picture nor avatar has no cover at all,
+            // which the specification allows; it has no order to check either.
+            let (Some(picture), Some(name)) = (
+                entry.content_html.find("<img"),
+                entry.content_html.find("<strong>"),
+            ) else {
+                continue;
+            };
+            assert!(
+                picture < name,
+                "the first image decides the cover, so it comes first: {}",
+                entry.title
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_collection_with_no_cookie_fails_before_it_sends_anything() {
+        let _guard = credentials();
+        set_cookie(None);
+
+        let error = failure(collect("timeline://x.com/home").await);
+
+        assert!(
+            error.message.contains("none is stored"),
+            "{}",
+            error.message
+        );
+        assert!(
+            error.message.contains("X timeline"),
+            "the message names where the cookie is stored: {}",
+            error.message
+        );
+        assert_eq!(error.status, None, "nothing was requested");
+    }
+
+    #[tokio::test]
+    async fn a_cookie_without_ct0_is_refused_by_name() {
+        let _guard = credentials();
+        set_cookie(Some("auth_token=abc".to_string()));
+
+        let error = failure(collect("timeline://x.com/home").await);
+
+        assert!(error.message.contains("ct0"), "{}", error.message);
+        assert_eq!(error.status, None, "nothing was requested");
+    }
+
+    #[test]
+    fn an_answer_with_no_item_is_a_failure_that_says_so() {
+        let empty = answer_with(&[]);
+        let error = failure(feed_from(&empty));
+        assert!(
+            error.message.contains("no timeline item"),
+            "{}",
+            error.message
+        );
+        assert_eq!(error.status, None, "not an upstream refusal");
+    }
+
+    #[test]
+    fn an_answer_that_cannot_be_read_names_what_x_said() {
+        let refused = json!({"errors": [{"message": "Unauthorized"}]});
+        let error = failure(feed_from(&refused));
+        assert!(error.message.contains("Unauthorized"), "{}", error.message);
+    }
+
+    #[test]
+    fn the_cookie_is_read_as_a_header_value() {
+        assert_eq!(
+            cookie_value("auth_token=abc; ct0=the-token", "ct0"),
+            Some("the-token")
+        );
+        assert_eq!(cookie_value("auth_token=abc", "ct0"), None);
+        assert_eq!(cookie_value("ct0=", "ct0"), None, "empty is not a token");
+    }
+
+    #[test]
+    fn the_title_never_splits_a_character() {
+        assert_eq!(truncate("short", 80), "short");
+        assert_eq!(truncate("一二三四五", 3), "一二三…");
+    }
+
+    /// Task 1.2's test: the snapshot is what the save path sets and the next
+    /// read sees. It lives here because the snapshot does.
+    #[test]
+    fn a_snapshot_set_by_one_call_is_what_a_later_read_sees() {
+        let _guard = credentials();
+        set_cookie(None);
+        assert_eq!(cookie(), None, "nothing has stored a cookie yet");
+
+        set_cookie(Some("auth_token=abc; ct0=xyz".to_string()));
+        assert_eq!(
+            cookie().as_deref(),
+            Some("auth_token=abc; ct0=xyz"),
+            "a collection must read what the save path set"
+        );
+
+        set_cookie(None);
+        assert_eq!(cookie(), None, "a cleared field must not be sent");
+    }
+
+    // --- Re-derivation ------------------------------------------------------
+
+    #[test]
+    fn the_page_fixture_lists_the_scripts_that_load() {
+        let urls = script_urls(PAGE, "http://fixture.example");
+        assert_eq!(
+            urls,
+            vec![
+                // In load order: the root-relative address and the relative
+                // one are resolved against the host that served the page, the
+                // absolute one is kept as written. The inline script and the
+                // URL that is not JavaScript are not script addresses at all.
+                "http://fixture.example/x-web/entry-client.js".to_string(),
+                "https://abs.twimg.com/x-web/x-web/vendor.js".to_string(),
+                "http://fixture.example/x-web/manifest.js".to_string(),
+            ],
+            "{urls:?}"
+        );
+    }
+
+    #[test]
+    fn the_query_id_is_the_one_beside_the_operation() {
+        let found = query_id_in(BUNDLE).expect("the operation is in the bundle");
+        assert_eq!(
+            found, DERIVED_ID,
+            "not the id belonging to whichever operation was written first"
+        );
+    }
+
+    #[test]
+    fn the_query_id_is_found_when_the_name_comes_first() {
+        // The other order X writes an operation in: the id follows the name,
+        // so the nearest id *before* it belongs to the previous operation.
+        let bundle = r#"
+var a={queryId:"previous000001",operationName:"SomethingElse"};
+var b={operationName:"HomeLatestTimeline",variables:{count:20},queryId:"thisOne000002"};
+"#;
+        assert_eq!(query_id_in(bundle).as_deref(), Some("thisOne000002"));
+    }
+
+    #[test]
+    fn a_query_id_far_from_the_operation_is_not_guessed() {
+        let filler = "x".repeat(900);
+        let bundle = format!(
+            "var a={{queryId:\"nowhere000001\",operationName:\"Other\"}};{filler}var b={{operationName:\"{OPERATION}\"}};"
+        );
+        assert_eq!(
+            query_id_in(&bundle),
+            None,
+            "an id written a page away is not this operation's"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rotated_query_id_is_re_derived_once_and_then_remembered() {
+        let _guard = derivation();
+        forget_the_derived_id();
+
+        let (host, seen) = server(vec![
+            ("/home".to_string(), 200, PAGE.to_string()),
+            (
+                "/x-web/entry-client.js".to_string(),
+                200,
+                BUNDLE.to_string(),
+            ),
+            (
+                compiled_route(),
+                404,
+                format!(r#"{{"errors":[{{"message":"No query found by id: {QUERY_ID}"}}]}}"#),
+            ),
+            (derived_route(), 200, timeline_body()),
+        ]);
+
+        let first = answer_at("auth_token=a; ct0=b", "b", &host)
+            .await
+            .expect("the derived id answers");
+        assert!(serde_json::from_slice::<Value>(&first).is_ok());
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                compiled_route(),
+                "/home".to_string(),
+                "/x-web/entry-client.js".to_string(),
+                derived_route(),
+            ],
+            "one refusal, one derivation, one retry"
+        );
+
+        answer_at("auth_token=a; ct0=b", "b", &host)
+            .await
+            .expect("the remembered id answers");
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            5,
+            "the derived id is used from memory: no second page or bundle fetch"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_cookie_does_not_send_the_source_to_xs_front_end() {
+        let _guard = derivation();
+        forget_the_derived_id();
+
+        let (host, seen) = server(vec![(
+            compiled_route(),
+            403,
+            r#"{"errors":[{"message":"Unauthorized"}]}"#.to_string(),
+        )]);
+
+        let error = answer_at("auth_token=a; ct0=b", "b", &host)
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.status, Some(403));
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            1,
+            "a credential refusal is not a rotation: no bundle was fetched"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_derivation_that_finds_nothing_fails_with_the_original_status() {
+        let _guard = derivation();
+        forget_the_derived_id();
+
+        // A page whose bundle does not name the operation: the compiled-in id
+        // stays in force and its own failure is what the reader sees.
+        let page = r#"<html><body><script src="/bundle.js"></script></body></html>"#;
+        let bundle = r#"var a={queryId:\"someOtherId\",operationName:\"SomethingElse\"};"#;
+        let (host, seen) = server(vec![
+            ("/home".to_string(), 200, page.to_string()),
+            ("/bundle.js".to_string(), 200, bundle.to_string()),
+            (
+                compiled_route(),
+                404,
+                format!(r#"{{"errors":[{{"message":"No query found by id: {QUERY_ID}"}}]}}"#),
+            ),
+        ]);
+
+        let error = answer_at("auth_token=a; ct0=b", "b", &host)
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.status, Some(404), "{}", error.message);
+        assert!(error.message.contains("No query found"), "{}", error.message);
+        assert_eq!(seen.lock().unwrap().len(), 3);
+        assert_eq!(current_query_id(), QUERY_ID, "nothing was remembered");
+    }
+}

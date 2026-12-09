@@ -233,6 +233,15 @@ export function saveRetention(setting: RetentionSetting): Promise<void> {
   return invoke("save_retention", { setting });
 }
 
+/** The cookie the X source collects with, or `null` when none is stored. */
+export function loadXCookie(): Promise<string | null> {
+  return invoke<string | null>("load_x_cookie");
+}
+
+export function saveXCookie(cookie: string): Promise<void> {
+  return invoke("save_x_cookie", { cookie });
+}
+
 /** One retention cleanup run, in batches; resolves with the rows removed.
  *  The refresh scheduler's tick calls this; application startup runs the same
  *  batches in Rust without asking anyone. */
