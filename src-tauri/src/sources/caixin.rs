@@ -33,6 +33,37 @@
 //! carried both. Both requests have to succeed — a collection that reports
 //! success for a list it never read is the failure this app spent a change
 //! removing from a sibling source.
+//!
+//! **The author blogs are a second path, not a second source.** `blog/<slug>`
+//! collects one author at `https://<slug>.blog.caixin.com/`, and it is the only
+//! part of this file that reads markup: the id the post list is filtered by is
+//! `window.authorId`, declared by the page the reader would open anyway,
+//! because no endpoint here takes a slug — measured 2026-12-09,
+//! `blog-api/post/authors` searches by *display name* and answers nothing for
+//! a slug, and the post list ignores every slug-shaped parameter it is given.
+//! What makes that safe is that its absence is detectable: asked with no
+//! author id at all, the same post list answers the **site-wide index** rather
+//! than an error, so a page carrying no author id fails this collection instead
+//! of quietly handing the reader somebody else's posts.
+//!
+//! Three more measurements decide the rest of that path:
+//!
+//! * **A JSON body is ignored.** The endpoint reads form fields or query
+//!   parameters, so a `Content-Type: application/json` POST is answered with
+//!   the site-wide index — a *successful* response carrying other authors'
+//!   posts. The list is therefore read with query parameters on a GET, which
+//!   also needs no fetch primitive this build does not already have.
+//! * **The pagination fields describe the platform.** `totalElements`,
+//!   `totalPages` and `lastPage` stay at 5233 posts / 262 pages of twenty for
+//!   an author with a few hundred, whatever the author filter says, while
+//!   `data` itself is filtered. So one collection is one request of twenty and
+//!   reads `data` and nothing else.
+//! * **`publishTime` is epoch milliseconds.** An absolute instant, unlike the
+//!   wall clock `news` reads, so this path dates posts without consulting the
+//!   clock at all.
+//!
+//! The decisions behind all of this are in
+//! `openspec/changes/add-caixin-blog-source/design.md`.
 
 use super::{Collecting, Source};
 use crate::fetch::{self, EntryParts, FetchError, ParsedEntry, ParsedFeed};
@@ -43,6 +74,21 @@ use url::Url;
 
 /// The list this source offers, named after the site's own section.
 const PATHS: &[&str] = &["news"];
+
+/// The other path this source offers: `blog/<author-slug>`.
+///
+/// Deliberately not in [`PATHS`], because every path in `paths()` is offered
+/// to the reader as a subscription that resolves unchanged, and `blog` on its
+/// own is not one — an author's posts need the author. What it *is* is stated
+/// by [`Caixin::path_help`], which is what the refusal error shows.
+const BLOG: &str = "blog";
+
+/// The same path with the separator a subscription carries after it, so the
+/// dispatch and the canonicaliser cannot drift apart on a string literal.
+const BLOG_PATH: &str = "blog/";
+
+/// The `news` path, as [`PATHS`] states it.
+const NEWS_PATH: &str = "news";
 
 /// Where both lists live. The subject decides which list; both ids are
 /// hardcoded in the homepage's own `getMoreNewsForIndex` script.
@@ -85,12 +131,46 @@ impl Source for Caixin {
 
     fn canonical_path(&self, path: &str) -> Option<String> {
         let path = path.trim_matches('/').to_ascii_lowercase();
-        PATHS.contains(&path.as_str()).then_some(path)
+        if PATHS.contains(&path.as_str()) {
+            return Some(path);
+        }
+        let (head, slug) = path.split_once('/')?;
+        (head == BLOG && is_author_slug(slug)).then(|| format!("{BLOG}/{slug}"))
+    }
+
+    /// The plain list, plus the shape of the path that continues with a value.
+    ///
+    /// `paths` is finite and this source's path space is not, so the error
+    /// states the shape rather than every path it would accept — the same
+    /// judgement `douban` makes for `movie_hot[/<min>]`. The difference is that
+    /// douban's plain form *is* a subscription and this one is not, which is
+    /// why `blog` appears in neither `paths` nor the offers.
+    fn path_help(&self) -> String {
+        format!("{}, {BLOG}/<author-slug>", PATHS.join(", "))
     }
 
     fn collect<'a>(&'a self, canonical: &'a str) -> Collecting<'a> {
         Box::pin(collect(canonical))
     }
+}
+
+/// An author slug as a domain label may be written: letters, digits and
+/// hyphens, neither starting nor ending with one, at most sixty-three of them.
+///
+/// Checked character by character for the reason `douban::minimum` is: parsing
+/// alone would also accept things a reader did not type on purpose, and every
+/// one of those would become a subscription of its own. Case is already folded
+/// by the caller — a slug is a DNS label, so `Wuxiaobo` and `wuxiaobo` are one
+/// hostname, which is the opposite of the caution in `mod.rs` against folding
+/// a free-text path such as a search term.
+fn is_author_slug(slug: &str) -> bool {
+    if slug.is_empty() || slug.len() > 63 {
+        return false;
+    }
+    let bytes = slug.as_bytes();
+    bytes[0].is_ascii_alphanumeric()
+        && bytes[bytes.len() - 1].is_ascii_alphanumeric()
+        && bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-')
 }
 
 /// One item as the list carries it.
@@ -334,13 +414,294 @@ async fn fetch_list(which: &str, url: &str) -> Result<Vec<u8>, FetchError> {
         })
 }
 
+/// Which of the two collections a canonical URL names.
+///
+/// `news` and `blog/<slug>` are the only two answers `canonical_path` has, and
+/// a URL naming neither fails before any request is made.
 async fn collect(canonical: &str) -> Result<ParsedFeed, FetchError> {
-    if collection(canonical).is_none() {
-        return Err(FetchError::plain(format!("not a caixin list: {canonical}")));
+    match collection(canonical) {
+        Some(path) if path == NEWS_PATH => collect_news().await,
+        Some(path) => match path.strip_prefix(BLOG_PATH) {
+            Some(slug) => collect_blog(slug).await,
+            None => Err(FetchError::plain(format!("not a caixin list: {canonical}"))),
+        },
+        None => Err(FetchError::plain(format!("not a caixin list: {canonical}"))),
     }
+}
+
+async fn collect_news() -> Result<ParsedFeed, FetchError> {
     let news = fetch_list("news list", &text_list_url()).await?;
     let photos = fetch_list("photo list", &photo_list_url()).await?;
     parse_collection(&news, &photos)
+}
+
+/// Where an author's own blog is served.
+fn author_page(slug: &str) -> String {
+    format!("https://{slug}.blog.caixin.com/")
+}
+
+/// The post list the publisher's own front end reads for an author.
+///
+/// Query parameters on a GET, not a body: measured 2026-12-09, a JSON body to
+/// this endpoint is ignored outright and the answer is the site-wide index — a
+/// successful response carrying other authors' posts. Form fields and query
+/// parameters are both read, and the GET needs no fetch primitive this build
+/// does not already have.
+const POSTS: &str = "https://blog.caixin.com/blog-api/post/posts";
+
+/// One request's worth of an author's posts: the first page of twenty, the
+/// count the replaced route asked for. The answer's pagination fields describe
+/// the whole platform whatever the author filter says (measured: 5233 posts and
+/// 262 pages of twenty for an author with a few hundred), so there is no page
+/// two to ask for — `data` is read, and nothing else in the payload is.
+const POSTS_PAGE: u32 = 1;
+const POSTS_SIZE: u32 = 20;
+
+fn posts_url(author_id: &str) -> String {
+    format!(
+        "{POSTS}?page={POSTS_PAGE}&size={POSTS_SIZE}&authorId={author_id}\
+         &sort=publishTime&direction=DESC"
+    )
+}
+
+/// The author an author's own page declares.
+struct Author {
+    /// The id the post list is filtered by: assigned by the publisher, never
+    /// reused for another author, and the only thing the list is asked with.
+    id: String,
+    /// The display name, for the feed's title. The page states it; when it
+    /// does not, the name the posts carry stands in.
+    name: Option<String>,
+}
+
+/// The author an author's page declares, or `None` when it declares none.
+///
+/// This is the one place in this file that reads markup, and what it reads is
+/// a script variable the site's own front end needs in order to render that
+/// page — the only slug-shaped handle anywhere in the publisher's interfaces.
+/// What makes it safe is the failure: a page without an author id fails here,
+/// while the post list asked with no author id answers the site-wide index
+/// rather than an error, so "no id" must never become "no filter".
+fn author_identity(page: &str) -> Option<Author> {
+    let id = assigned_number(page, "window.authorId")?;
+    Some(Author {
+        id: id.to_string(),
+        name: assigned_string(page, "window.authorName").map(str::to_string),
+    })
+}
+
+/// What follows `key =` on the page, with the spacing around it removed.
+fn assigned<'a>(page: &'a str, key: &str) -> Option<&'a str> {
+    let after = page.split(key).nth(1)?;
+    Some(after.trim_start().strip_prefix('=')?.trim_start())
+}
+
+/// The digits `key =` assigns, as the page writes them.
+fn assigned_number<'a>(page: &'a str, key: &str) -> Option<&'a str> {
+    let after = assigned(page, key)?;
+    let end = after
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(after.len());
+    (end > 0).then_some(&after[..end])
+}
+
+/// The quoted string `key =` assigns.
+fn assigned_string<'a>(page: &'a str, key: &str) -> Option<&'a str> {
+    let after = assigned(page, key)?;
+    let rest = after.strip_prefix('"')?;
+    Some(&rest[..rest.find('"')?])
+}
+
+/// The publisher's answer, as its own shape.
+///
+/// Three outcomes, deliberately not interchangeable: a body that is not JSON, a
+/// body that is not a list — the publisher's error object carries `code` and
+/// `msg` and no `data` at all — and a list, which may be empty.
+#[derive(Debug, Deserialize)]
+struct Posts {
+    #[serde(default)]
+    data: Option<Vec<Post>>,
+}
+
+/// One post as the list carries it.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Post {
+    /// The title.
+    #[serde(default)]
+    title: Option<String>,
+    /// The abstract, always two hundred characters of it: the publisher's own
+    /// truncation, not a slice this source takes.
+    #[serde(default)]
+    brief: Option<String>,
+    /// The post's address, which is also its identity — the same string the
+    /// replaced route stored, so the entries already in the library are the
+    /// entries this path collects.
+    #[serde(default)]
+    guid: String,
+    /// The post's illustration when it carries one: a URL, or `null`.
+    #[serde(default)]
+    thumbnail: Option<String>,
+    /// When it was published, in epoch milliseconds — an absolute instant,
+    /// which is why this path has none of the wall-clock trouble `news` records.
+    #[serde(default)]
+    publish_time: Option<i64>,
+    /// The author's display name, the second choice for the feed's title.
+    #[serde(default)]
+    display_name: Option<String>,
+}
+
+/// The post list's bytes, with a failure that says they were not a list.
+fn parse_posts(bytes: &[u8]) -> Result<Vec<Post>, String> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|e| format!("caixin's blog post list answered something that is not text: {e}"))?;
+    let payload: Posts = serde_json::from_str(text)
+        .map_err(|e| format!("caixin's blog post list did not parse: {e}"))?;
+    payload
+        .data
+        .ok_or_else(|| "caixin's blog post list answered a payload with no item list".to_string())
+}
+
+/// When a post was published, as an absolute instant.
+///
+/// Epoch milliseconds, which is what the publisher states: an instant rather
+/// than a wall clock, so nothing here consults the current time and no
+/// collection can date a post to its own day or its own year. One that cannot
+/// be read is `None`, so the store dates the entry by arrival instead of
+/// recording an invented date.
+fn published_at_millis(millis: i64) -> Option<String> {
+    chrono::DateTime::from_timestamp_millis(millis).map(|at| at.to_rfc3339())
+}
+
+/// A post's illustration, when it carries one.
+fn cover(post: &Post) -> Option<&str> {
+    let url = post.thumbnail.as_deref()?.trim();
+    (!url.is_empty()).then_some(url)
+}
+
+/// The body an entry carries: its illustration, then the brief.
+///
+/// The same shape `news` builds, for the same reason: no `style` on the image,
+/// because the sanitizer drops it at ingest.
+fn post_body(post: &Post, cover: Option<&str>) -> String {
+    let mut html = String::new();
+    if let Some(cover) = cover {
+        html.push_str(&format!(
+            r#"<img src="{}" alt="{}">"#,
+            escape(cover),
+            escape(post.title.as_deref().unwrap_or(""))
+        ));
+    }
+    if let Some(brief) = post.brief.as_deref().filter(|brief| !brief.trim().is_empty()) {
+        html.push_str(&format!("<p>{}</p>", escape(brief)));
+    }
+    html
+}
+
+/// One post as a stored entry, through the shared ingest rules.
+///
+/// Identity and link are both the post's own address, exactly as `news` treats
+/// the article's — which is what makes a second collection of the same post
+/// update one row, and what keeps the entries the replaced route stored as the
+/// same entries.
+fn post_entry(post: &Post) -> Option<ParsedEntry> {
+    let link = post.guid.trim();
+    if link.is_empty() {
+        return None;
+    }
+    let cover = cover(post);
+    let html = post_body(post, cover);
+    let title = post.title.as_deref().filter(|title| !title.trim().is_empty());
+    Some(fetch::finish_entry(EntryParts {
+        guid: link,
+        title,
+        link: Some(link),
+        // The brief is a real abstract, so it makes the better list snippet.
+        summary_html: post.brief.as_deref().unwrap_or(""),
+        body_html: &html,
+        // A collector writes the body itself, so there is no media text to fall
+        // back to.
+        fallback_html: "",
+        published_at: post.publish_time.and_then(published_at_millis),
+        declared_cover: cover.map(str::to_string),
+        bases: &[],
+    }))
+}
+
+/// One author's posts, one per identity.
+///
+/// The list is the publisher's own and should not repeat a post, but a payload
+/// that did would otherwise store it twice and split its read state, so
+/// identity decides — the same rule `news` applies to its two lists.
+fn blog_entries(posts: &[Post]) -> Vec<ParsedEntry> {
+    let mut seen = HashSet::new();
+    let mut collected = Vec::with_capacity(posts.len());
+    for post in posts {
+        let Some(entry) = post_entry(post) else { continue };
+        if seen.insert(entry.guid.clone()) {
+            collected.push(entry);
+        }
+    }
+    collected
+}
+
+/// One author's blog as a feed.
+///
+/// The title is the name the page declares, then the name the posts carry, then
+/// the slug — in that order, because a publisher renaming an author must not
+/// leave the sidebar naming a slug, and a page stating no name must not leave
+/// it empty. The store rewrites the title on every collection, so a rename
+/// follows without a migration.
+fn feed_for_author(slug: &str, author: &Author, posts: &[Post]) -> ParsedFeed {
+    let name = author
+        .name
+        .clone()
+        .or_else(|| posts.first().and_then(|post| post.display_name.clone()))
+        .unwrap_or_else(|| slug.to_string());
+    ParsedFeed {
+        title: format!("{name}的财新博客"),
+        site_url: Some(author_page(slug)),
+        entries: blog_entries(posts),
+    }
+}
+
+/// One of the blog's two reads, with a failure naming the author and which
+/// read it was. The status travels separately, as everywhere else.
+async fn fetch_blog_bytes(which: &str, slug: &str, url: &str) -> Result<Vec<u8>, FetchError> {
+    fetch::fetch_bytes(url)
+        .await
+        .map(|(bytes, _final_url)| bytes)
+        .map_err(|e| FetchError {
+            message: format!("caixin blog {slug}'s {which}: {}", e.message),
+            status: e.status,
+        })
+}
+
+/// The failure for a page that declares no author, naming the slug.
+///
+/// A separate function because the absence of an author id is the one outcome
+/// of this path that must never be confused with an empty list: the post list,
+/// asked with no id, answers the site-wide index, so "no id" has to be this
+/// sentence rather than a collection of somebody else's posts.
+fn no_author(slug: &str) -> FetchError {
+    FetchError::plain(format!(
+        "caixin blog: {slug} carries no author id on its page, so this is not an author's blog"
+    ))
+}
+
+/// One author's blog: the page for the id, the list for the posts.
+///
+/// Two reads and nothing else — the posts themselves are not fetched, no
+/// credential is sent, and no host outside the publisher's own is contacted.
+async fn collect_blog(slug: &str) -> Result<ParsedFeed, FetchError> {
+    let page = fetch_blog_bytes("page", slug, &author_page(slug)).await?;
+    let page = std::str::from_utf8(&page).map_err(|e| {
+        FetchError::plain(format!("caixin blog {slug}'s page answered something that is not text: {e}"))
+    })?;
+    let author = author_identity(page).ok_or_else(|| no_author(slug))?;
+    let posts = fetch_blog_bytes("post list", slug, &posts_url(&author.id)).await?;
+    let posts = parse_posts(&posts).map_err(FetchError::plain)?;
+    Ok(feed_for_author(slug, &author, &posts))
 }
 
 #[cfg(test)]
@@ -632,13 +993,341 @@ mod tests {
         );
         // And the mark it recorded is inside the seven-day window the sync
         // document shares, which is what the replaced feed's 2025 dates broke.
-        let day: String = conn
+        // The window is measured against the clock, so a fixture captured long
+        // enough ago carries no mark at all — which is the rule working, not a
+        // regression. The assertion is therefore the half that does not expire:
+        // whenever a mark exists it carries the publisher's own day, and when
+        // one does not, the entry's day is provably outside the window.
+        use rusqlite::OptionalExtension;
+        let day: Option<String> = conn
             .query_row(
                 "SELECT day FROM sync_marks WHERE guid LIKE '%102511037.html'",
                 [],
                 |r| r.get(0),
             )
+            .optional()
             .unwrap();
-        assert_eq!(day, "2026-12-02");
+        match day {
+            Some(day) => assert_eq!(day, "2026-12-02"),
+            None => {
+                let horizon = db::advance_read_horizon(&conn, None).unwrap();
+                assert!(
+                    &reported.sort_key[..10] < horizon.as_str(),
+                    "a mark is missing for an entry inside the window: {} vs {}",
+                    &reported.sort_key[..10],
+                    horizon
+                );
+            }
+        }
+    }
+
+    // The author blogs: timeline://caixin/blog/<slug>.
+
+    /// The author's own blog page, captured 2026-12-10 with this build's own
+    /// user agent. It declares the id twice and the display name twice, which
+    /// is what the site's own front end reads.
+    const AUTHOR_PAGE: &str = include_str!("../../testdata/caixin-blog-author.html");
+
+    /// An address that is not an author's blog, captured the same day: the
+    /// publisher answers 200 with a script redirect to its 404 and declares no
+    /// author at all — the shape that has to fail rather than collect.
+    const NOT_AUTHOR_PAGE: &str = include_str!("../../testdata/caixin-blog-not-author.html");
+
+    /// The author's post list, trimmed to three items — two carrying a
+    /// thumbnail, one carrying none — captured 2026-12-10. Trimming drops whole
+    /// items from `data` and leaves the envelope, including the platform-wide
+    /// pagination fields this source does not read, as the publisher sent it.
+    const POSTS: &str = include_str!("../../testdata/caixin-blog-posts.json");
+
+    /// The publisher's own error object: valid JSON, no item list in it.
+    const REFUSED_POSTS: &str = include_str!("../../testdata/caixin-blog-refused.json");
+
+    fn posts() -> Vec<Post> {
+        parse_posts(POSTS.as_bytes()).unwrap()
+    }
+
+    fn author() -> Author {
+        author_identity(AUTHOR_PAGE).unwrap()
+    }
+
+    #[test]
+    fn the_blog_path_carries_a_slug_and_the_list_path_does_not() {
+        assert_eq!(
+            Caixin.canonical_path("blog/wuxiaobo").as_deref(),
+            Some("blog/wuxiaobo")
+        );
+        assert_eq!(
+            Caixin.canonical_path("/Blog/Wuxiaobo/").as_deref(),
+            Some("blog/wuxiaobo"),
+            "a slug is a DNS label, so its case is folded"
+        );
+        assert_eq!(Caixin.canonical_path("news").as_deref(), Some("news"));
+        for written in [
+            "blog",
+            "blog/",
+            "blog/wuxiaobo/extra",
+            "blog/wu xiaobo",
+            "blog/wu_xiaobo",
+            "blog/-wuxiaobo",
+            "blog/wuxiaobo-",
+            "blog/.",
+            "blog/wuxiaobo.blog.caixin.com",
+            "news/extra",
+        ] {
+            assert_eq!(Caixin.canonical_path(written), None, "{written}");
+        }
+        // A domain label is at most sixty-three characters.
+        let too_long = format!("blog/{}", "a".repeat(64));
+        assert_eq!(Caixin.canonical_path(&too_long), None);
+        let longest = format!("blog/{}", "a".repeat(63));
+        assert_eq!(Caixin.canonical_path(&longest).as_deref(), Some(longest.as_str()));
+    }
+
+    #[test]
+    fn the_blog_path_is_stated_as_a_shape_rather_than_a_list() {
+        // `paths()` cannot list it — `blog` alone is not a subscription — so the
+        // refusal is what tells a reader how the path is written.
+        assert_eq!(Caixin.path_help(), "news, blog/<author-slug>");
+    }
+
+    #[test]
+    fn a_blog_url_resolves_to_its_canonical_form() {
+        assert_eq!(
+            collection("timeline://caixin/blog/wuxiaobo").as_deref(),
+            Some("blog/wuxiaobo")
+        );
+        assert_eq!(
+            collection("timeline://caixin/BLOG/Wuxiaobo").as_deref(),
+            Some("blog/wuxiaobo")
+        );
+        assert_eq!(collection("timeline://caixin/blog"), None);
+        assert_eq!(collection("timeline://caixin/news").as_deref(), Some("news"));
+    }
+
+    #[test]
+    fn the_blog_reads_are_the_endpoints_the_site_itself_calls() {
+        assert_eq!(author_page("wuxiaobo"), "https://wuxiaobo.blog.caixin.com/");
+        // Query parameters on a GET: a JSON body to this endpoint is ignored,
+        // which is why nothing here posts one.
+        assert_eq!(
+            posts_url("2538"),
+            "https://blog.caixin.com/blog-api/post/posts?page=1&size=20&authorId=2538\
+             &sort=publishTime&direction=DESC"
+        );
+    }
+
+    #[test]
+    fn the_author_page_declares_the_author_the_list_is_asked_for() {
+        let author = author();
+        assert_eq!(author.id, "2538");
+        assert_eq!(author.name.as_deref(), Some("吴晓波"));
+        // An address that is not an author's blog declares nothing, and that is
+        // the answer the collection fails on — never an unfiltered list.
+        assert!(author_identity(NOT_AUTHOR_PAGE).is_none());
+        assert!(author_identity("").is_none());
+        let error = no_author("thisauthordoesnotexist123");
+        assert!(error.message.contains("thisauthordoesnotexist123"), "{}", error.message);
+        assert!(error.status.is_none());
+    }
+
+    #[test]
+    fn a_captured_post_list_yields_the_posts_it_carries() {
+        let posts = posts();
+        assert_eq!(posts.len(), 3);
+        assert_eq!(posts[0].title.as_deref(), Some("“一次性App”越来越多了"));
+        assert_eq!(
+            posts[0].guid,
+            "https://wuxiaobo.blog.caixin.com/archives/289345"
+        );
+        assert!(posts[0].brief.as_deref().unwrap().starts_with("“截至11月17日"));
+        assert!(posts[0].thumbnail.is_some());
+        assert!(posts[2].thumbnail.is_none(), "the third post carries no image");
+    }
+
+    #[test]
+    fn a_payload_with_no_item_list_is_not_an_empty_collection() {
+        let error = parse_posts(REFUSED_POSTS.as_bytes()).unwrap_err();
+        assert!(error.contains("post list"), "{error}");
+        assert!(error.contains("no item list"), "{error}");
+    }
+
+    #[test]
+    fn a_body_that_is_not_json_names_the_blog_list() {
+        // The same two failures `news` distinguishes: bytes that are not text,
+        // and text that is not the payload.
+        let not_text = parse_posts(&[0xff, 0xfe, 0x3c]).unwrap_err();
+        assert!(not_text.contains("post list"), "{not_text}");
+        assert!(not_text.contains("not text"), "{not_text}");
+
+        let error = parse_posts(b"<html>429 Too Many Requests</html>").unwrap_err();
+        assert!(error.contains("post list"), "{error}");
+        assert!(error.contains("did not parse"), "{error}");
+    }
+
+    #[test]
+    fn an_empty_blog_list_is_a_collection_with_no_entries() {
+        let empty = parse_posts(br#"{"code":0,"msg":null,"data":[]}"#).unwrap();
+        assert!(empty.is_empty());
+        let feed = feed_for_author("wuxiaobo", &author(), &empty);
+        assert!(feed.entries.is_empty());
+        assert_eq!(feed.title, "吴晓波的财新博客");
+    }
+
+    #[test]
+    fn a_post_is_dated_by_its_own_publish_time() {
+        // The value the spec's scenario names, to the instant it names.
+        assert_eq!(
+            published_at_millis(1796797272000).as_deref(),
+            Some("2026-12-09T06:21:12+00:00")
+        );
+        assert_eq!(
+            published_at_millis(1796869974000).as_deref(),
+            Some("2026-12-10T02:32:54+00:00")
+        );
+        assert_eq!(
+            published_at_millis(1795059468000).as_deref(),
+            Some("2026-11-19T03:37:48+00:00")
+        );
+        // The only argument is the publisher's own number, so the same instant
+        // is answered whenever it is asked: nothing here can date a post to the
+        // collection's day, let alone its year.
+        for millis in [1796869974000, 1795059468000] {
+            assert_eq!(published_at_millis(millis), published_at_millis(millis));
+        }
+        // A number that is not a time is no time, not the collection's.
+        assert_eq!(published_at_millis(i64::MAX), None);
+        assert_eq!(published_at_millis(i64::MIN), None);
+    }
+
+    #[test]
+    fn a_post_carries_its_brief_and_its_thumbnail() {
+        let posts = posts();
+        let stored = post_entry(&posts[0]).unwrap();
+        assert_eq!(stored.guid, posts[0].guid);
+        assert_eq!(stored.link.as_deref(), Some(posts[0].guid.as_str()));
+        assert!(
+            stored.excerpt.starts_with("“截至11月17日"),
+            "the snippet is the publisher's brief: {}",
+            stored.excerpt
+        );
+        assert_ne!(
+            Some(stored.excerpt.as_str()),
+            posts[0].title.as_deref(),
+            "the snippet comes from the brief, not the title"
+        );
+        let thumbnail = posts[0].thumbnail.as_deref().unwrap();
+        assert_eq!(stored.image_url.as_deref(), Some(thumbnail));
+        assert!(stored.content_html.contains(thumbnail), "{}", stored.content_html);
+        assert!(
+            stored.content_html.contains(&escape(posts[0].brief.as_deref().unwrap())),
+            "the body carries the brief"
+        );
+        assert_eq!(stored.published_at.as_deref(), Some("2026-12-10T02:32:54+00:00"));
+
+        // A post without an illustration is still collected, without one.
+        let plain = post_entry(&posts[2]).unwrap();
+        assert_eq!(plain.image_url, None);
+        assert!(!plain.content_html.contains("<img"));
+        assert!(!plain.excerpt.is_empty());
+    }
+
+    #[test]
+    fn a_post_without_an_address_is_dropped() {
+        let document = r#"{"data":[
+            {"title":"no address","guid":"   ","brief":"a"},
+            {"title":"has one","guid":"https://wuxiaobo.blog.caixin.com/archives/1","brief":"b"}
+        ]}"#;
+        let posts = parse_posts(document.as_bytes()).unwrap();
+        let entries = blog_entries(&posts);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].guid, "https://wuxiaobo.blog.caixin.com/archives/1");
+    }
+
+    #[test]
+    fn a_post_listed_twice_is_one_entry() {
+        let listed = posts();
+        let once = blog_entries(&listed);
+        let twice: Vec<Post> = posts().into_iter().chain(posts()).collect();
+        let both = blog_entries(&twice);
+        assert_eq!(both.len(), once.len());
+        assert_eq!(
+            both.iter().map(|entry| entry.guid.as_str()).collect::<Vec<_>>(),
+            once.iter().map(|entry| entry.guid.as_str()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn the_channel_names_the_author() {
+        let feed = feed_for_author("wuxiaobo", &author(), &posts());
+        assert_eq!(feed.title, "吴晓波的财新博客");
+        assert_eq!(feed.site_url.as_deref(), Some("https://wuxiaobo.blog.caixin.com/"));
+        assert_eq!(feed.entries.len(), 3);
+
+        // The page states no name, so the posts' own name stands in.
+        let nameless = Author {
+            id: author().id,
+            name: None,
+        };
+        assert_eq!(
+            feed_for_author("wuxiaobo", &nameless, &posts()).title,
+            "吴晓波的财新博客"
+        );
+
+        // Neither states one: the slug, which is at least the address.
+        let silent = feed_for_author("wuxiaobo", &nameless, &[]);
+        assert_eq!(silent.title, "wuxiaobo的财新博客");
+        assert!(silent.entries.is_empty());
+    }
+
+    #[test]
+    fn one_collection_stores_one_row_per_post() {
+        let parsed = feed_for_author("wuxiaobo", &author(), &posts());
+        let conn = open_memory().unwrap();
+        let stored = fetch::store_feed(&conn, "timeline://caixin/blog/wuxiaobo", &parsed).unwrap();
+        assert_eq!(stored.new_entries, 3, "three posts, however often listed");
+        assert_eq!(db::count_feed_entries(&conn, stored.feed_id).unwrap(), 3);
+    }
+
+    #[test]
+    fn a_later_blog_collection_adds_nothing_and_keeps_read_state() {
+        let conn = open_memory().unwrap();
+        let url = "timeline://caixin/blog/wuxiaobo";
+        let parsed = || feed_for_author("wuxiaobo", &author(), &posts());
+        let first = fetch::store_feed(&conn, url, &parsed()).unwrap();
+        let reported = db::list_all_entries(&conn, "all", db::EntryScope::All)
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.title.contains("一次性App"))
+            .unwrap();
+        // The whole point of a timestamp in milliseconds: the day an entry is
+        // ordered by is the day the publisher posted it.
+        assert_eq!(reported.published_at.as_deref(), Some("2026-12-10T02:32:54+00:00"));
+        assert_eq!(&reported.sort_key[..10], "2026-12-10");
+        db::set_read(&conn, reported.id, true).unwrap();
+
+        let second = fetch::store_feed(&conn, url, &parsed()).unwrap();
+
+        assert_eq!(second.feed_id, first.feed_id, "the same subscription");
+        assert_eq!(second.new_entries, 0, "the same posts");
+        let entries = db::list_all_entries(&conn, "all", db::EntryScope::All).unwrap();
+        assert_eq!(entries.len(), 3);
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.title.contains("一次性App") && entry.is_read),
+            "read state survives a collection of the same list"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_canonical_url_naming_neither_collection_is_refused() {
+        // Refused before any request: a path this source does not offer is not
+        // a collection that found nothing.
+        let error = collect("timeline://caixin/photos")
+            .await
+            .err()
+            .expect("a path this source does not offer must fail the collection");
+        assert!(error.message.contains("not a caixin list"), "{}", error.message);
+        assert!(error.status.is_none());
     }
 }

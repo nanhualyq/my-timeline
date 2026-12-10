@@ -374,10 +374,47 @@ mod tests {
     }
 
     #[test]
+    fn a_caixin_blog_resolves_to_its_canonical_form() {
+        let resolved = resolve("timeline://caixin/blog/wuxiaobo").unwrap();
+        assert_eq!(resolved.source.name(), "caixin");
+        assert_eq!(resolved.url, "timeline://caixin/blog/wuxiaobo");
+
+        // The slug is a DNS label, so its case is folded by the source.
+        let shouting = resolve("timeline://CAIXIN/BLOG/Wuxiaobo").unwrap();
+        assert_eq!(shouting.url, resolved.url);
+    }
+
+    #[test]
     fn an_unknown_path_in_caixin_names_the_path_it_offers() {
         let message = rejection("timeline://caixin/photos");
         assert!(message.contains("no path"), "{message}");
         assert!(message.contains("news"), "{message}");
+    }
+
+    #[test]
+    fn a_caixin_path_without_an_author_states_the_blog_shape() {
+        // `blog` is in no offer and no list, because it is not a subscription
+        // on its own — so the refusal is what says how the path is written.
+        for input in [
+            "timeline://caixin/blog",
+            "timeline://caixin/blog/wuxiaobo/extra",
+            "timeline://caixin/blog/wu xiaobo",
+        ] {
+            let message = rejection(input);
+            assert!(message.contains("blog/<author-slug>"), "{input}: {message}");
+            assert!(message.contains("news"), "{input}: {message}");
+        }
+    }
+
+    #[test]
+    fn the_blog_path_is_not_offered_without_its_author() {
+        // Every offered URL resolves unchanged, and `blog` alone would not, so
+        // the input offers `caixin`'s list and nothing else.
+        let offers: Vec<_> = suggestions()
+            .into_iter()
+            .filter(|url| url.contains("caixin"))
+            .collect();
+        assert_eq!(offers, vec!["timeline://caixin/news"]);
     }
 
     #[test]
