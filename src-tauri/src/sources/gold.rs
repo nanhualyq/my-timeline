@@ -1,7 +1,7 @@
 //! Gold spot price as a custom source: every collection records one reading,
 //! and the reading's own timestamp from the price API identifies it.
 //!
-//! Measurements behind the design (probed 2026-12-06):
+//! Measurements behind the design (probed 2026-12-06 and 2026-12-10):
 //!
 //! * **The source is `api.gold-api.com`, keyless.** Google's "gold price"
 //!   result panel holds the number a reader would look for, but it is
@@ -14,14 +14,23 @@
 //!   enough to identify a reading, and it never claims the price moved. It is
 //!   also why changing a subscription's refresh interval re-keys nothing — the
 //!   guid follows the upstream stamp, never the collector's calendar or clock.
-//! * **Two requests, both required.** The USD quote is the headline number and
-//!   the CNY quote is what the gram price is computed from; a half answer is a
-//!   failure, not a half entry — the same rule caixin's two lists follow.
+//! * **Two requests, one reading; either quote may be missing.** The USD quote
+//!   is the headline number and the CNY quote is what the gram price is
+//!   computed from. The provider does not answer reliably: measured
+//!   2026-12-10, a burst of eight requests to `/price/XAU` came back `404`
+//!   with `{"error": "Symbol not found"}` seven times and
+//!   `/price/XAU/CNY` eight times out of eight, yet a retry of the same URL
+//!   answered `200` — it answers per IP, and the reader's egress address
+//!   changes. So an unusable quote is treated as one that did not arrive, not
+//!   as a fatal answer: the reading carries the figures that did arrive, and
+//!   only two unusable quotes fail the collection. A figure from an answer
+//!   that failed a check never reaches an entry.
 //!
 //! A refusal, an unparseable body, a missing `price` or `updatedAt`, a
 //! currency that is not the one the endpoint promises, or a stamp that is not
-//! an instant are each a named failure. None of them is recorded as a
-//! collection that found nothing.
+//! an instant each make *that quote* unusable. When no quote is usable the
+//! collection fails with a message naming what each request came back with,
+//! and it is never recorded as a collection that found nothing.
 
 use super::{Collecting, Source};
 use crate::fetch::{self, EntryParts, FetchError, ParsedEntry, ParsedFeed};
@@ -129,21 +138,51 @@ fn parse_quote(bytes: &[u8], want: &str) -> Result<Quote, String> {
 
 /// One reading as a stored entry.
 ///
-/// The identity is the USD quote's `updatedAt`: that quote is the headline
-/// number, and its stamp is what the source publishes as *the* reading. The
-/// two answers can straddle a tick, so their stamps need not match — requiring
+/// The identity is the `updatedAt` of the quote the reading was built from:
+/// the USD quote's when both answered, the answering quote's when only one
+/// did. Either way the guid has the same shape, so a reading first recorded
+/// from one quote alone gains its missing figure in place when a later
+/// collection finds both — same stamp, same entry, read state untouched. The
+/// two answers can straddle a tick, so their stamps need not match; requiring
 /// equality would fail a collection over a race the reader cannot see.
-fn entry(usd: &Quote, cny: &Quote) -> ParsedEntry {
-    let guid = format!("{GUID_PREFIX}{}", usd.updated_at);
-    let gram = cny.price / GRAMS_PER_TROY_OUNCE;
-    let title = format!("金价 ${:.2}/盎司 ({:.1} 元/克)", usd.price, gram);
+///
+/// Each figure is written only when its quote exists, and keeps its unit when
+/// it is: a dollar price per troy ounce, a yuan price per gram, never one
+/// standing in for the other.
+fn entry(usd: Option<&Quote>, cny: Option<&Quote>) -> ParsedEntry {
+    let gram = cny.map(|cny| cny.price / GRAMS_PER_TROY_OUNCE);
+    let (title, body) = match (usd, cny, gram) {
+        (Some(usd), Some(cny), Some(gram)) => (
+            format!("金价 ${:.2}/盎司 ({:.1} 元/克)", usd.price, gram),
+            format!(
+                "<p>现货黄金 ${:.2}/盎司，{:.2} 元/盎司，{:.1} 元/克。</p>",
+                usd.price, cny.price, gram
+            ),
+        ),
+        (Some(usd), None, None) => (
+            format!("金价 ${:.2}/盎司", usd.price),
+            format!("<p>现货黄金 ${:.2}/盎司。</p>", usd.price),
+        ),
+        (None, Some(cny), Some(gram)) => (
+            format!("金价 {:.1} 元/克", gram),
+            format!("<p>现货黄金 {:.2} 元/盎司，{:.1} 元/克。</p>", cny.price, gram),
+        ),
+        // `collect_from` refuses to build a reading from no quote at all, so
+        // this arm is unreachable from a collection; it exists so the match is
+        // exhaustive rather than defaulted.
+        _ => unreachable!("a reading carries at least one quote"),
+    };
+    // The stamp the guid and the publication time share: USD first, because
+    // that quote is the headline number a full reading reports.
+    let stamp = usd
+        .or(cny)
+        .expect("a reading carries at least one quote")
+        .updated_at
+        .clone();
+    let guid = format!("{GUID_PREFIX}{stamp}");
     // Every value here is a formatted number: no text from the provider reaches
     // the HTML, so there is nothing to escape. The body is the snippet, so it
-    // carries all three figures the title abbreviates.
-    let body = format!(
-        "<p>现货黄金 ${:.2}/盎司，{:.2} 元/盎司，{:.1} 元/克。</p>",
-        usd.price, cny.price, gram
-    );
+    // carries the figures the title abbreviates.
     fetch::finish_entry(EntryParts {
         guid: &guid,
         title: Some(&title),
@@ -151,13 +190,13 @@ fn entry(usd: &Quote, cny: &Quote) -> ParsedEntry {
         summary_html: "",
         body_html: &body,
         fallback_html: "",
-        published_at: Some(usd.updated_at.clone()),
+        published_at: Some(stamp),
         declared_cover: None,
         bases: &[],
     })
 }
 
-fn feed(usd: &Quote, cny: &Quote) -> ParsedFeed {
+fn feed(usd: Option<&Quote>, cny: Option<&Quote>) -> ParsedFeed {
     ParsedFeed {
         title: TITLE.to_string(),
         site_url: Some(USD_QUOTE.to_string()),
@@ -175,6 +214,16 @@ async fn collect(canonical: &str) -> Result<ParsedFeed, FetchError> {
     collect_from(canonical, USD_QUOTE, CNY_QUOTE).await
 }
 
+/// One quote read from `url`, or the reason it cannot be used.
+///
+/// A refusal keeps its [`FetchError`], status included, so that a rate-limit
+/// answer still reaches the refresh run as one; a body that is not an answer
+/// is a plain failure, because the request itself succeeded.
+async fn fetch_quote(url: &str, want: &str) -> Result<Quote, FetchError> {
+    let (bytes, _) = fetch::fetch_bytes(url).await?;
+    parse_quote(&bytes, want).map_err(FetchError::plain)
+}
+
 /// The collection proper, with its two endpoints as parameters so the tests
 /// can point it at a local server and exercise the refusal paths without the
 /// internet.
@@ -188,13 +237,31 @@ async fn collect_from(
             "not a gold-price subscription: {canonical}"
         )));
     }
-    // The bytes, not a status: a refusal has already become a `FetchError`
-    // carrying its status, so `403` reaches the reader as `403`.
-    let (usd_bytes, _) = fetch::fetch_bytes(usd_url).await?;
-    let (cny_bytes, _) = fetch::fetch_bytes(cny_url).await?;
-    let usd = parse_quote(&usd_bytes, "USD").map_err(FetchError::plain)?;
-    let cny = parse_quote(&cny_bytes, "CNY").map_err(FetchError::plain)?;
-    Ok(feed(&usd, &cny))
+    // Both requests are attempted even when the first refuses: one quote's
+    // refusal says nothing about the other, and the failure below has to name
+    // what each request came back with. The bytes, not a status: a refusal has
+    // already become a `FetchError` carrying its status *and* the body the
+    // endpoint answered with, so `404` reaches the reader as
+    // `404 … Symbol not found`.
+    let usd = fetch_quote(usd_url, "USD").await;
+    let cny = fetch_quote(cny_url, "CNY").await;
+    match (usd, cny) {
+        (Ok(usd), Ok(cny)) => Ok(feed(Some(&usd), Some(&cny))),
+        // A half answer is a half entry now: the figures that arrived are
+        // published, the ones that did not are simply absent.
+        (Ok(usd), Err(_)) => Ok(feed(Some(&usd), None)),
+        (Err(_), Ok(cny)) => Ok(feed(None, Some(&cny))),
+        (Err(usd), Err(cny)) => Err(FetchError {
+            message: format!(
+                "gold-price's USD answer: {}; its CNY answer: {}",
+                usd.message, cny.message
+            ),
+            // The USD refusal's status first, because that is the quote the
+            // message names first; a parse failure carries none, so a
+            // rate-limit refusal on the other quote still reaches the run.
+            status: usd.status.or(cny.status),
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -212,17 +279,30 @@ mod tests {
     /// One collection's feed for a given reading: both quotes stamped alike,
     /// as they are when one collection reads them back to back.
     fn reading(stamp: &str, usd_price: f64, cny_price: f64) -> ParsedFeed {
-        let usd = parse_quote(
-            format!(r#"{{"currency":"USD","price":{usd_price},"updatedAt":"{stamp}"}}"#).as_bytes(),
-            "USD",
-        )
-        .unwrap();
-        let cny = parse_quote(
-            format!(r#"{{"currency":"CNY","price":{cny_price},"updatedAt":"{stamp}"}}"#).as_bytes(),
-            "CNY",
-        )
-        .unwrap();
-        feed(&usd, &cny)
+        partial_reading(stamp, Some(usd_price), Some(cny_price))
+    }
+
+    /// A reading built from whichever quotes arrived: `None` is a quote that
+    /// did not arrive — a refusal, or an answer that failed a check — which is
+    /// exactly how a collection leaves it.
+    fn partial_reading(stamp: &str, usd_price: Option<f64>, cny_price: Option<f64>) -> ParsedFeed {
+        let usd = usd_price.map(|price| {
+            parse_quote(
+                format!(r#"{{"currency":"USD","price":{price},"updatedAt":"{stamp}"}}"#)
+                    .as_bytes(),
+                "USD",
+            )
+            .unwrap()
+        });
+        let cny = cny_price.map(|price| {
+            parse_quote(
+                format!(r#"{{"currency":"CNY","price":{price},"updatedAt":"{stamp}"}}"#)
+                    .as_bytes(),
+                "CNY",
+            )
+            .unwrap()
+        });
+        feed(usd.as_ref(), cny.as_ref())
     }
 
     /// Every guid the database holds, for comparing two installations.
@@ -415,27 +495,120 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refusal_from_either_quote_fails_the_collection_with_its_status() {
-        // The USD quote refused.
+    async fn a_usd_refusal_still_collects_the_cny_quote() {
         let base = serve(vec![
-            ("/price/XAU", "403 Forbidden", "denied".to_string()),
+            ("/price/XAU", "404 Not Found", r#"{"error": "Symbol not found"}"#.to_string()),
             ("/price/XAU/CNY", "200 OK", CNY_OK.to_string()),
         ]);
-        let error = failure(
-            collect_from(
-                "timeline://gold-price/new",
-                &format!("{base}/price/XAU"),
-                &format!("{base}/price/XAU/CNY"),
-            )
-            .await,
-        );
-        assert_eq!(error.status, Some(403));
-        assert!(error.message.contains("403"), "{}", error.message);
+        let feed = collect_from(
+            "timeline://gold-price/new",
+            &format!("{base}/price/XAU"),
+            &format!("{base}/price/XAU/CNY"),
+        )
+        .await
+        .unwrap();
 
-        // The CNY quote refused: a half answer is not a half entry.
+        assert_eq!(feed.entries.len(), 1, "one quote, one reading");
+        let entry = &feed.entries[0];
+        assert!(entry.title.contains("815.8"), "{}", entry.title);
+        assert!(entry.title.contains("元/克"), "{}", entry.title);
+        assert!(!entry.title.contains('$'), "no dollar figure arrived: {}", entry.title);
+        assert!(!entry.content_html.contains('$'), "{}", entry.content_html);
+        // Keyed by the quote that answered, in the same form a complete
+        // reading of that stamp would carry.
+        assert_eq!(
+            entry.guid,
+            "timeline://gold-price/new/2026-12-06T08:41:48Z"
+        );
+        assert_eq!(entry.published_at.as_deref(), Some("2026-12-06T08:41:48Z"));
+
+        // And it is a stored reading, not a feed that reported no entries.
+        let conn = open_memory().unwrap();
+        let stored = fetch::store_feed(&conn, "timeline://gold-price/new", &feed).unwrap();
+        assert_eq!(stored.new_entries, 1);
+        assert_eq!(db::count_feed_entries(&conn, stored.feed_id).unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_cny_refusal_still_collects_the_usd_quote() {
         let base = serve(vec![
             ("/price/XAU", "200 OK", USD_OK.to_string()),
-            ("/price/XAU/CNY", "429 Too Many Requests", "slow down".to_string()),
+            ("/price/XAU/CNY", "404 Not Found", r#"{"error": "Symbol not found"}"#.to_string()),
+        ]);
+        let feed = collect_from(
+            "timeline://gold-price/new",
+            &format!("{base}/price/XAU"),
+            &format!("{base}/price/XAU/CNY"),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(feed.entries.len(), 1, "one quote, one reading");
+        let entry = &feed.entries[0];
+        assert!(entry.title.contains("$3795.15"), "{}", entry.title);
+        assert!(entry.title.contains("盎司"), "{}", entry.title);
+        assert!(
+            !entry.title.contains("元/克") && !entry.content_html.contains("元/克"),
+            "no gram figure arrived: {}",
+            entry.title
+        );
+        assert_eq!(
+            entry.guid,
+            "timeline://gold-price/new/2026-12-06T08:41:48Z",
+            "the USD stamp, because that is the quote the reading came from"
+        );
+        assert_eq!(entry.published_at.as_deref(), Some("2026-12-06T08:41:48Z"));
+
+        let conn = open_memory().unwrap();
+        let stored = fetch::store_feed(&conn, "timeline://gold-price/new", &feed).unwrap();
+        assert_eq!(stored.new_entries, 1);
+        assert_eq!(db::count_feed_entries(&conn, stored.feed_id).unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_quote_that_answered_wrongly_is_not_used() {
+        // The USD endpoint answers, but in the wrong currency: an answer that
+        // failed a check is one that did not arrive, never a figure to publish.
+        let base = serve(vec![
+            (
+                "/price/XAU",
+                "200 OK",
+                r#"{"currency":"CNY","price":9999.0,"updatedAt":"2026-12-06T08:41:48Z"}"#
+                    .to_string(),
+            ),
+            ("/price/XAU/CNY", "200 OK", CNY_OK.to_string()),
+        ]);
+        let feed = collect_from(
+            "timeline://gold-price/new",
+            &format!("{base}/price/XAU"),
+            &format!("{base}/price/XAU/CNY"),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(feed.entries.len(), 1);
+        let entry = &feed.entries[0];
+        assert!(entry.title.contains("815.8"), "{}", entry.title);
+        assert!(
+            !entry.title.contains("9999") && !entry.content_html.contains("9999"),
+            "the wrong currency's price reaches nothing: {}",
+            entry.title
+        );
+        assert_eq!(
+            entry.guid,
+            "timeline://gold-price/new/2026-12-06T08:41:48Z",
+            "keyed by the quote that could be used"
+        );
+    }
+
+    #[tokio::test]
+    async fn two_unusable_quotes_fail_the_collection_naming_both() {
+        // Both routes refuse with the provider's own sentence, as the live API
+        // did on 2026-12-10.
+        let body = r#"{"error": "Symbol not found"}"#;
+        let base = serve(vec![
+            ("/price/XAU", "404 Not Found", body.to_string()),
+            ("/price/XAU/CNY", "404 Not Found", body.to_string()),
         ]);
         let error = failure(
             collect_from(
@@ -445,8 +618,78 @@ mod tests {
             )
             .await,
         );
-        assert_eq!(error.status, Some(429));
-        assert!(error.message.contains("429"), "{}", error.message);
+
+        assert!(error.message.contains("USD"), "{}", error.message);
+        assert!(error.message.contains("CNY"), "{}", error.message);
+        assert_eq!(
+            error.message.matches("Symbol not found").count(),
+            2,
+            "both answers, each with what the endpoint said: {}",
+            error.message
+        );
+        assert_eq!(error.status, Some(404), "a refusal still carries its status");
+
+        // Recorded the way a refresh records a failure, so the subscription
+        // reports the reason instead of a collection that found nothing — and
+        // stores no entry.
+        let conn = open_memory().unwrap();
+        let feed_id = db::insert_or_update_feed(
+            &conn,
+            "timeline://gold-price/new",
+            "金价 - 现货黄金",
+            None,
+        )
+        .unwrap();
+        db::set_feed_fetch_result(&conn, feed_id, "2026-12-10T13:08:17Z", Some(&error.message))
+            .unwrap();
+        let feed = db::get_feed(&conn, feed_id).unwrap().unwrap();
+        assert!(feed.last_error.is_some(), "the failure is on the feed row");
+        assert_eq!(
+            db::count_feed_entries(&conn, feed_id).unwrap(),
+            0,
+            "a failed collection stores no reading"
+        );
+    }
+
+    #[test]
+    fn each_figure_is_stated_only_when_its_quote_arrived() {
+        let stamp = "2026-12-06T08:41:48Z";
+
+        // Both quotes: today's title and body, figure for figure.
+        let both = partial_reading(stamp, Some(3795.15), Some(25373.99));
+        assert_eq!(both.entries[0].title, "金价 $3795.15/盎司 (815.8 元/克)");
+        assert_eq!(
+            both.entries[0].content_html,
+            "<p>现货黄金 $3795.15/盎司，25373.99 元/盎司，815.8 元/克。</p>"
+        );
+
+        // The dollar figure alone, with its unit.
+        let usd_only = partial_reading(stamp, Some(3781.38), None);
+        assert_eq!(usd_only.entries[0].title, "金价 $3781.38/盎司");
+        assert_eq!(
+            usd_only.entries[0].content_html,
+            "<p>现货黄金 $3781.38/盎司。</p>"
+        );
+
+        // The gram figure alone, with its unit.
+        let cny_only = partial_reading(stamp, None, Some(25373.99));
+        assert_eq!(cny_only.entries[0].title, "金价 815.8 元/克");
+        assert_eq!(
+            cny_only.entries[0].content_html,
+            "<p>现货黄金 25373.99 元/盎司，815.8 元/克。</p>"
+        );
+
+        for feed in [&both, &usd_only, &cny_only] {
+            let entry = &feed.entries[0];
+            assert_eq!(
+                entry.guid,
+                "timeline://gold-price/new/2026-12-06T08:41:48Z",
+                "one stamp, one shape of identity"
+            );
+            assert_eq!(entry.published_at.as_deref(), Some(stamp));
+            assert_eq!(entry.link.as_deref(), Some(QUOTE_PAGE));
+            assert!(entry.image_url.is_none(), "a price has no cover art");
+        }
     }
 
     #[tokio::test]
@@ -497,6 +740,52 @@ mod tests {
         assert!(
             entries.iter().any(|e| e.title.contains("3800.00") && e.is_read),
             "the price refreshes in place and read state survives it: {entries:?}"
+        );
+    }
+
+    /// A reading first stored from one quote alone is the *same* entry when
+    /// the other quote arrives for the same stamp: the guid has one shape in
+    /// both directions, so the missing figure is filled in rather than a second
+    /// row written beside the first.
+    #[test]
+    fn a_reading_first_stored_from_one_quote_gains_the_other_in_place() {
+        let conn = open_memory().unwrap();
+        let url = "timeline://gold-price/new";
+
+        // The CNY quote did not arrive, so the reading has its dollar figure only.
+        let first = fetch::store_feed(
+            &conn,
+            url,
+            &partial_reading("2026-12-06T08:41:48Z", Some(3795.15), None),
+        )
+        .unwrap();
+        assert_eq!(first.new_entries, 1);
+
+        let read_id = db::list_all_entries(&conn, "all", db::EntryScope::All)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.title.contains("3795.15"))
+            .unwrap()
+            .id;
+        db::set_read(&conn, read_id, true).unwrap();
+
+        // The next collection answers both quotes with the same stamp: same
+        // reading, no new row, and the gram figure arrives on the row that
+        // holds it.
+        let second = fetch::store_feed(
+            &conn,
+            url,
+            &reading("2026-12-06T08:41:48Z", 3795.15, 25373.99),
+        )
+        .unwrap();
+
+        assert_eq!(second.feed_id, first.feed_id, "the same subscription");
+        assert_eq!(second.new_entries, 0, "the same reading");
+        let entries = db::list_all_entries(&conn, "all", db::EntryScope::All).unwrap();
+        assert_eq!(entries.len(), 1, "the figure arrives, not a second row");
+        assert!(
+            entries.iter().any(|e| e.title.contains("815.8") && e.is_read),
+            "the entry gains its gram figure in place and keeps its read state: {entries:?}"
         );
     }
 
@@ -590,12 +879,19 @@ mod tests {
     /// depend on someone else's server. This is also the only place the real
     /// numbers are checked against the title format — fixtures prove the
     /// parsing, this proves the contract with the provider still holds.
+    ///
+    /// The contract checked here is the spec's: at least one quote answers,
+    /// and every unit in the title is paired with the figure its quote
+    /// carried. Requiring *both* figures would turn this into a check on the
+    /// provider's health rather than on this build — and the provider refuses
+    /// one quote often enough (measured 2026-12-10) that the difference is the
+    /// test's whole usefulness.
     #[tokio::test]
     #[ignore = "reaches the live price API; run with --ignored"]
     async fn gold_live() {
         let feed = collect("timeline://gold-price/new")
             .await
-            .expect("the live API answers both quotes");
+            .expect("the live API answers at least one quote");
         assert_eq!(feed.entries.len(), 1, "one reading, one entry");
         let entry = &feed.entries[0];
         assert!(
@@ -607,26 +903,43 @@ mod tests {
         chrono::DateTime::parse_from_rfc3339(stamp)
             .unwrap_or_else(|e| panic!("the guid's stamp is an instant: {e}"));
         assert_eq!(entry.published_at.as_deref(), Some(stamp));
-        // The title states both figures with their units: a dollar price per
-        // troy ounce, a gram price in yuan.
+
+        let dollars = entry.title.contains('$');
+        let grams = entry.title.contains("元/克");
         assert!(
-            entry.title.contains('$') && entry.title.contains("元/克"),
-            "{}",
+            dollars || grams,
+            "at least one quote answered, so at least one figure: {}",
             entry.title
         );
-        assert!(entry.title.contains("盎司"), "{}", entry.title);
-        let after_dollar = entry.title.split('$').nth(1).unwrap_or("");
-        assert!(
-            after_dollar.starts_with(|c: char| c.is_ascii_digit()),
-            "the dollar figure follows the sign: {}",
-            entry.title
-        );
-        let before_gram = entry.title.split(" 元/克").next().unwrap_or("");
-        assert!(
-            before_gram.ends_with(|c: char| c.is_ascii_digit() || c == '.'),
-            "the gram figure precedes its unit: {}",
-            entry.title
-        );
+
+        if dollars {
+            // A dollar price per troy ounce, the figure following its sign.
+            assert!(entry.title.contains("盎司"), "{}", entry.title);
+            let after_dollar = entry.title.split('$').nth(1).unwrap_or("");
+            assert!(
+                after_dollar.starts_with(|c: char| c.is_ascii_digit()),
+                "the dollar figure follows the sign: {}",
+                entry.title
+            );
+        } else {
+            // No dollar quote arrived, so no dollar figure — not in the title
+            // and not in the body.
+            assert!(!entry.title.contains('$') && !entry.content_html.contains('$'),
+                "{}", entry.title);
+        }
+
+        if grams {
+            let before_gram = entry.title.split(" 元/克").next().unwrap_or("");
+            assert!(
+                before_gram.ends_with(|c: char| c.is_ascii_digit() || c == '.'),
+                "the gram figure precedes its unit: {}",
+                entry.title
+            );
+        } else {
+            assert!(!entry.title.contains("元/克"), "{}", entry.title);
+        }
+
         assert!(entry.link.is_some(), "the entry links to the quote page");
+        assert!(entry.image_url.is_none(), "a price has no cover art");
     }
 }

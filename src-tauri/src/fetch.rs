@@ -98,12 +98,11 @@ pub async fn fetch_bytes(url: &str) -> Result<(Vec<u8>, String), FetchError> {
 ///
 /// The same client, timeout, user agent and non-2xx rule as
 /// [`fetch_bytes_with`], because a collector that posts must fail the way every
-/// other ingest path fails. One thing differs: a refusal carries the response
-/// body after the status. A JSON endpoint answers a refusal with a body saying
-/// *why* — an unknown query id, an expired credential — and that sentence is
-/// both the diagnosis the reader is shown and what tells the caller which kind
-/// of refusal it is looking at. A feed endpoint has no such body, which is why
-/// the plain fetch says only `HTTP {status}`.
+/// other ingest path fails. A refusal carries the response body after the
+/// status. A JSON endpoint answers a refusal with a body saying *why* — an
+/// unknown query id, an expired credential — and that sentence is both the
+/// diagnosis the reader is shown and what tells the caller which kind of
+/// refusal it is looking at.
 pub async fn post_json(
     url: &str,
     headers: &[(&str, &str)],
@@ -153,7 +152,10 @@ pub async fn post_json(
 /// Douban's mobile API answers `400` unless the request names its own site as
 /// `Referer`. The timeout, the user agent and the rule that a refusal arrives as
 /// a [`FetchError`] carrying its status stay here rather than being copied into
-/// the source, because every ingest path has to fail the same way.
+/// the source, because every ingest path has to fail the same way. A refusal
+/// carries the endpoint's own body after the status as well: gold-price's API
+/// answers `404` with `Symbol not found`, and a reader shown only the status
+/// cannot tell a broken provider from a URL this build got wrong.
 pub async fn fetch_bytes_with(
     url: &str,
     headers: &[(&str, &str)],
@@ -174,9 +176,18 @@ pub async fn fetch_bytes_with(
     let status = resp.status();
     if !status.is_success() {
         // The status travels separately so the caller can recognize a refusal
-        // without parsing this message.
+        // without parsing this message. The body follows it: an endpoint that
+        // answers a refusal with a sentence saying *why* is answering the part
+        // a reader acts on, and the status alone cannot say it.
+        let detail = resp.text().await.unwrap_or_default();
+        let detail = detail.split_whitespace().collect::<Vec<_>>().join(" ");
+        let detail: String = detail.chars().take(200).collect();
         return Err(FetchError {
-            message: format!("HTTP {status}"),
+            message: if detail.is_empty() {
+                format!("HTTP {status}")
+            } else {
+                format!("HTTP {status}: {detail}")
+            },
             status: Some(status.as_u16()),
         });
     }
@@ -820,6 +831,34 @@ mod tests {
         assert_eq!(error.status, Some(403));
         // `StatusCode`'s Display carries the reason phrase, exactly as the plain
         // fetch's refusal does.
+        assert_eq!(error.message, "HTTP 403 Forbidden");
+    }
+
+    #[tokio::test]
+    async fn a_get_refusal_carries_its_status_and_what_the_endpoint_said() {
+        let base = status_server(404, r#"{"error": "Symbol not found"}"#);
+
+        let error = fetch_bytes(&base).await.unwrap_err();
+
+        assert_eq!(error.status, Some(404));
+        assert!(error.message.starts_with("HTTP 404"), "{}", error.message);
+        assert!(
+            error.message.contains("Symbol not found"),
+            "the sentence the endpoint answered with is the diagnosis: {}",
+            error.message
+        );
+    }
+
+    /// A refusal with no body says only the status: there is no sentence to
+    /// append, and inventing one would read as a diagnosis the endpoint never
+    /// gave.
+    #[tokio::test]
+    async fn a_get_refusal_without_a_body_says_only_the_status() {
+        let base = status_server(403, "");
+
+        let error = fetch_bytes(&base).await.unwrap_err();
+
+        assert_eq!(error.status, Some(403));
         assert_eq!(error.message, "HTTP 403 Forbidden");
     }
 
