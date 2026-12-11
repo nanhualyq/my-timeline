@@ -19,6 +19,11 @@
 //! thumbnail are what the post leads with, not a screenshot. The body handed to
 //! the move has also already been through ammonia, so the move reorders
 //! sanitised nodes and introduces nothing.
+//!
+//! One kind of post is not stored at all: the site's update roundups, which
+//! the publisher files under its own `Updates Digest` category. They are link
+//! roundups with no value to this reader, and they arrive often, so a
+//! collection drops them before anything is derived or written.
 
 use super::{Collecting, Source};
 use crate::fetch::{self, FetchError, ParsedFeed};
@@ -39,6 +44,15 @@ const FEED: &str = "https://fitgirl-repacks.site/feed/";
 /// applying and the body is stored as published — the status quo, not a
 /// failure.
 const SECTION_HEADING: &str = "Screenshots";
+
+/// The publisher's own category for its update roundups — the grouping the
+/// site's archive URL (`category/updates-digest/`) is built from — matched as
+/// an exact term against the categories the feed declares for an item. The
+/// grouping is what decides, not the title: the publisher can reword a digest
+/// without the rule noticing, and can rename the category without it firing on
+/// anything else. If the category disappears, digests are stored again — the
+/// status quo, not a failure, the same degradation [`SECTION_HEADING`] accepts.
+const DIGEST_CATEGORY: &str = "Updates Digest";
 
 pub struct FitGirl;
 
@@ -76,6 +90,15 @@ async fn collect() -> Result<ParsedFeed, FetchError> {
 fn from_bytes(bytes: &[u8]) -> Result<ParsedFeed, FetchError> {
     let mut feed = fetch::parse_feed(bytes)
         .map_err(|error| FetchError::plain(format!("not a FitGirl feed: {error}")))?;
+    // Drop the roundups first: a skipped item pays no relocation work, and
+    // everything downstream — the move, the store, the counts — sees only the
+    // items that become entries.
+    feed.entries.retain(|entry| {
+        !entry
+            .categories
+            .iter()
+            .any(|category| category == DIGEST_CATEGORY)
+    });
     for entry in &mut feed.entries {
         entry.content_html = relocate_screenshots(&entry.content_html);
     }
@@ -205,15 +228,21 @@ mod tests {
     /// featured image, the two mirror lists, Screenshots, Repack Features.
     const POST_BODY: &str = r#"<h3><span style="color: #339966;">#7381</span> <strong>Example Game</strong></h3><p><a href="https://fitgirl-repacks.site/tag/action/"><img src="https://example.com/featured.jpg" width="150" alt=""></a><br>Genres/Tags: Action<br>Repack Size: 1 GB</p><h3>Download Mirrors (Direct Links)</h3><ul><li><a href="https://mirror.example/1">Mirror 1</a></li></ul><h3>Download Mirrors (Torrent)</h3><ul><li><a href="https://tracker.example/1">Tracker</a></li></ul><h3>Screenshots (Click to enlarge)</h3><p><a href="https://shot.example/1"><img src="https://example.com/shot1.jpg" alt=""></a></p><h3>Repack Features</h3><ul><li>Based on nothing</li></ul>"#;
 
-    /// A digest post: headings, no Screenshots section.
+    /// A digest post: headings, no Screenshots section, filed under the
+    /// publisher's own `Updates Digest` category.
     const DIGEST_BODY: &str = r#"<h3>Updates Digest for December 1, 2026</h3><ul><li>One fix</li><li>Two fixes</li></ul>"#;
 
-    /// The fixture feed: the game post and the digest post above, as the
-    /// publisher would serve them.
+    /// The upcoming-list post: headings, no Screenshots section, filed under
+    /// `Uncategorized` — a list post that is *not* a digest and must therefore
+    /// survive the digest skip.
+    const UPCOMING_BODY: &str = r#"<h3>Upcoming Repacks</h3><ul><li>Example Game 2</li><li>Example Game 3</li></ul>"#;
+
+    /// The fixture feed: the game post, the digest post, and the upcoming-list
+    /// post above, as the publisher would serve them — categories included.
     fn fixture() -> String {
         format!(
-            "<?xml version=\"1.0\"?><rss version=\"2.0\"              xmlns:content=\"http://purl.org/rss/1.0/modules/content/\"><channel>             <title>FitGirl Fixture</title><link>https://fitgirl-repacks.site/</link>             <item><title>Example Game</title><link>https://fitgirl-repacks.site/?p=68049</link>             <guid>https://fitgirl-repacks.site/?p=68049</guid>             <pubDate>Thu, 03 Dec 2026 08:00:00 +0000</pubDate>             <content:encoded><![CDATA[{}]]></content:encoded></item>             <item><title>Updates Digest</title><link>https://fitgirl-repacks.site/?p=68050</link>             <guid>https://fitgirl-repacks.site/?p=68050</guid>             <content:encoded><![CDATA[{}]]></content:encoded></item></channel></rss>",
-            POST_BODY, DIGEST_BODY
+            "<?xml version=\"1.0\"?><rss version=\"2.0\"              xmlns:content=\"http://purl.org/rss/1.0/modules/content/\"><channel>             <title>FitGirl Fixture</title><link>https://fitgirl-repacks.site/</link>             <item><title>Example Game</title><link>https://fitgirl-repacks.site/?p=68049</link>             <guid>https://fitgirl-repacks.site/?p=68049</guid>             <pubDate>Thu, 03 Dec 2026 08:00:00 +0000</pubDate>             <category><![CDATA[Lossless Repack]]></category>             <content:encoded><![CDATA[{}]]></content:encoded></item>             <item><title>Updates Digest</title><link>https://fitgirl-repacks.site/?p=68050</link>             <guid>https://fitgirl-repacks.site/?p=68050</guid>             <category><![CDATA[Updates Digest]]></category>             <content:encoded><![CDATA[{}]]></content:encoded></item>             <item><title>Upcoming Repacks</title><link>https://fitgirl-repacks.site/upcoming-repacks-10/</link>             <guid>https://fitgirl-repacks.site/?p=68051</guid>             <pubDate>Fri, 11 Dec 2026 01:23:01 +0000</pubDate>             <category><![CDATA[Uncategorized]]></category>             <content:encoded><![CDATA[{}]]></content:encoded></item></channel></rss>",
+            POST_BODY, DIGEST_BODY, UPCOMING_BODY
         )
     }
 
@@ -241,6 +270,9 @@ mod tests {
     #[test]
     fn entries_carry_the_publishers_identity_and_time() {
         let feed = from_bytes(fixture().as_bytes()).unwrap();
+        // The fixture mirrors what the publisher serves — game, digest and
+        // upcoming-list posts — and the digest item is skipped, so the two
+        // stored entries are the game and the upcoming list.
         assert_eq!(feed.entries.len(), 2);
         let post = &feed.entries[0];
         assert_eq!(post.guid, "https://fitgirl-repacks.site/?p=68049");
@@ -290,11 +322,79 @@ mod tests {
     #[test]
     fn a_body_without_a_screenshots_section_is_unchanged() {
         let feed = from_bytes(fixture().as_bytes()).unwrap();
+        let upcoming = feed
+            .entries
+            .iter()
+            .find(|entry| entry.title == "Upcoming Repacks")
+            .expect("the fixture carries the upcoming-list post");
         assert_eq!(
-            feed.entries[1].content_html,
-            sanitize::entry_html(DIGEST_BODY),
+            upcoming.content_html,
+            sanitize::entry_html(UPCOMING_BODY),
             "stored byte-for-byte as sanitised, not re-serialised",
         );
+    }
+
+    /// One feed carrying one item of the publisher's shape, filed under
+    /// `category` as the feed declares it.
+    fn feed_of(title: &str, guid: &str, category: &str) -> String {
+        format!(
+            "<?xml version=\"1.0\"?><rss version=\"2.0\"              xmlns:content=\"http://purl.org/rss/1.0/modules/content/\"><channel>             <title>FitGirl Fixture</title><link>https://fitgirl-repacks.site/</link>             <item><title>{title}</title><link>https://fitgirl-repacks.site/{guid}</link>             <guid>https://fitgirl-repacks.site/{guid}</guid>             <category><![CDATA[{category}]]></category>             <content:encoded><![CDATA[<h3>Body</h3><p>Text</p>]]></content:encoded></item></channel></rss>"
+        )
+    }
+
+    #[test]
+    fn a_digest_post_is_not_stored_and_the_others_are() {
+        let feed = from_bytes(fixture().as_bytes()).unwrap();
+        let titles: Vec<&str> = feed.entries.iter().map(|entry| entry.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            vec!["Example Game", "Upcoming Repacks"],
+            "the digest item occupies no row; the game and the upcoming list do",
+        );
+        assert!(
+            feed.entries
+                .iter()
+                .all(|entry| entry.guid != "https://fitgirl-repacks.site/?p=68050"),
+            "the digest item carries no identity into the store",
+        );
+    }
+
+    #[test]
+    fn a_feed_of_only_digest_posts_is_an_empty_collection_not_a_failure() {
+        let feed = from_bytes(
+            feed_of(
+                "Updates Digest for December 12, 2026",
+                "?p=68099",
+                DIGEST_CATEGORY,
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        assert!(
+            feed.entries.is_empty(),
+            "every item skipped reads as a collection carrying no entries",
+        );
+    }
+
+    #[test]
+    fn the_category_decides_whether_an_item_is_stored_not_its_title() {
+        // An ordinary title filed under the digest category is skipped …
+        let filed = from_bytes(feed_of("Example Game", "?p=68100", DIGEST_CATEGORY).as_bytes())
+            .unwrap();
+        assert!(filed.entries.is_empty(), "the grouping decides");
+
+        // … and an item worded like a digest but filed under a genre category
+        // is stored: the title alone decides nothing.
+        let worded = from_bytes(
+            feed_of(
+                "Updates Digest for December 12, 2026",
+                "?p=68101",
+                "Lossless Repack",
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(worded.entries.len(), 1);
     }
 
     #[test]
@@ -328,6 +428,24 @@ mod tests {
     async fn fitgirl_live() {
         let feed = collect().await.expect("the live feed answers");
         assert!(!feed.entries.is_empty(), "the feed carries items");
+        // The category assertion holds by construction — `from_bytes` drops
+        // exactly those items — so the tripwire that actually sees taxonomy
+        // drift is the title: if the publisher renames the category while the
+        // roundups keep their `Updates Digest for …` wording, they are stored
+        // again and this fires on demand.
+        assert!(
+            feed.entries
+                .iter()
+                .all(|entry| !entry.categories.iter().any(|category| category == DIGEST_CATEGORY)),
+            "no stored entry carries the digest category",
+        );
+        assert!(
+            feed.entries
+                .iter()
+                .all(|entry| !entry.title.starts_with("Updates Digest")),
+            "no update roundup reaches the list; if one does, the publisher \
+             has renamed its category and the skip no longer matches",
+        );
         let post = feed
             .entries
             .iter()

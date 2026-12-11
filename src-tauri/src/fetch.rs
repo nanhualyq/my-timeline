@@ -66,6 +66,12 @@ pub struct ParsedEntry {
     /// Absolute cover image URL, when the entry declares or contains an image.
     pub image_url: Option<String>,
     pub published_at: Option<String>,
+    /// The publisher's own `<category>` terms for this entry, in the order the
+    /// feed declares them, trimmed and with empty terms dropped. A source may
+    /// decide on them — FitGirl's digest posts are *filed* as `Updates Digest`,
+    /// not worded as such — while a source that reads no feed carries none and
+    /// behaves exactly as before the field existed.
+    pub categories: Vec<String>,
 }
 
 /// Render an error and everything it was caused by, outermost first.
@@ -273,6 +279,10 @@ pub fn finish_entry(parts: EntryParts<'_>) -> ParsedEntry {
         excerpt,
         image_url,
         published_at: parts.published_at,
+        // Categories are publisher metadata rather than an ingest rule, so
+        // `parse_feed` — the one path that reads a feed's own markup — fills
+        // them in; every other source constructs an entry with none.
+        categories: Vec::new(),
     }
 }
 
@@ -321,7 +331,7 @@ pub fn parse_feed(bytes: &[u8]) -> Result<ParsedFeed, String> {
             }; // feed-rs already applies the link fallback via the id generator above
             let bodies = e.content.as_ref().and_then(|c| c.body.as_deref());
             let bases = rowdetail::bases_for(&e, site_url.as_deref());
-            finish_entry(EntryParts {
+            let mut entry = finish_entry(EntryParts {
                 guid: &guid,
                 title: e.title.as_ref().map(|t| t.content.as_str()),
                 link: link.as_deref(),
@@ -331,7 +341,17 @@ pub fn parse_feed(bytes: &[u8]) -> Result<ParsedFeed, String> {
                 published_at: e.published.or(e.updated).map(|dt| dt.to_rfc3339()),
                 declared_cover: rowdetail::declared_cover(&e, site_url.as_deref()),
                 bases: &bases,
-            })
+            });
+            // The taxonomy the publisher files the item under, as feed-rs read
+            // it (`<category>` terms, CDATA included). Empty terms carry no
+            // grouping, so they are dropped rather than matched against.
+            entry.categories = e
+                .categories
+                .iter()
+                .map(|category| category.term.trim().to_string())
+                .filter(|term| !term.is_empty())
+                .collect();
+            entry
         })
         .filter(|e| !e.guid.is_empty())
         .collect();
@@ -477,6 +497,35 @@ mod tests {
         let second = &parsed.entries[1];
         assert_eq!(second.guid, "https://fixture.example/2", "guid falls back to link");
         assert!(second.published_at.is_none());
+    }
+
+    /// The publisher's taxonomy is carried through, so a source can decide on
+    /// the grouping the site itself maintains. CDATA and surrounding space are
+    /// folded into the declared term, an empty term carries no grouping and is
+    /// dropped, and an item that declares no category carries none.
+    #[test]
+    fn categories_are_the_publishers_terms_in_order() {
+        let feed = concat!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>"#,
+            r#"<rss version="2.0"><channel><title>C</title><link>https://c.example/</link>"#,
+            r#"<item><title>Digest</title><link>https://c.example/d</link>"#,
+            r#"<guid isPermaLink="false">d-1</guid>"#,
+            r#"<category><![CDATA[Updates Digest]]></category>"#,
+            r#"<category> Lossless Repack </category>"#,
+            r#"<category></category></item></channel></rss>"#,
+        );
+        let parsed = parse_feed(feed.as_bytes()).unwrap();
+        assert_eq!(
+            parsed.entries[0].categories,
+            vec!["Updates Digest", "Lossless Repack"],
+            "CDATA and whitespace resolve to the declared terms, in order"
+        );
+
+        let fixture = parse_feed(FIXTURE.as_bytes()).unwrap();
+        assert!(
+            fixture.entries.iter().all(|entry| entry.categories.is_empty()),
+            "an item that declares no category carries none"
+        );
     }
 
     const MEDIA_FIXTURE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -937,6 +986,7 @@ mod tests {
             excerpt: "Third".into(),
             image_url: None,
             published_at: None,
+            categories: Vec::new(),
         });
         let stored = store_feed(&conn, "https://fixture.example/rss", &grown).unwrap();
 

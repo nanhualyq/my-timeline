@@ -1705,6 +1705,7 @@ mod tests {
                 excerpt: "x".into(),
                 image_url: None,
                 published_at: Some(stamp_days_ago(0)),
+                categories: Vec::new(),
             }],
         };
         crate::fetch::store_feed(&conn, url, &parsed).unwrap();
