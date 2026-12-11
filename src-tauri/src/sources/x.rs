@@ -440,6 +440,27 @@ fn no_item_message(answer: &Value) -> String {
     message
 }
 
+/// The tweet a `tweet_results`-style object stands for, or `None` when it
+/// carries no tweet.
+///
+/// X delivers a tweet bare, wrapped in a wrapper whose payload sits under
+/// `tweet` — its own statement that the media is sensitive — or replaced by a
+/// placeholder (`TweetTombstone`, `TweetUnavailable`). Whether something is a
+/// tweet is the presence of an object `legacy`, never the `__typename`: the
+/// payload inside the wrapper has none of its own, so a typename check there
+/// would keep dropping every wrapped tweet. An unknown wrapper whose payload
+/// sits under another member yields no tweet rather than a wrong one.
+fn tweet_of(result: &Value) -> Option<&Value> {
+    if result.get("legacy").is_some_and(Value::is_object) {
+        return Some(result);
+    }
+    let payload = result.get("tweet")?;
+    payload
+        .get("legacy")
+        .is_some_and(Value::is_object)
+        .then_some(payload)
+}
+
 /// One timeline item as an entry, or `None` when it is not a tweet.
 ///
 /// The filter is the entry's own id: promoted slots, conversation modules and
@@ -451,26 +472,25 @@ fn entry_from(item: &Value) -> Option<ParsedEntry> {
     if !entry_id.starts_with("tweet-") {
         return None;
     }
-    let result = item.pointer("/content/itemContent/tweet_results/result")?;
-    if result.get("__typename").and_then(Value::as_str) != Some("Tweet") {
-        return None;
-    }
-    if !result.get("legacy").is_some_and(Value::is_object) {
-        return None;
-    }
+    let delivered = item.pointer("/content/itemContent/tweet_results/result")?;
+    let result = tweet_of(delivered)?;
 
     // A retweet stands for the tweet it retweets: that tweet's address is the
     // entry's identity, so a tweet and a retweet of it are one stored entry
     // rather than two rows carrying the same text.
-    let inner = result
-        .pointer("/legacy/retweeted_status_result/result")
-        .filter(|tweet| {
-            tweet.get("__typename").and_then(Value::as_str) == Some("Tweet")
-                && tweet.get("legacy").is_some_and(Value::is_object)
-        });
-    let (tweet, retweeter) = match inner {
-        Some(inner) => (inner, user_of(result).and_then(screen_name)),
-        None => (result, None),
+    //
+    // The warning travels with whatever X wrapped, which is not always the same
+    // tweet as the one delivered: a retweet of a wrapped tweet must carry the
+    // warning around the tweet it stands for, and the wrapper around the
+    // retweet itself is the one that would be wrong.
+    let retweeted = result.pointer("/legacy/retweeted_status_result/result");
+    let (tweet, warning, retweeter) = match retweeted.and_then(tweet_of) {
+        Some(inner) => (
+            inner,
+            retweeted.and_then(content_warning),
+            user_of(result).and_then(screen_name),
+        ),
+        None => (result, content_warning(delivered), None),
     };
 
     let user = user_of(tweet)?;
@@ -480,7 +500,7 @@ fn entry_from(item: &Value) -> Option<ParsedEntry> {
 
     let text = tweet_text(tweet);
     let title = truncate(&text, 80);
-    let body = body_html(tweet, retweeter.as_deref());
+    let body = body_html(tweet, retweeter.as_deref(), warning.as_deref());
 
     Some(fetch::finish_entry(EntryParts {
         guid: &link,
@@ -614,12 +634,22 @@ fn published_at(tweet: &Value) -> Option<String> {
 
 // --- The body ---------------------------------------------------------------
 
+/// How wide a quoted post's pictures are drawn: narrower than the quoting
+/// tweet's own, which take the body's full width, so a reader can tell the
+/// quoted post's media from the quoting post's. The attribute is the only
+/// lever — the sanitizer strips `style`.
+const QUOTED_MEDIA_WIDTH: u32 = 320;
+
 /// The entry's body, in the order that makes its cover well defined:
 /// pictures, then the author row, then the text, then a quoted tweet.
 ///
 /// A retweet is shown as what it retweets, with a line naming who retweeted it.
 /// That line carries no image, so it does not move the cover.
-fn body_html(tweet: &Value, retweeter: Option<&str>) -> String {
+///
+/// `warning` is what X said about the media this entry shows — the wrapper it
+/// put around the tweet the entry stands for — stated before that media rather
+/// than letting a picture X blurs appear with no explanation.
+fn body_html(tweet: &Value, retweeter: Option<&str>, warning: Option<&str>) -> String {
     let mut html = String::new();
     if let Some(who) = retweeter {
         html.push_str(&format!(
@@ -627,7 +657,10 @@ fn body_html(tweet: &Value, retweeter: Option<&str>) -> String {
             escape(who)
         ));
     }
-    html.push_str(&pictures(tweet));
+    if let Some(warning) = warning {
+        html.push_str(&format!("<p>{}</p>", escape(warning)));
+    }
+    html.push_str(&pictures(tweet, None));
     if let Some(user) = user_of(tweet) {
         html.push_str(&author_row(user));
     }
@@ -641,26 +674,26 @@ fn body_html(tweet: &Value, retweeter: Option<&str>) -> String {
     } else {
         html.push_str(&format!("<p>{}</p>", escape(&tweet_text(tweet))));
     }
-    if let Some(quoted) = tweet
-        .pointer("/quoted_status_result/result")
-        .filter(|quoted| {
-            quoted.get("__typename").and_then(Value::as_str) == Some("Tweet")
-                && quoted.get("legacy").is_some_and(Value::is_object)
-        })
-    {
-        html.push_str(&quote_html(quoted));
-    }
+    html.push_str(&quote_html(tweet));
     html
 }
 
 /// Every picture the tweet carries, first, so the first of them is the row's
 /// cover: the tweet's own picture when there is one.
-fn pictures(tweet: &Value) -> String {
+///
+/// `width` is the width to draw at: `None` leaves the picture at the body's
+/// full width, a number pins it there. The quoting tweet's own media is drawn
+/// full size and a quoted post's at [`QUOTED_MEDIA_WIDTH`], which is what makes
+/// the two tellable apart inside one body.
+fn pictures(tweet: &Value, width: Option<u32>) -> String {
+    let width = width
+        .map(|width| format!(" width=\"{width}\""))
+        .unwrap_or_default();
     let mut html = String::new();
     if let Some(article) = article(tweet) {
         if !article.cover.is_empty() {
             html.push_str(&format!(
-                "<p><img src=\"{}\" alt=\"\" /></p>",
+                "<p><img src=\"{}\"{width} alt=\"\" /></p>",
                 escape(&article.cover)
             ));
         }
@@ -676,7 +709,10 @@ fn pictures(tweet: &Value) -> String {
             continue;
         }
         if kind == "photo" {
-            html.push_str(&format!("<br/><img src=\"{}\" alt=\"\" />", escape(src)));
+            html.push_str(&format!(
+                "<br/><img src=\"{}\"{width} alt=\"\" />",
+                escape(src)
+            ));
             continue;
         }
         // A video is linked rather than embedded: the poster is the picture,
@@ -691,7 +727,7 @@ fn pictures(tweet: &Value) -> String {
             .unwrap_or_default();
         let label = if kind == "animated_gif" { "GIF" } else { "Video" };
         html.push_str(&format!(
-            "<br/><a href=\"{}\"><img src=\"{}\" alt=\"\" /><br/><span style=\"font-size:0.9em;color:#666\">▶ {label}</span></a>",
+            "<br/><a href=\"{}\"><img src=\"{}\"{width} alt=\"\" /><br/><span style=\"font-size:0.9em;color:#666\">▶ {label}</span></a>",
             escape(&href),
             escape(src)
         ));
@@ -741,19 +777,67 @@ fn author_row(user: &Value) -> String {
     html
 }
 
-fn quote_html(quoted: &Value) -> String {
-    let user = match user_of(quoted) {
-        Some(user) => user,
-        None => return String::new(),
+/// The tweet's quote slot in the body: the quoted post when the answer hands
+/// it over — its own author, text, warning and pictures at
+/// [`QUOTED_MEDIA_WIDTH`] — and the address X built for it when it does not,
+/// so a quote is never silently absent. Nothing when the tweet quotes nothing.
+fn quote_html(tweet: &Value) -> String {
+    let Some(quote) = tweet.pointer("/quoted_status_result/result") else {
+        return quote_link(tweet);
+    };
+    let Some(quoted) = tweet_of(quote) else {
+        return quote_link(tweet);
+    };
+    let Some(user) = user_of(quoted) else {
+        return quote_link(tweet);
     };
     let name = display_name(user);
     let handle = screen_name(user).unwrap_or_default();
-    format!(
-        "<blockquote style=\"border-left:4px solid #ccc;padding-left:10px;margin:10px 0;color:#555\"><strong>{}</strong> <span style=\"color:#666\">@{}</span><br/>{}</blockquote>",
+    let mut html = format!(
+        "<blockquote style=\"border-left:4px solid #ccc;padding-left:10px;margin:10px 0;color:#555\"><strong>{}</strong> <span style=\"color:#666\">@{}</span><br/>{}",
         escape(&name),
         escape(&handle),
         escape(&tweet_text(quoted))
-    )
+    );
+    if let Some(warning) = content_warning(quote) {
+        html.push_str(&format!("<p>{}</p>", escape(&warning)));
+    }
+    html.push_str(&pictures(quoted, Some(QUOTED_MEDIA_WIDTH)));
+    html.push_str("</blockquote>");
+    html
+}
+
+/// The quote slot when the quoted tweet cannot be read: a link to the address
+/// X built for it (`TweetTombstone`, `TweetUnavailable`, a wrapper with no
+/// payload), because a quote that cannot be read is still a quote the row must
+/// show. Nothing when the answer carries no address either — that is a tweet
+/// that quotes nothing, with no slot to fill.
+fn quote_link(tweet: &Value) -> String {
+    let Some(url) = tweet
+        .pointer("/legacy/quoted_status_permalink/expanded")
+        .and_then(Value::as_str)
+    else {
+        return String::new();
+    };
+    format!("<p><a href=\"{}\">引用的帖子</a></p>", escape(url))
+}
+
+/// X's own content warning for the media of a tweet X wrapped, when X states
+/// one.
+///
+/// The warning lives on the wrapper, beside the payload it marks — its title,
+/// else its text — so it is read from the wrapper node and not from the tweet,
+/// which never carries it. It is written as words rather than reproduced as X's
+/// blur: the reader is in their own timeline, and what they are shown is the
+/// same media X only blurs in a teaser.
+fn content_warning(wrapped: &Value) -> Option<String> {
+    let interstitial = wrapped.pointer("/mediaVisibilityResults/blurred_image_interstitial")?;
+    let text = interstitial
+        .pointer("/title/text")
+        .or_else(|| interstitial.pointer("/text/text"))
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())?;
+    Some(text.to_string())
 }
 
 /// Text escaped for the HTML this module builds.
@@ -956,6 +1040,132 @@ mod tests {
                 "avatar": {"image_url": "https://pbs.twimg.com/profile_images/1/a_normal.jpg"}
             }}}
         })
+    }
+
+    // --- Reading a tweet through whatever X wrapped it in ------------------
+
+    #[test]
+    fn the_accessor_reads_a_tweet_out_of_every_shape_x_delivers() {
+        // Bare `Tweet`: the shape the whole module was written against.
+        let bare = tweet("111", "author", "hello");
+        assert_eq!(tweet_of(&bare), Some(&bare));
+
+        // `TweetWithVisibilityResults`, as measured on the live answer: the
+        // payload sits under `tweet` and has no `__typename` of its own.
+        let payload = json!({
+            "rest_id": "222",
+            "legacy": {"id_str": "222", "full_text": "wrapped"}
+        });
+        let wrapper = json!({
+            "__typename": "TweetWithVisibilityResults",
+            "mediaVisibilityResults": {
+                "blurred_image_interstitial": {"title": {"text": "Content Warning: Graphic Content"}}
+            },
+            "tweet": payload
+        });
+        assert_eq!(tweet_of(&wrapper), Some(&payload));
+
+        // The placeholders: no tweet to read, and no failure for lacking one.
+        let tombstone = json!({
+            "__typename": "TweetTombstone",
+            "tombstone": {"tombstone": {
+                "type": "TimelineTweetTombstone",
+                "tombstoneInfo": {"text": "Log in to view"}
+            }}
+        });
+        assert_eq!(tweet_of(&tombstone), None);
+        assert_eq!(tweet_of(&json!({"__typename": "TweetUnavailable"})), None);
+    }
+
+    #[test]
+    fn a_wrapped_timeline_item_is_an_entry_with_the_wrapped_tweets_address() {
+        // The payload has no `__typename` of its own: the measured shape of a
+        // tweet X wraps because its media is marked sensitive.
+        let mut payload = tweet("333", "wrapped_author", "read through the wrapper");
+        payload.as_object_mut().unwrap().remove("__typename");
+        let wrapped = json!({
+            "__typename": "TweetWithVisibilityResults",
+            "mediaVisibilityResults": {},
+            "tweet": payload
+        });
+
+        let feed = feed_from(&answer_with(&[
+            tweet_item("333", wrapped),
+            tweet_item("444", tweet("444", "other", "unaffected")),
+        ]))
+        .unwrap();
+
+        assert_eq!(
+            feed.entries.len(),
+            2,
+            "the wrapped item is collected exactly as an unwrapped one"
+        );
+        let entry = feed
+            .entries
+            .iter()
+            .find(|entry| entry.guid.ends_with("/333"))
+            .expect("the wrapped tweet is an entry");
+        assert_eq!(
+            entry.guid,
+            "https://x.com/wrapped_author/status/333",
+            "identity is the wrapped tweet's own address, not the wrapper's"
+        );
+        assert_eq!(entry.title, "read through the wrapper");
+    }
+
+    #[test]
+    fn a_retweet_of_a_wrapped_tweet_is_the_original_with_the_retweeter_named() {
+        let mut original = tweet("111", "author", "the original");
+        original.as_object_mut().unwrap().remove("__typename");
+        let wrapped = json!({"__typename": "TweetWithVisibilityResults", "tweet": original});
+        let mut retweet = tweet("222", "reader", "reading this");
+        retweet["legacy"]["retweeted_status_result"] = json!({"result": wrapped});
+
+        let feed = feed_from(&answer_with(&[tweet_item("222", retweet)])).unwrap();
+
+        assert_eq!(feed.entries.len(), 1);
+        let entry = &feed.entries[0];
+        assert_eq!(
+            entry.guid,
+            "https://x.com/author/status/111",
+            "the entry is the wrapped tweet, identified by its own address"
+        );
+        assert!(
+            entry.content_html.contains("转推自 @reader"),
+            "the retweeter is named: {}",
+            entry.content_html
+        );
+        assert!(
+            entry.content_html.contains("the original"),
+            "the wrapped tweet's own text is what is shown"
+        );
+    }
+
+    #[test]
+    fn an_item_x_will_not_hand_over_yields_no_entry_and_the_collection_stands() {
+        // A placeholder, and a wrapper carrying no payload: neither is a tweet,
+        // and neither is allowed to fail the collection around them.
+        let placeholder = json!({
+            "__typename": "TweetTombstone",
+            "tombstone": {"tombstone": {
+                "type": "TimelineTweetTombstone",
+                "tombstoneInfo": {"text": "Log in to view"}
+            }}
+        });
+        let empty_wrapper = json!({"__typename": "TweetWithVisibilityResults"});
+        let feed = feed_from(&answer_with(&[
+            tweet_item("111", placeholder),
+            tweet_item("222", empty_wrapper),
+            tweet_item("333", tweet("333", "author", "still here")),
+        ]))
+        .unwrap();
+
+        assert_eq!(
+            feed.entries.len(),
+            1,
+            "one item's loss, not the timeline's"
+        );
+        assert!(feed.entries[0].guid.ends_with("/333"));
     }
 
     #[test]
@@ -1168,6 +1378,58 @@ mod tests {
     }
 
     #[test]
+    fn a_quoted_picture_never_becomes_the_rows_cover() {
+        // The quoted picture is in the body — last, inside the quote — so the
+        // cover rule is unmoved: the quoting tweet's own picture when it has
+        // one, its author's avatar when it does not.
+        let mut quoting = tweet("111", "author", "mine and theirs");
+        quoting["legacy"]["extended_entities"]["media"] = json!([
+            {"type": "photo", "media_url_https": "https://pbs.twimg.com/media/own-picture.jpg"}
+        ]);
+        let mut quoted = tweet("333", "quoted_author", "theirs");
+        quoted["legacy"]["extended_entities"]["media"] = json!([
+            {"type": "photo", "media_url_https": "https://pbs.twimg.com/media/quoted-picture.jpg"}
+        ]);
+        quoting["quoted_status_result"]["result"] = json!({
+            "__typename": "TweetWithVisibilityResults",
+            "tweet": quoted
+        });
+
+        let feed = feed_from(&answer_with(&[tweet_item("111", quoting)])).unwrap();
+        let entry = &feed.entries[0];
+        assert_eq!(
+            entry.image_url.as_deref(),
+            Some("https://pbs.twimg.com/media/own-picture.jpg"),
+            "the quoting tweet's own picture is the cover"
+        );
+        assert_eq!(
+            entry.title, "mine and theirs",
+            "quoting a picture does not change the title"
+        );
+        assert!(
+            entry.content_html.contains("quoted-picture.jpg"),
+            "the quoted picture is still in the body: {}",
+            entry.content_html
+        );
+
+        // Nothing of its own to cover with: the avatar, not what it quotes.
+        let mut bare = tweet("222", "author", "theirs only");
+        let mut quoted = tweet("444", "quoted_author", "theirs");
+        quoted["legacy"]["extended_entities"]["media"] = json!([
+            {"type": "photo", "media_url_https": "https://pbs.twimg.com/media/quoted-picture.jpg"}
+        ]);
+        bare["quoted_status_result"]["result"] = quoted;
+
+        let feed = feed_from(&answer_with(&[tweet_item("222", bare)])).unwrap();
+        let entry = &feed.entries[0];
+        let cover = entry.image_url.as_deref().expect("the avatar stands in");
+        assert!(
+            cover.contains("profile_images"),
+            "the cover is the avatar, not the quoted picture: {cover}"
+        );
+    }
+
+    #[test]
     fn the_body_puts_the_picture_before_the_author() {
         let feed = feed();
         for entry in &feed.entries {
@@ -1186,6 +1448,257 @@ mod tests {
             );
         }
     }
+
+    // --- Give the quoted post its content ---------------------------------
+
+    #[test]
+    fn a_quoted_picture_is_drawn_narrower_than_the_quoting_tweets_own() {
+        let mut quoting = tweet("111", "author", "look at this");
+        quoting["legacy"]["extended_entities"]["media"] = json!([
+            {"type": "photo", "media_url_https": "https://pbs.twimg.com/media/own-picture.jpg"}
+        ]);
+        let mut quoted = tweet("333", "quoted_author", "the quoted post");
+        quoted["legacy"]["extended_entities"]["media"] = json!([
+            {"type": "photo", "media_url_https": "https://pbs.twimg.com/media/quoted-picture.jpg"}
+        ]);
+        quoting["quoted_status_result"]["result"] = json!({
+            "__typename": "TweetWithVisibilityResults",
+            "tweet": quoted
+        });
+
+        let feed = feed_from(&answer_with(&[tweet_item("111", quoting)])).unwrap();
+        let body = &feed.entries[0].content_html;
+
+        let images: Vec<&str> = body.split("<img").skip(1).collect();
+        assert_eq!(
+            images.len(),
+            3,
+            "the quoting tweet's picture, its avatar, the quoted one: {body}"
+        );
+        assert!(
+            !images[0].contains("width="),
+            "the quoting tweet's own picture keeps the body's full width: {}",
+            images[0]
+        );
+        assert!(
+            images[2].contains(&format!("width=\"{QUOTED_MEDIA_WIDTH}\"")),
+            "the quoted picture is drawn narrower: {}",
+            images[2]
+        );
+        assert!(
+            body.find("<strong>").unwrap() < body.rfind("<img").unwrap(),
+            "the quoted picture comes after the author row: {body}"
+        );
+    }
+
+    #[test]
+    fn a_quoted_video_shows_its_poster_and_a_link_to_the_best_mp4() {
+        let mut quoting = tweet("111", "author", "watch this");
+        let mut quoted = tweet("333", "videographer", "the quoted video");
+        quoted["legacy"]["extended_entities"]["media"] = json!([
+            {
+                "type": "video",
+                "media_url_https": "https://pbs.twimg.com/media/quoted-poster.jpg",
+                "video_info": {"variants": [
+                    {"content_type": "application/x-mpegURL", "url": "https://video.twimg.com/playlist.m3u8"},
+                    {"content_type": "video/mp4", "url": "https://video.twimg.com/low.mp4", "bitrate": 832000},
+                    {"content_type": "video/mp4", "url": "https://video.twimg.com/high.mp4", "bitrate": 2176000}
+                ]}
+            }
+        ]);
+        quoting["quoted_status_result"]["result"] = json!({
+            "__typename": "TweetWithVisibilityResults",
+            "tweet": quoted
+        });
+
+        let feed = feed_from(&answer_with(&[tweet_item("111", quoting)])).unwrap();
+        let body = &feed.entries[0].content_html;
+
+        let quote = body
+            .split("<blockquote")
+            .nth(1)
+            .expect("the quote block is in the body");
+        assert!(
+            quote.contains("https://pbs.twimg.com/media/quoted-poster.jpg"),
+            "the poster is the picture: {quote}"
+        );
+        assert!(
+            quote.contains("href=\"https://video.twimg.com/high.mp4\""),
+            "the link opens the highest-bitrate mp4: {quote}"
+        );
+        assert!(
+            !quote.contains("low.mp4") && !quote.contains("m3u8"),
+            "one link, the best one: {quote}"
+        );
+        assert!(
+            !body.contains("<video"),
+            "poster plus a link, never an embedded player: {body}"
+        );
+    }
+
+    #[test]
+    fn a_quote_x_warns_about_carries_its_warning_next_to_the_media() {
+        // The measured wrapper: home-timeline item
+        // `tweet-2130668085447369179` quoting @tokyo_feng, whose video X
+        // labels "Graphic Content" — delivered as TweetWithVisibilityResults
+        // with the warning on the wrapper and the payload tweet carrying no
+        // `__typename` of its own.
+        let mut quoting = tweet(
+            "2130668085447369179",
+            "wangju_zhi_an",
+            "王局志安: a quoting post",
+        );
+        let mut quoted = tweet("2130668128567615478", "tokyo_feng", "the quoted post");
+        quoted["legacy"]["extended_entities"]["media"] = json!([
+            {
+                "type": "video",
+                "media_url_https": "https://pbs.twimg.com/media/graphic-poster.jpg",
+                "video_info": {"variants": [
+                    {"content_type": "video/mp4", "url": "https://video.twimg.com/graphic.mp4", "bitrate": 832000}
+                ]}
+            }
+        ]);
+        quoted.as_object_mut().unwrap().remove("__typename");
+        quoting["quoted_status_result"]["result"] = json!({
+            "__typename": "TweetWithVisibilityResults",
+            "mediaVisibilityResults": {
+                "blurred_image_interstitial": {"title": {"text": "Content Warning: Graphic Content"}}
+            },
+            "tweet": quoted
+        });
+
+        let feed = feed_from(&answer_with(&[tweet_item("2130668085447369179", quoting)])).unwrap();
+        let body = &feed.entries[0].content_html;
+
+        let warning_at = body
+            .find("Content Warning: Graphic Content")
+            .expect("the warning is in the body");
+        let poster_at = body
+            .find("https://pbs.twimg.com/media/graphic-poster.jpg")
+            .expect("the quoted poster is in the body");
+        assert!(
+            body[..warning_at].contains("<blockquote"),
+            "the warning travels inside the quote: {body}"
+        );
+        assert!(
+            warning_at < poster_at,
+            "the warning is stated before the media it warns about: {body}"
+        );
+    }
+
+    #[test]
+    fn the_warning_falls_back_to_the_interstitials_own_text() {
+        let mut quoting = tweet("111", "author", "quoting something marked");
+        let quoted = tweet("333", "quoted_author", "the quoted post");
+        quoting["quoted_status_result"]["result"] = json!({
+            "__typename": "TweetWithVisibilityResults",
+            "mediaVisibilityResults": {
+                "blurred_image_interstitial": {"text": {"text": "Sensitive content"}}
+            },
+            "tweet": quoted
+        });
+
+        let feed = feed_from(&answer_with(&[tweet_item("111", quoting)])).unwrap();
+        assert!(
+            feed.entries[0].content_html.contains("Sensitive content"),
+            "{}",
+            feed.entries[0].content_html
+        );
+    }
+
+    #[test]
+    fn a_quote_that_cannot_be_read_is_a_link_to_the_address_the_answer_carries() {
+        // Signed out, an age-restricted quoted post: X answers the quote as a
+        // tombstone carrying only "log in to view", and leaves the address it
+        // built for it on the quoting tweet.
+        let mut quoting = tweet("111", "author", "quoting something age-restricted");
+        quoting["quoted_status_result"]["result"] = json!({
+            "__typename": "TweetTombstone",
+            "tombstone": {"tombstone": {
+                "type": "TimelineTweetTombstone",
+                "tombstoneInfo": {"text": "Log in to view"}
+            }}
+        });
+        quoting["legacy"]["quoted_status_permalink"] = json!({
+            "url": "https://t.co/abc",
+            "expanded": "https://twitter.com/tokyo_feng/status/999",
+            "display": "twitter.com/tokyo_feng/status/999"
+        });
+
+        let feed = feed_from(&answer_with(&[tweet_item("111", quoting)])).unwrap();
+        let body = &feed.entries[0].content_html;
+
+        assert!(
+            body.contains("href=\"https://twitter.com/tokyo_feng/status/999\""),
+            "the link is the address the answer carried: {body}"
+        );
+        assert!(body.contains("引用的帖子"), "labelled as a quote: {body}");
+        assert!(
+            !body.contains("<blockquote"),
+            "no quoted text to show, so no quote block: {body}"
+        );
+        assert!(
+            !body.contains("Log in to view"),
+            "the tombstone's own words are not the quote: {body}"
+        );
+    }
+
+    #[test]
+    fn a_retweet_of_a_wrapped_tweet_states_the_warning_the_wrapper_carries() {
+        // The wrapper sits around the tweet the entry stands for, not around the
+        // retweet: the warning belongs to the retweeted media, and reading it
+        // off the retweet itself would find nothing.
+        let mut original = tweet("111", "author", "the retweeted post");
+        original["legacy"]["extended_entities"]["media"] = json!([
+            {"type": "photo", "media_url_https": "https://pbs.twimg.com/media/graphic.jpg"}
+        ]);
+        original.as_object_mut().unwrap().remove("__typename");
+        let wrapped = json!({
+            "__typename": "TweetWithVisibilityResults",
+            "mediaVisibilityResults": {
+                "blurred_image_interstitial": {"title": {"text": "Content Warning: Graphic Content"}}
+            },
+            "tweet": original
+        });
+        let mut retweet = tweet("222", "reader", "reading this");
+        retweet["legacy"]["retweeted_status_result"] = json!({"result": wrapped});
+
+        let feed = feed_from(&answer_with(&[tweet_item("222", retweet)])).unwrap();
+        let body = &feed.entries[0].content_html;
+
+        let warning_at = body
+            .find("Content Warning: Graphic Content")
+            .expect("the wrapper's warning reaches the entry");
+        let poster_at = body
+            .find("https://pbs.twimg.com/media/graphic.jpg")
+            .expect("the wrapped tweet's picture is shown");
+        assert!(
+            warning_at < poster_at,
+            "the warning is stated before the media it warns about: {body}"
+        );
+        assert!(
+            body[..warning_at].contains("转推自 @reader"),
+            "the retweeter is named before the warning: {body}"
+        );
+        assert!(
+            !body.contains("<blockquote"),
+            "a retweet is not a quote: {body}"
+        );
+    }
+
+    #[test]
+    fn a_tweet_that_quotes_nothing_has_no_quote_block() {
+        let feed = feed_from(&answer_with(&[
+            tweet_item("111", tweet("111", "author", "just a tweet")),
+        ]))
+        .unwrap();
+        let body = &feed.entries[0].content_html;
+
+        assert!(!body.contains("<blockquote"), "{body}");
+        assert!(!body.contains("引用的帖子"), "{body}");
+    }
+
+    // --- Pin the shapes and confirm nothing else moved ----------------------
 
     #[tokio::test]
     async fn a_collection_with_no_cookie_fails_before_it_sends_anything() {
