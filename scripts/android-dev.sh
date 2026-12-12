@@ -41,5 +41,10 @@ if [ -z "${NDK_HOME:-}" ]; then
 fi
 
 export ANDROID_HOME="$shadow"
+# A Machine-level ANDROID_SDK_ROOT still points at the real SDK, and Gradle
+# refuses to run when the two name different paths ("use only one way to
+# inject the SDK location"). Everything after this line wants the shadow —
+# the shim build above already ran and read the real path, so drop it here.
+unset ANDROID_SDK_ROOT
 cd "$here/.."
 exec npx tauri android dev "$@"
