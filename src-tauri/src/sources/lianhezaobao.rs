@@ -3,27 +3,35 @@
 //! The subscription this replaces was a Next.js route on a Vercel deployment,
 //! and it reads its publisher's own framework payload: `$('[id="S:0"] script')`,
 //! then `enqueue("…")`, then an index map into `articles`. The publisher is
-//! moving to Astro, and both halves of that migration are visible at once: the
-//! page served to this machine declares `<meta name="generator" content="Astro
-//! v7.4.0">` and carries neither marker (`S:0` and `enqueue(` occurring zero
-//! times, 6 probes of 6), while a fresh render of that route from Vercel's egress
-//! still answered `200` with 24 items. The route has no fallback — no marker
-//! means `[]`, which means `502` — so whether it works is a property of where its
-//! fetch lands. This source reads the list instead of the framework's
-//! serialization of it.
+//! migrating to Astro, and the migration is served as two complete pages — to
+//! different egresses. Two captures of the same URL, saved from two access IPs
+//! on the same day, are the two shapes this source reads: one declares `<meta
+//! name="generator" content="Astro v7.4.0">` and carries the list as markup
+//! (27 cards), the other declares nothing and carries its 24 articles only as
+//! the framework's streamed payload (`S:0`, `enqueue(`, zero article markup).
+//! The shapes are exclusive in both captures, and the articles are the same
+//! articles — all 24 payload hrefs occur among the 27 cards — so which one
+//! arrives is a property of where the fetch lands. The replaced route reads
+//! only the payload and answers `502` on the other shape; this source reads
+//! whichever came.
 //!
 //! Three facts decide the shape of this file:
 //!
-//! * **The list is server-rendered markup, and there is no JSON to read
-//!   instead.** `GET https://www.zaobao.com/news/china` answers `200` (~156 KB)
-//!   with every card under one hook, `data-testid="article-list"`. The list's
+//! * **Each shape offers only what it offers, and neither can be read out of
+//!   the other's evidence.** The Astro shape answers `GET
+//!   https://www.zaobao.com/news/china` (~156 KB) with every card under one
+//!   hook, `data-testid="article-list"`. The list's
 //!   own load-more posts to `zbapi.zbstatic5.com/more/sitemap/8`, which answers
 //!   `204` to every unsigned request tried on that host, because the client
 //!   signs each call with a key derived from the site's own bundle. So markup is
-//!   the strongest thing available, and `data-testid` is a hook the publisher
-//!   added to be selected by rather than a class name that restyles with the
-//!   design — the judgement `caixin` and `dxy` make in the opposite direction,
-//!   because there a payload was available.
+//!   the strongest thing available there, and `data-testid` is a hook the
+//!   publisher added to be selected by rather than a class name that restyles
+//!   with the design — the judgement `caixin` and `dxy` make in the opposite
+//!   direction, because there a payload was available. The legacy shape carries
+//!   no article markup at all: its articles exist only as the argument of one
+//!   `enqueue("…")` call inside `[id="S:0"]`, an index map the replaced route
+//!   walked in production. A collection reads the list when the page has one
+//!   and the payload when it does not.
 //! * **The address states the day; the label states at most a clock time.** Each
 //!   card links `/news/china/storyYYYYMMDD-<id>` and labels itself `18:11`,
 //!   `28分钟前`, or `12月4日` — the only three forms in a survey of 108 cards
@@ -34,11 +42,14 @@
 //!   never reconstructed from a wall clock and never compared with the
 //!   collection's clock — the guard that dated `caixin`'s entries a year early
 //!   has nothing to guard against here.
-//! * **The list states no abstract.** The card is a title, a time, and an
-//!   optional image; an excerpt would cost one request per article — 27 partly
-//!   paywalled pages, ~5.8 MB, for a snippet. So a collection reads the list and
-//!   nothing else, and an entry carries no body: the row shows title and cover,
-//!   and the reading pane leads with the cover.
+//! * **What an entry can carry is whatever the shape stated.** The Astro card
+//!   is a title, a time, and an optional image; the payload states a summary
+//!   for every captured article, a timestamp to the second, and a thumbnail.
+//!   Reading more would cost one request per article — 27 partly paywalled
+//!   pages, ~5.8 MB — for what the page already says, so a collection reads
+//!   the page and nothing else, and a body is never fetched: with no summary
+//!   stated, the row shows title and cover and the reading pane leads with the
+//!   cover.
 
 use super::{Collecting, Source};
 use crate::fetch::{self, EntryParts, FetchError, ParsedEntry, ParsedFeed};
@@ -49,10 +60,19 @@ use url::Url;
 /// The list this source offers, named after the site's own section path.
 const PATHS: &[&str] = &["china"];
 
-/// Where the list lives. `www.zaobao.com.sg` 302s here, so this is both the
-/// address the publisher redirects to and the one its own `<link rel="canonical">`
-/// declares for every article.
-const LIST: &str = "https://www.zaobao.com/news/china";
+/// Where the list is fetched from. `www.zaobao.com.sg` is the address both
+/// captured shapes came from: it answers the legacy payload directly, with no
+/// redirect, and 302s to the canonical host for the Astro list — a redirect
+/// `fetch::fetch_bytes` follows — so one request reaches whichever shape this
+/// egress is given. The legacy shape has never been observed on the canonical
+/// host alone, which is why the fetch does not start there.
+const LIST: &str = "https://www.zaobao.com.sg/news/china";
+
+/// The list's address as the publisher declares it canonical: the host every
+/// article page's `<link rel="canonical">` names and the Astro list's own
+/// declaration. This, not [`LIST`], is what `site_url` states, so changing the
+/// fetch address changed no stored identity.
+const SITE: &str = "https://www.zaobao.com/news/china";
 
 /// The host a card's relative `href` resolves against, which is the host the
 /// publisher declares canonical — not the `.com.sg` one the replaced feed
@@ -128,25 +148,35 @@ async fn collect() -> Result<ParsedFeed, FetchError> {
 /// The collection these bytes describe.
 ///
 /// Split from [`collect`] so every test here runs without the network. The
-/// three outcomes stay distinct all the way out: bytes that are not a page, a
-/// page with no list, and a list carrying no cards — only the last is a
-/// collection that found nothing.
+/// outcomes stay distinct all the way out: bytes that are not a page; a page
+/// carrying neither of the publisher's two shapes, which fails naming both;
+/// and a shape carrying no items, which is a collection that found nothing.
 fn from_bytes(bytes: &[u8]) -> Result<ParsedFeed, FetchError> {
     let html = std::str::from_utf8(bytes).map_err(|error| {
         FetchError::plain(format!(
             "lianhezaobao answered bytes that are not a page: {error}"
         ))
     })?;
-    let cards = parse_list(html).map_err(FetchError::plain)?;
-    Ok(feed(cards))
+    // The list first: it is one selector, and in both captures the two shapes
+    // are exclusive, so the order is only a tiebreaker that cannot fire. A page
+    // with neither shape — a refusal, a redesign, a challenge page — fails
+    // naming both, because with two shapes "what came back" has two answers.
+    if let Ok(cards) = parse_list(html) {
+        return Ok(feed(cards));
+    }
+    match parse_payload(html) {
+        Ok(articles) => Ok(payload_feed(&articles)),
+        Err(why) => Err(FetchError::plain(format!(
+            "lianhezaobao answered a page with no article list and no S:0/enqueue payload: {why}"
+        ))),
+    }
 }
 
 /// The cards the page's list holds.
 ///
-/// A page without the hook is a failure naming what came back — a refusal, a
-/// redesign, a challenge page — and a hook with no cards in it is an empty
-/// collection, which is a different thing the reader has to be able to tell
-/// apart.
+/// A page without the hook is not this shape — the caller then tries the
+/// payload — and a hook with no cards in it is an empty collection, which is
+/// a different thing the reader has to be able to tell apart.
 fn parse_list(html: &str) -> Result<Vec<Card>, String> {
     let document = Html::parse_document(html);
     let list = Selector::parse(LIST_HOOK).expect("a static selector");
@@ -218,7 +248,7 @@ fn card(element: ElementRef<'_>) -> Card {
 fn feed(cards: Vec<Card>) -> ParsedFeed {
     ParsedFeed {
         title: TITLE.to_string(),
-        site_url: Some(list_url().to_string()),
+        site_url: Some(SITE.to_string()),
         entries: cards.iter().filter_map(entry).collect(),
     }
 }
@@ -253,6 +283,221 @@ fn entry(card: &Card) -> Option<ParsedEntry> {
 fn absolute(href: &str) -> Option<String> {
     let origin = Url::parse(ORIGIN).ok()?;
     origin.join(href).ok().map(|url| url.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// The legacy shape: the framework's payload instead of the list.
+//
+// Everything below reads the page the replaced `my-rsshub` route reads — the
+// argument of one `enqueue("…")` call inside `[id="S:0"]`, an index map into a
+// flat array — ported from the route that demonstrably works in production
+// against the very capture the tests use.
+
+/// One article as the legacy payload carries it.
+///
+/// Only what a stored entry can use is read: the address (identity, link, and
+/// the day), the title, the exact publication time, the summary, and the
+/// cover. An object counts as an article only when it states both an `id` and
+/// a `title`, the same test the replaced route applied; `id` itself is read
+/// for that test and then dropped, and `category_label`, `item_type`,
+/// `altText` and `thumbnail_caption` are publisher metadata no entry stores —
+/// `item_type` among them because a video is still a china-channel article
+/// with an address, and filtering on it would drop what the replaced feed
+/// carried.
+#[derive(Debug, Default, Clone)]
+struct PayloadArticle {
+    title: Option<String>,
+    /// The article's address as the payload states it, relative to the site.
+    href: Option<String>,
+    /// The publication instant as epoch seconds, when the payload states one.
+    timestamp: Option<i64>,
+    summary: Option<String>,
+    thumbnail: Option<String>,
+}
+
+/// The articles the legacy shape's page describes.
+///
+/// Split from [`from_bytes`] the way [`parse_list`] is: every step can be
+/// tested against the capture without the network, and every failure names
+/// which step could not read the page.
+fn parse_payload(html: &str) -> Result<Vec<PayloadArticle>, String> {
+    let data = enqueue_array(html)?;
+    walk_articles(&data)
+}
+
+/// The array the legacy shape's `enqueue("…")` argument decodes to.
+///
+/// Three decodings, in the order the page applies them: the script element
+/// under `[id="S:0"]` (the element the replaced route selected with
+/// `$('[id="S:0"] script')`), the JavaScript string literal that follows
+/// `enqueue("` (scanned here rather than regexed, because it holds escaped
+/// quotes), and the JSON text that literal decodes to — which is itself an
+/// array and is parsed as one.
+fn enqueue_array(html: &str) -> Result<Vec<serde_json::Value>, String> {
+    let document = Html::parse_document(html);
+    let script = Selector::parse("[id=\"S:0\"] script").expect("a static selector");
+    let text = document
+        .select(&script)
+        .next()
+        .map(|script| script.text().collect::<String>())
+        .ok_or_else(|| "no script under [id=\"S:0\"]".to_string())?;
+    let literal =
+        enqueue_literal(&text).ok_or_else(|| "no enqueue(\" in the S:0 script".to_string())?;
+    let inner: String = serde_json::from_str(&literal)
+        .map_err(|error| format!("the enqueue argument is not a JSON string: {error}"))?;
+    let value: serde_json::Value = serde_json::from_str(&inner)
+        .map_err(|error| format!("the enqueue argument is not JSON: {error}"))?;
+    match value {
+        serde_json::Value::Array(data) => Ok(data),
+        other => {
+            let kind = match other {
+                serde_json::Value::Null => "null",
+                serde_json::Value::Bool(_) => "a boolean",
+                serde_json::Value::Number(_) => "a number",
+                serde_json::Value::String(_) => "a string",
+                serde_json::Value::Object(_) => "an object",
+                _ => "a value",
+            };
+            Err(format!("the payload is {kind} rather than an array"))
+        }
+    }
+}
+
+/// The JSON string literal that follows `enqueue("`, escapes intact.
+///
+/// Scanned the way the replaced route scanned it: a backslash consumes itself
+/// and whatever follows, so `\"` cannot end the literal and `\\` leaves the
+/// quote after it to end it. The literal is returned with its quotes so
+/// `serde_json` can decode it exactly as the route's `JSON.parse` did.
+fn enqueue_literal(script: &str) -> Option<String> {
+    const PREFIX: &str = "enqueue(\"";
+    let rest = &script[script.find(PREFIX)? + PREFIX.len()..];
+    let mut literal = String::from('"');
+    let mut chars = rest.chars();
+    while let Some(character) = chars.next() {
+        match character {
+            '\\' => {
+                literal.push(character);
+                literal.push(chars.next()?);
+            }
+            '"' => {
+                literal.push(character);
+                return Some(literal);
+            }
+            _ => literal.push(character),
+        }
+    }
+    None
+}
+
+/// The articles the payload's index map points at.
+///
+/// The payload is one flat array of strings, numbers, objects and lists: a
+/// string at `"articles"` is followed by the list of indices of that string's
+/// article objects, and each such object maps key names — written `_N`, so its
+/// key's *name* is the string at index `N` — to indices of that name's value.
+/// An object that yields both an `id` and a `title` is an article; anything
+/// that breaks the map is a named failure rather than a silently shorter
+/// collection, because a walk that quietly stopped would look like a page
+/// with fewer articles.
+fn walk_articles(data: &[serde_json::Value]) -> Result<Vec<PayloadArticle>, String> {
+    use serde_json::Value;
+
+    let references = data
+        .iter()
+        .position(|value| value == &Value::String("articles".to_string()))
+        .and_then(|position| data.get(position + 1))
+        .and_then(Value::as_array)
+        .ok_or_else(|| "the payload names no articles".to_string())?;
+
+    let mut articles = Vec::new();
+    for reference in references {
+        let index = reference
+            .as_u64()
+            .ok_or_else(|| "an article reference is not an index".to_string())? as usize;
+        let Value::Object(fields) = data
+            .get(index)
+            .ok_or_else(|| "an article reference is out of range".to_string())?
+        else {
+            continue;
+        };
+        let (mut article, mut id) = (PayloadArticle::default(), false);
+        for (key, value) in fields {
+            let Some(name) = key
+                .strip_prefix('_')
+                .and_then(|index| index.parse::<usize>().ok())
+                .and_then(|index| data.get(index))
+                .and_then(Value::as_str)
+            else {
+                continue;
+            };
+            let Some(stated) = value
+                .as_u64()
+                .and_then(|index| data.get(index as usize))
+            else {
+                continue;
+            };
+            match name {
+                "id" => id = stated.as_str().is_some_and(|id| !id.is_empty()),
+                "title" => article.title = stated.as_str().map(str::to_string),
+                "href" => article.href = stated.as_str().map(str::to_string),
+                "timestamp" => article.timestamp = stated.as_i64(),
+                "summary" => article.summary = stated.as_str().map(str::to_string),
+                "thumbnail" => article.thumbnail = stated.as_str().map(str::to_string),
+                _ => {}
+            }
+        }
+        if id && article.title.is_some() {
+            articles.push(article);
+        }
+    }
+    Ok(articles)
+}
+
+/// The entries these payload articles describe.
+fn payload_feed(articles: &[PayloadArticle]) -> ParsedFeed {
+    ParsedFeed {
+        title: TITLE.to_string(),
+        site_url: Some(SITE.to_string()),
+        entries: articles.iter().filter_map(payload_entry).collect(),
+    }
+}
+
+/// One entry, or `None` for an article with no address or no title to show.
+///
+/// The address goes through the same [`absolute`] rule as a card's href, which
+/// is what makes the same article the same stored entry across the two shapes:
+/// both shapes state the address relative to the site, and both resolve to the
+/// publisher's canonical host. The timestamp is stored as the instant it
+/// states — to the second, where a card's clock label states only the minute —
+/// and the summary and thumbnail are stored when stated and absent when not.
+fn payload_entry(article: &PayloadArticle) -> Option<ParsedEntry> {
+    let title = article
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())?;
+    let href = article
+        .href
+        .as_deref()
+        .map(str::trim)
+        .filter(|href| !href.is_empty())?;
+    let address = absolute(href)?;
+    let published = article
+        .timestamp
+        .and_then(|timestamp| chrono::DateTime::from_timestamp(timestamp, 0))
+        .map(|instant| instant.to_rfc3339());
+    Some(fetch::finish_entry(EntryParts {
+        guid: &address,
+        title: Some(title),
+        link: Some(&address),
+        summary_html: article.summary.as_deref().unwrap_or(""),
+        body_html: "",
+        fallback_html: "",
+        published_at: published,
+        declared_cover: article.thumbnail.clone(),
+        bases: &[],
+    }))
 }
 
 /// The publication time these two statements describe, when they describe one.
@@ -354,6 +599,10 @@ mod tests {
     /// without, one labelled with an age and the rest with a clock time.
     const PAGE: &str = include_str!("../../testdata/lianhezaobao-china.html");
 
+    /// The legacy shape's capture: the payload div and its script, trimmed from
+    /// the page saved on the other access IP.
+    const LEGACY: &str = include_str!("../../testdata/lianhezaobao-china-legacy.html");
+
     /// A card in the publisher's own shape whose label states a day. The china
     /// list reaches back only as far as the previous night, so a capture of it
     /// never holds this form; the markup is the captured card's, with the
@@ -398,8 +647,13 @@ mod tests {
     }
 
     #[test]
-    fn the_upstream_url_is_the_published_one() {
-        assert_eq!(list_url(), "https://www.zaobao.com/news/china");
+    fn the_fetch_address_is_the_one_that_serves_both_shapes() {
+        // The fetch address is the one both captured shapes came from: it
+        // answers the payload directly and 302s to the canonical host for the
+        // list. The published address — what site_url and entry identity use —
+        // stays canonical, so the fetch address changed no stored identity.
+        assert_eq!(list_url(), "https://www.zaobao.com.sg/news/china");
+        assert_eq!(SITE, "https://www.zaobao.com/news/china");
     }
 
     #[test]
@@ -601,6 +855,167 @@ mod tests {
     fn bytes_that_are_not_a_page_fail_naming_that() {
         let error = from_bytes(&[0xff, 0xfe, 0x00]).err().expect("not a page");
         assert!(error.message.contains("not a page"), "{}", error.message);
+    }
+
+    /// The payload's own article objects, read independently of the source's
+    /// walk — `(href, item_type)` per article, as a cross-check that the walk
+    /// keeps everything the payload lists.
+    fn raw_payload_articles() -> Vec<(String, String)> {
+        let data = enqueue_array(LEGACY).expect("the captured payload decodes");
+        let position = data
+            .iter()
+            .position(|value| value == &serde_json::Value::String("articles".to_string()))
+            .expect("the payload names its articles");
+        let references = data[position + 1]
+            .as_array()
+            .expect("the payload lists its articles by index");
+        references
+            .iter()
+            .map(|reference| {
+                let fields = data[reference.as_u64().expect("an index") as usize]
+                    .as_object()
+                    .expect("an article object");
+                let read = |name: &str| {
+                    fields
+                        .iter()
+                        .find(|(key, _)| {
+                            key.strip_prefix('_')
+                                .and_then(|index| index.parse::<usize>().ok())
+                                .and_then(|index| data.get(index))
+                                .and_then(serde_json::Value::as_str)
+                                == Some(name)
+                        })
+                        .and_then(|(_, value)| value.as_u64())
+                        .and_then(|index| data.get(index as usize))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_string()
+                };
+                (read("href"), read("item_type"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_legacy_payload_decodes_to_its_array() {
+        let data = enqueue_array(LEGACY).expect("the captured payload decodes");
+        assert_eq!(data.len(), 214, "every element the capture carried");
+        let articles = walk_articles(&data).expect("the payload names its articles");
+        assert_eq!(articles.len(), 24, "every article the payload lists");
+        assert_eq!(
+            articles[0].href.as_deref(),
+            Some("/news/china/story20261212-10144278"),
+            "the newest article, first"
+        );
+    }
+
+    #[test]
+    fn the_walk_keeps_every_article_the_payload_lists_including_videos() {
+        let raw = raw_payload_articles();
+        assert_eq!(raw.len(), 24);
+        assert!(
+            raw.iter().any(|(_, kind)| kind == "video"),
+            "the capture carries video articles"
+        );
+        let walked = walk_articles(&enqueue_array(LEGACY).expect("decodes"))
+            .expect("the payload names its articles");
+        for (href, _) in &raw {
+            assert!(
+                walked
+                    .iter()
+                    .any(|article| article.href.as_deref() == Some(href.as_str())),
+                "{href} was listed by the payload but not walked"
+            );
+        }
+    }
+
+    #[test]
+    fn the_legacy_shape_is_collected_like_the_list() {
+        let feed = from_bytes(LEGACY.as_bytes()).expect("the captured payload answers");
+        assert_eq!(feed.entries.len(), 24);
+        assert_eq!(feed.title, "联合早报 - 中国新闻");
+        assert_eq!(
+            feed.site_url.as_deref(),
+            Some("https://www.zaobao.com/news/china"),
+            "site_url is the published address, not the fetched one"
+        );
+    }
+
+    #[test]
+    fn the_captured_list_is_still_collected_as_the_list() {
+        let feed = from_bytes(PAGE.as_bytes()).expect("the captured list answers");
+        assert_eq!(feed.entries.len(), 27, "every card the capture held");
+    }
+
+    #[test]
+    fn the_legacy_shape_yields_what_it_states() {
+        let articles = walk_articles(&enqueue_array(LEGACY).expect("decodes"))
+            .expect("the payload names its articles");
+        let entry = payload_entry(&articles[0]).expect("the first article has an address");
+        assert_eq!(
+            entry.guid,
+            "https://www.zaobao.com/news/china/story20261212-10144278"
+        );
+        assert_eq!(entry.link.as_deref(), Some(entry.guid.as_str()));
+        assert_eq!(
+            entry.published_at.as_deref(),
+            Some("2026-12-12T07:04:37+00:00"),
+            "the timestamp as the instant it states"
+        );
+        assert!(!entry.excerpt.is_empty(), "the payload states a summary");
+        assert!(
+            entry
+                .image_url
+                .as_deref()
+                .is_some_and(|url| url.contains("cassette.sphdigital.com.sg")),
+            "the payload's thumbnail host, which serves any Referer"
+        );
+    }
+
+    #[test]
+    fn the_same_article_from_either_shape_is_one_entry() {
+        // The legacy payload's first article…
+        let articles = walk_articles(&enqueue_array(LEGACY).expect("decodes"))
+            .expect("the payload names its articles");
+        let legacy = payload_entry(&articles[0]).expect("it has an address");
+        // …and an Astro card for that same address, built from the captured
+        // card's own markup with only the address changed.
+        let markup =
+            first_card_markup().replace("story20261207-10119289", "story20261212-10144278");
+        let cards = parse_list(&list_of(&markup)).expect("the list reads");
+        let card = entry(&cards[0]).expect("the card has an address");
+        assert_eq!(
+            legacy.guid, card.guid,
+            "one address, one identity, whichever shape stated it"
+        );
+        assert_eq!(legacy.guid, "https://www.zaobao.com/news/china/story20261212-10144278");
+    }
+
+    #[test]
+    fn a_page_of_neither_shape_fails_naming_both() {
+        let error = from_bytes(b"<html><body><h1>404 Not Found</h1></body></html>")
+            .err()
+            .expect("a page of neither shape is not a collection");
+        assert!(error.message.contains("no article list"), "{}", error.message);
+        assert!(error.message.contains("S:0/enqueue"), "{}", error.message);
+        assert!(error.status.is_none(), "a page that arrived is not a refusal");
+    }
+
+    #[test]
+    fn a_payload_that_cannot_be_read_is_a_named_failure() {
+        // The marker is there, but its argument is not JSON text.
+        let not_json =
+            r#"<div hidden id="S:0"><script>window.x.enqueue("not json at all")</script></div>"#;
+        let error = from_bytes(not_json.as_bytes()).err().expect("unreadable");
+        assert!(error.message.contains("S:0/enqueue"), "{}", error.message);
+        assert!(error.message.contains("not JSON"), "{}", error.message);
+        // A readable array that names no articles: a failure, not an empty
+        // collection — the distinction the replaced route collapsed into 502.
+        let no_articles =
+            r#"<div hidden id="S:0"><script>window.x.enqueue("[1,2,3]")</script></div>"#;
+        let error = from_bytes(no_articles.as_bytes()).err().expect("unreadable");
+        assert!(error.message.contains("names no articles"), "{}", error.message);
+        assert!(error.status.is_none());
     }
 
     /// The live publisher, for an explicit run only: the default suite must not
