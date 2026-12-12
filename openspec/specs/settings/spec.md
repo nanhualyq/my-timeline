@@ -8,12 +8,12 @@ Gathers infrequent subscription-management actions — adding a feed, creating a
 
 ### Requirement: Settings dialog hosts subscription-management actions
 
-The system SHALL provide a Settings dialog containing an add-feed-by-URL input, a create-folder action, sync-document import and export actions, and a WebDAV sync section with the connection settings, the last sync status, and a "Sync now" action. Each action SHALL retain the behavior required by its own capability (adding a feed, creating a folder, sync-document import/export, WebDAV sync), and every validation error and outcome message for these actions SHALL be visible while the Settings dialog is open. The dialog SHALL NOT offer OPML import or export.
+The system SHALL provide a Settings dialog containing an add-feed-by-URL input, a create-folder action, sync-document import and export actions, and a WebDAV sync section with the connection settings, the last sync status, and a "Sync now" action. Each action SHALL retain the behavior required by its own capability (adding a feed, creating a folder, sync-document import/export, WebDAV sync), and every validation error and outcome message for these actions SHALL be visible while the Settings dialog is open — either directly or by switching to the tab that hosts the action. The dialog SHALL NOT offer OPML import or export.
 
 #### Scenario: Opening settings reveals the management actions
 
 - **WHEN** the user opens the Settings dialog
-- **THEN** it shows a feed URL input, a folder-name input, Import Sync Document / Export Sync Document controls, and a sync section with the server URL, remote path, username, password, certificate toggle, last-sync status, and a "Sync now" button
+- **THEN** it shows a tab bar and, on the tab selected by default, a feed URL input and a folder-name input, and the Import Sync Document / Export Sync Document controls and the sync section with the server URL, remote path, username, password, certificate toggle, last-sync status, and a "Sync now" button are reachable by switching to the Sync tab
 
 #### Scenario: Adding a feed from the Settings dialog
 
@@ -65,6 +65,35 @@ The system SHALL provide a Settings dialog containing an add-feed-by-URL input, 
 - **WHEN** the user inspects the Settings dialog
 - **THEN** it offers no Import OPML or Export OPML control
 
+### Requirement: Settings dialog presents its sections as tabs
+
+The Settings dialog SHALL group its sections into four tabs — "Feeds" (add feed, new folder), "Sync" (sync-document import/export, WebDAV sync), "Behavior" (automatic updating, retention), and "Sources" (X credentials) — and SHALL show only the selected tab's sections at a time. The dialog SHALL open on the Feeds tab on every invocation, without remembering a previously selected tab. A dialog-level notice SHALL remain visible above the tab bar from every tab. The tab controls SHALL be plain buttons: the dialog SHALL NOT require a tab-list assistive pattern or arrow-key navigation, and switching tabs SHALL NOT close the dialog, alter the current selection, or change any data.
+
+#### Scenario: The dialog opens on the Feeds tab
+
+- **WHEN** the reader opens the Settings dialog
+- **THEN** the Feeds tab is selected and its add-feed input and folder-name input are shown, with no other tab's sections visible
+
+#### Scenario: Switching tabs replaces the visible sections
+
+- **WHEN** the reader activates the Behavior tab
+- **THEN** the refresh and retention sections are shown and the Feeds tab's sections are hidden, and activating another tab likewise shows only that tab's sections
+
+#### Scenario: Switching tabs keeps dialog state and data intact
+
+- **WHEN** the reader fills in a section, switches to another tab, and switches back
+- **THEN** the entered values are still present, no data has changed, and the dialog is still open
+
+#### Scenario: A dialog-level notice stays visible across tabs
+
+- **WHEN** the dialog shows a notice that is not owned by one section, such as a sync-import summary, and the reader switches to another tab
+- **THEN** the notice remains visible while the dialog is open
+
+#### Scenario: Escape and overlay click still close the dialog from any tab
+
+- **WHEN** a non-default tab is selected and the reader presses Escape or clicks the overlay
+- **THEN** the dialog closes and the current selection and data are unchanged
+
 ### Requirement: Single settings entry point in the sidebar
 
 The system SHALL expose exactly one settings control in the sidebar, and activating it SHALL open the Settings dialog. The dialog SHALL be dismissible via the Escape key and via clicking the overlay, and opening or closing it SHALL NOT alter the current selection or any feed, folder, or entry data.
@@ -106,7 +135,7 @@ The section SHALL NOT offer an interval for the whole library, and SHALL NOT rep
 
 #### Scenario: The dialog reports the last check
 
-- **WHEN** the reader opens the Settings dialog after a check ran
+- **WHEN** the reader opens the Settings dialog after a check ran and switches to the tab hosting the refresh section
 - **THEN** the refresh section shows when it ran
 
 #### Scenario: Turning automatic updating off
@@ -140,7 +169,7 @@ The Settings dialog SHALL contain a retention section offering the retention win
 
 #### Scenario: The default is shown before any choice is saved
 
-- **WHEN** the reader opens the Settings dialog on a library that has saved no retention choice
+- **WHEN** the reader opens the Settings dialog on a library that has saved no retention choice and switches to the tab hosting the retention section
 - **THEN** the section shows "1 year" as the current choice
 
 #### Scenario: The exemption is stated
@@ -192,7 +221,7 @@ installation carries no cookie.
 #### Scenario: No cookie is stored yet
 
 - **WHEN** the reader opens the Settings dialog on a library that has stored no
-  cookie
+  cookie and switches to the tab hosting the X credentials section
 - **THEN** the section reports that none is stored, and the dialog says where
   the X source reads it from
 

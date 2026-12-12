@@ -158,6 +158,23 @@ describe("touch layout controls", () => {
     );
   });
 
+  it("sizes the settings dialog's tab buttons for a fingertip", async () => {
+    const wrapper = await mountApp();
+    await wrapper.get(".nav-toggle").trigger("click");
+    await wrapper.get(".settings-btn").trigger("click");
+    await flush();
+
+    // App.vue's unscoped `:root[data-input="touch"] .dialog button` rule is
+    // what gives dialog buttons their 44px minimum — it covers Close, Add,
+    // and these tabs alike, so a tab added here is sized without doing
+    // anything. jsdom performs no layout, so the coverage is asserted
+    // structurally: a touch input, four tab buttons, inside `.dialog`.
+    expect(document.documentElement.dataset.input).toBe("touch");
+    const tabs = document.querySelectorAll(".dialog .tab");
+    expect(tabs).toHaveLength(4);
+    for (const tab of tabs) expect(tab.tagName).toBe("BUTTON");
+  });
+
   it("sizes the reading screen's back control for a fingertip", async () => {
     // jsdom's user agent is a desktop one, so this narrow layout has no system
     // back action and keeps the arrow.

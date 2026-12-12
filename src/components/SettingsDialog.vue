@@ -56,6 +56,21 @@ const emit = defineEmits<{
 /** Success/outcome messages (add feed, folder created, sync summaries). */
 const notice = ref<string | null>(null);
 
+// --- Tabs ------------------------------------------------------------------
+// Four groups of sections, one visible at a time. The buttons are plain
+// buttons on purpose: no tablist roles, no arrow-key navigation, and the
+// panels are hidden with v-show rather than unmounted, so every section keeps
+// its state and the existing tests keep finding them in the DOM (design D2).
+type SettingsTab = "feeds" | "sync" | "behavior" | "sources";
+const TABS: { id: SettingsTab; label: string }[] = [
+  { id: "feeds", label: "Feeds" },
+  { id: "sync", label: "Sync" },
+  { id: "behavior", label: "Behavior" },
+  { id: "sources", label: "Sources" },
+];
+/** Fresh per open: App.vue mounts this dialog anew every time it opens. */
+const activeTab = ref<SettingsTab>("feeds");
+
 // --- Automatic updating ----------------------------------------------------
 // Device-local, and saved the moment the switch changes: a setting the reader
 // has to remember to apply is a setting that does not run.
@@ -423,7 +438,21 @@ onBeforeUnmount(() => {
 
         <p v-if="notice" class="dialog-notice">{{ notice }}</p>
 
-        <section class="section">
+        <div class="tab-bar" role="group" aria-label="Settings sections">
+          <button
+            v-for="tab in TABS"
+            :key="tab.id"
+            type="button"
+            class="tab"
+            :class="{ active: activeTab === tab.id }"
+            :aria-pressed="activeTab === tab.id"
+            @click="activeTab = tab.id"
+          >
+            {{ tab.label }}
+          </button>
+        </div>
+
+        <section v-show="activeTab === 'feeds'" class="section">
           <h3 class="section-title">Add feed</h3>
           <form class="row" @submit.prevent="submitAdd">
             <input
@@ -445,7 +474,7 @@ onBeforeUnmount(() => {
           <p v-if="addError" class="dialog-error">{{ addError }}</p>
         </section>
 
-        <section class="section">
+        <section v-show="activeTab === 'feeds'" class="section">
           <h3 class="section-title">New folder</h3>
           <form class="row" @submit.prevent="submitFolder">
             <input
@@ -461,7 +490,7 @@ onBeforeUnmount(() => {
           <p v-if="folderError" class="dialog-error">{{ folderError }}</p>
         </section>
 
-        <section class="section">
+        <section v-show="activeTab === 'sync'" class="section">
           <h3 class="section-title">Sync</h3>
           <div class="row sync">
             <button
@@ -484,7 +513,7 @@ onBeforeUnmount(() => {
           <p v-if="syncError" class="dialog-error">{{ syncError }}</p>
         </section>
 
-        <section class="section">
+        <section v-show="activeTab === 'behavior'" class="section">
           <h3 class="section-title">Refresh</h3>
           <label class="schedule-switch">
             <input
@@ -503,7 +532,7 @@ onBeforeUnmount(() => {
           <p v-if="scheduleError" class="dialog-error">{{ scheduleError }}</p>
         </section>
 
-        <section class="section">
+        <section v-show="activeTab === 'behavior'" class="section">
           <h3 class="section-title">Retention</h3>
           <label
             v-for="choice in RETENTION_CHOICES"
@@ -529,7 +558,7 @@ onBeforeUnmount(() => {
           </p>
         </section>
 
-        <section class="section">
+        <section v-show="activeTab === 'sources'" class="section">
           <h3 class="section-title">X timeline</h3>
           <form class="row" @submit.prevent="saveXCookieValue">
             <input
@@ -551,7 +580,7 @@ onBeforeUnmount(() => {
           <p v-if="xCookieError" class="dialog-error">{{ xCookieError }}</p>
         </section>
 
-        <section class="section">
+        <section v-show="activeTab === 'sync'" class="section">
           <h3 class="section-title">WebDAV sync</h3>
           <form class="sync-connection" @submit.prevent="saveSync">
             <input
@@ -658,6 +687,31 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
+}
+/* One line at 411 px: four short labels, equal share, no wrapping. On a touch
+   layout App.vue's `.dialog button` rule raises these to a 44px hit area. */
+.tab-bar {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 0.3rem;
+}
+.tab {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0.4rem 0.2rem;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  background: #f5f5f5;
+  color: #333;
+  font-size: 0.78rem;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.tab.active {
+  background: #333;
+  border-color: #333;
+  color: #fff;
+  font-weight: 600;
 }
 .section-title {
   margin: 0;
