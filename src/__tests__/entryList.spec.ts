@@ -51,6 +51,9 @@ function render(overrides: Partial<Record<string, unknown>> = {}): VueWrapper {
       batchActionsAvailable: true,
       narrow: false,
       touch: false,
+      hasFeeds: true,
+      librarySize: 120,
+      pullRefreshing: false,
       rowMenuItems: (entry: EntryListItem) => [
         { key: "star", label: entry.is_starred ? "Unstar entry" : "Star entry" },
       ],
@@ -142,8 +145,8 @@ describe("footer and states", () => {
 
   it("hides the sentinel while there is nothing to scroll", () => {
     const wrapper = render({ entries: [], viewedCount: 0, hasMore: false });
-    expect(wrapper.find(".empty").text()).toBe("No entries.");
-    expect(wrapper.find(".sentinel").classes()).toContain("hidden");
+    expect(wrapper.get(".empty-title").text()).toBe("Nothing here yet");
+    expect(wrapper.get(".sentinel").classes()).toContain("hidden");
   });
 
   it("has no previous/next controls or arrival banner any more", () => {
@@ -565,5 +568,173 @@ describe("the sync control in the header", () => {
     expect(wrapper.emitted("syncReport")?.[0]).toEqual([
       expect.objectContaining({ detail: "uploaded local changes" }),
     ]);
+  });
+});
+
+/* --- The empty list ------------------------------------------------------- */
+
+/**
+ * An empty column is the list's most common dead end, so it says which of the
+ * empties it is and offers the one action that would change it. The four are
+ * distinguished by what the list is showing, not by a message hardcoded to the
+ * most frequent one.
+ */
+describe("the empty list", () => {
+  it("names the library as the thing that is missing, and offers to add one", () => {
+    const wrapper = render({ entries: [], hasFeeds: false });
+
+    expect(wrapper.get(".empty-title").text()).toBe("No subscriptions yet");
+    expect(wrapper.get(".empty-hint").text()).toContain("Add a feed");
+    expect(wrapper.get(".empty-glyph").text()).toBe("＋");
+
+    wrapper.get(".empty-action").trigger("click");
+    expect(wrapper.emitted("openSettings")).toHaveLength(1);
+  });
+
+  it("offers the way out of an unread view that has caught up", () => {
+    const wrapper = render({ entries: [], view: "unread" });
+
+    expect(wrapper.get(".empty-title").text()).toBe("You're all caught up");
+    expect(wrapper.get(".empty-action").text()).toContain("Show all entries");
+
+    wrapper.get(".empty-action").trigger("click");
+    expect(wrapper.emitted("setView")?.[0]).toEqual(["all"]);
+  });
+
+  it("offers a check when there is simply nothing to show yet", () => {
+    const wrapper = render({ entries: [] });
+
+    expect(wrapper.get(".empty-title").text()).toBe("Nothing here yet");
+    expect(wrapper.get(".empty-action").text()).toContain(
+      "Check for new articles",
+    );
+
+    wrapper.get(".empty-action").trigger("click");
+    expect(wrapper.emitted("refreshAll")).toHaveLength(1);
+  });
+
+  it("asks for a check, not a filter change, when nothing was ever fetched", () => {
+    // A subscription with no articles yet: the unread view is empty, but
+    // showing all entries would show the same emptiness.
+    const wrapper = render({ entries: [], view: "unread", librarySize: 0 });
+
+    expect(wrapper.get(".empty-title").text()).toBe("Nothing here yet");
+    wrapper.get(".empty-action").trigger("click");
+    expect(wrapper.emitted("setView")).toBeUndefined();
+    expect(wrapper.emitted("refreshAll")).toHaveLength(1);
+  });
+
+  it("leaves the Starred view without an action it cannot perform", () => {
+    const wrapper = render({
+      entries: [],
+      starredActive: true,
+      unreadFilterAvailable: false,
+    });
+
+    expect(wrapper.get(".empty-title").text()).toBe("Nothing starred yet");
+    expect(wrapper.find(".empty-action").exists()).toBe(false);
+  });
+
+  it("cannot start a second check while one is running", () => {
+    const wrapper = render({ entries: [], busy: true });
+
+    expect(wrapper.get(".empty-action").attributes("disabled")).toBeDefined();
+  });
+});
+
+/* --- The pull's own feedback ---------------------------------------------- */
+
+/** A touch stream in the shape the pull machine reads. */
+function touchOn(target: EventTarget, type: string, x: number, y: number) {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  const point = { clientX: x, clientY: y };
+  Object.assign(event, {
+    touches: type === "touchend" ? [] : [point],
+    changedTouches: [point],
+  });
+  target.dispatchEvent(event);
+}
+
+/**
+ * The gesture's two answers: what the finger is doing while it pulls, and what
+ * happened to the refresh it asked for once the finger left. Without them the
+ * list simply snaps back and the reader is left to guess whether the pull was
+ * heard at all.
+ */
+describe("the pull's feedback", () => {
+  it("follows the finger and says when releasing would refresh", async () => {
+    const wrapper = render({ narrow: true, touch: true });
+    const list = wrapper.get(".entries").element;
+
+    touchOn(list, "touchstart", 180, 120);
+    touchOn(list, "touchmove", 180, 160);
+    await nextTick();
+
+    // 40px of travel at the half-resistance rate is 20px of list: short of the
+    // 64px that commits, so the hint asks for more rather than promising a run.
+    expect(wrapper.get(".pull-hint").text()).toContain("Pull to refresh");
+    expect(wrapper.get(".pull-hint").attributes("style")).toContain(
+      "height: 20px",
+    );
+    expect(wrapper.get(".entries").attributes("style")).toContain(
+      "translateY(20px)",
+    );
+
+    touchOn(list, "touchmove", 180, 400);
+    await nextTick();
+
+    expect(wrapper.get(".pull-hint").text()).toContain("Release to refresh");
+
+    touchOn(list, "touchend", 180, 400);
+    await nextTick();
+
+    expect(wrapper.emitted("pullRefresh")).toHaveLength(1);
+    // Released, and nothing is refreshing yet: the slot closes again instead of
+    // leaving a stale instruction on screen.
+    expect(wrapper.get(".pull-hint").attributes("style")).toContain(
+      "height: 0px",
+    );
+  });
+
+  it("holds the list open on the refresh the gesture asked for", async () => {
+    const wrapper = render({ narrow: true, touch: true, pullRefreshing: true });
+    await nextTick();
+
+    expect(wrapper.get(".pull-hint").text()).toContain("Refreshing…");
+    expect(wrapper.get(".pull-hint").attributes("style")).toContain(
+      "height: 56px",
+    );
+    expect(wrapper.get(".entries").attributes("style")).toContain(
+      "translateY(56px)",
+    );
+
+    await wrapper.setProps({ pullRefreshing: false });
+
+    expect(wrapper.get(".pull-hint").attributes("style")).toContain(
+      "visibility: hidden",
+    );
+    expect(wrapper.get(".entries").attributes("style")).toContain(
+      "translateY(0px)",
+    );
+  });
+
+  it("lets the finger take over again while a refresh is still running", async () => {
+    const wrapper = render({ narrow: true, touch: true, pullRefreshing: true });
+    const list = wrapper.get(".entries").element;
+
+    touchOn(list, "touchstart", 180, 120);
+    touchOn(list, "touchmove", 180, 180);
+    await nextTick();
+
+    // The finger's own instruction wins while it is down, and the slot never
+    // collapses below the refresh's own height under it.
+    expect(wrapper.get(".pull-hint").text()).toContain("Pull to refresh");
+    expect(wrapper.get(".pull-hint").attributes("style")).toContain(
+      "height: 56px",
+    );
+
+    touchOn(list, "touchend", 180, 180);
+    await nextTick();
+    expect(wrapper.get(".pull-hint").text()).toContain("Refreshing…");
   });
 });

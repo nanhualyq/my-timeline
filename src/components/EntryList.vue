@@ -2,7 +2,12 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import type { EntryListItem, SyncStatus } from "../api";
 import { formatRelativeTime, fullTimestamp } from "../lib/time";
-import { useHorizontalDrag, usePullToRefresh, COMMIT_LABEL_MIN } from "../lib/gestures";
+import {
+  useHorizontalDrag,
+  usePullToRefresh,
+  COMMIT_LABEL_MIN,
+  PULL_COMMIT,
+} from "../lib/gestures";
 import type { MenuItem } from "../lib/menu";
 import RowMenu from "./RowMenu.vue";
 import SyncControl from "./SyncControl.vue";
@@ -40,6 +45,16 @@ const props = defineProps<{
   /** True where the primary pointer is a finger: rows stop depending on hover
    *  and their actions are gestures and the long-press menu. */
   touch: boolean;
+  /** The library holds at least one subscription. An empty list means
+   *  different things with and without one, so the message depends on it. */
+  hasFeeds: boolean;
+  /** Articles the library holds overall, whatever the current view filters
+   *  them by: an unread view with nothing unread in it is a library that has
+   *  been read, not one that has never been filled. */
+  librarySize: number;
+  /** True from the pull gesture's release until the refresh it asked for
+   *  settles — the answer the list's snap-back alone does not give. */
+  pullRefreshing: boolean;
   /** The actions a row offers, built by the container because they depend on
    *  what the list is showing. Passed as a function so each row asks for its
    *  own count of unread entries above it. */
@@ -60,6 +75,9 @@ const emit = defineEmits<{
   markRendered: [];
   /** Narrow layout only: the reader wants the feed drawer. */
   openNav: [];
+  /** The empty list's "Add a feed": the reader wants the settings, where the
+   *  subscription form lives. */
+  openSettings: [];
   /** Touch layout only: a long press asked for the row's menu. */
   contextMenu: [entry: EntryListItem, index: number];
   /** Pointer layout: the row's own menu was opened and an item was chosen. */
@@ -232,10 +250,64 @@ const {
   onRefresh: () => emit("pullRefresh"),
 });
 
-/** Displacement of the list while it is being pulled. */
-function pullStyle(): Record<string, string> | undefined {
-  if (!pullActive.value && pullOffset.value === 0) return undefined;
-  return { transform: `translateY(${pullOffset.value}px)` };
+/** Height of the slot the pull's own feedback lives in, in pixels. A refresh
+ *  the gesture started holds the list down by exactly this much, so the slot
+ *  stays readable instead of snapping shut the moment the finger leaves. */
+const PULL_SLOT = 56;
+
+/**
+ * How far the list sits from the top, and therefore how much of the hint
+ * behind it is showing. The two are deliberately one number: the hint box is
+ * exactly the gap the pull opens, so the words sit in the middle of what the
+ * reader can see rather than at a fixed line the gap may or may not reach.
+ */
+const pullVisible = computed(() => {
+  const pulled = pullActive.value ? pullOffset.value : 0;
+  const held = props.pullRefreshing ? PULL_SLOT : 0;
+  return Math.max(pulled, held);
+});
+
+/** Displacement of the list. Always a transform — never an absent one — so the
+ *  way back is animated instead of jumping from a value to `none`. */
+function pullStyle(): Record<string, string> {
+  return { transform: `translateY(${pullVisible.value}px)` };
+}
+
+/** Whether releasing now refreshes: the same distance the gesture commits at,
+ *  so the words and the act can never disagree. */
+const pullArmed = computed(() => pullOffset.value >= PULL_COMMIT);
+
+const pullHintText = computed(() => {
+  if (props.pullRefreshing && !pullActive.value) return "Refreshing…";
+  return pullArmed.value ? "Release to refresh" : "Pull to refresh";
+});
+
+/** The glyph turns with the travel, upside down by the time release commits;
+ *  a refresh in progress shows the same spinner the header's button uses. */
+const pullGlyph = computed(() =>
+  props.pullRefreshing && !pullActive.value ? "⟳" : "↓",
+);
+const pullSpinning = computed(
+  () => props.pullRefreshing && !pullActive.value,
+);
+
+function pullGlyphStyle(): Record<string, string> {
+  const angle = Math.min(pullOffset.value / PULL_COMMIT, 1) * 180;
+  return { transform: `rotate(${angle}deg)` };
+}
+
+function pullHintStyle(): Record<string, string> {
+  const height = pullVisible.value;
+  // Fade in with the travel: a few pixels of pull is nothing to read yet, and
+  // the refresh's own line is the answer to a gesture, so it appears whole.
+  const opacity = props.pullRefreshing ? 1 : Math.min(height / PULL_COMMIT, 1);
+  return {
+    height: `${height}px`,
+    opacity: String(opacity),
+    // Hidden rather than merely transparent: the words are a live region, and
+    // a screen reader must not read "Pull to refresh" out of an empty column.
+    visibility: height > 0 ? "visible" : "hidden",
+  };
 }
 
 function sentinelVisible(): boolean {
@@ -328,6 +400,55 @@ const renderedUnread = computed(
 const filterLabel = computed(() =>
   props.view === "unread" ? "Show all entries" : "Show unread entries only",
 );
+
+/* --- The empty list ------------------------------------------------------- */
+
+/** What an empty list is an empty *of*. The same silence means four different
+ *  things — no library at all, a library with nothing left unread, a scope
+ *  with no rows, or a Starred view nobody has starred into — and a single
+ *  "No entries." cannot say any of them. The three conditions below are the
+ *  same in all four computations: a message and its action must not disagree. */
+const caughtUp = computed(
+  () => props.view === "unread" && props.librarySize > 0,
+);
+
+const emptyGlyph = computed(() => {
+  if (props.starredActive) return "☆";
+  if (!props.hasFeeds) return "＋";
+  // Caught up is the one case where there is nothing to fetch either.
+  if (caughtUp.value) return "✓";
+  return "⟳";
+});
+
+const emptyTitle = computed(() => {
+  if (props.starredActive) return "Nothing starred yet";
+  if (!props.hasFeeds) return "No subscriptions yet";
+  if (caughtUp.value) return "You're all caught up";
+  return "Nothing here yet";
+});
+
+const emptyHint = computed(() => {
+  if (props.starredActive) return "Star an article and it will be kept here.";
+  if (!props.hasFeeds) return "Add a feed and its articles will show up here.";
+  if (caughtUp.value) return "Everything in this view has been read.";
+  return "New articles from your subscriptions will appear here.";
+});
+
+/** The one thing an empty list can do about itself, or null where there is
+ *  nothing useful to offer. A message with no way forward is the part that
+ *  makes an empty screen feel like a dead end. */
+const emptyAction = computed<{ label: string; run: () => void } | null>(() => {
+  if (props.starredActive) return null;
+  if (!props.hasFeeds) {
+    return { label: "Add a feed", run: () => emit("openSettings") };
+  }
+  // With nothing in the library there is no "all" view to fall back on: the
+  // only way this state changes is for the feeds to be fetched.
+  if (caughtUp.value && props.unreadFilterAvailable) {
+    return { label: "Show all entries", run: () => emit("setView", "all") };
+  }
+  return { label: "Check for new articles", run: () => emit("refreshAll") };
+});
 
 /** The star toggle's name: where the next activation takes the reader. */
 const starredLabel = computed(() =>
@@ -430,116 +551,150 @@ function plural(count: number, one: string, many: string): string {
       </div>
     </header>
 
-    <ul
-      ref="listEl"
-      class="entries"
-      :style="pullStyle()"
-      @touchstart="onListTouchStart"
-      @touchmove="onListTouchMove"
-      @touchend="onListTouchEnd"
-      @touchcancel="onListTouchCancel"
-    >
-      <li
-        v-for="(entry, index) in entries"
-        :key="entry.id"
-        :data-entry-id="entry.id"
-        class="entry"
-        :class="{
-          active: entry.id === selectedEntryId,
-          unread: !entry.is_read,
-          'narrow-row': narrow,
-          'touch-row': touch,
-          dragging: dragIntentFor(entry) !== null,
-        }"
-        :style="dragStyle(entry)"
-        @click="emit('select', entry)"
-        @pointerdown="onRowPointerDown($event, entry, index)"
-        @contextmenu="onRowContextMenu($event, entry)"
+    <div class="list-body">
+      <!-- Behind the list, in the gap the pull opens: what the finger is doing,
+           and then the refresh it asked for. The list's transform and this
+           box's height are one number, so the two cannot drift apart. -->
+      <div
+        class="pull-hint"
+        :class="{ following: pullActive }"
+        role="status"
+        :style="pullHintStyle()"
       >
-        <!-- Behind the row and revealed by a leftward drag: what a release
-             would do. On a touch layout this replaces the row's star control,
-             so the row gives no width to it until a finger asks for one. A
-             rightward drag reveals nothing, because it commits nothing. -->
-        <template v-if="touch">
-          <div
-            class="swipe-panel trailing"
-            :class="{
-              revealed: dragIntentFor(entry) === 'left',
-              armed: dragIntentFor(entry) === 'left' && dragArmedFor(entry),
-            }"
-            aria-hidden="true"
-          >
-            {{ entry.is_starred ? "Unstar" : "Star" }}
-          </div>
-        </template>
-        <div class="entry-surface">
-          <!-- Decorative: the title carries the meaning. Lazy so covers are
-               only fetched for rows that actually come into view. No referrer:
-               an image CDN that refuses hotlinking answers 403 to this app's
-               own origin, which would hide every cover it serves. -->
-          <img
-            v-if="coverFor(entry)"
-            class="entry-cover"
-            :src="coverFor(entry) ?? ''"
-            alt=""
-            loading="lazy"
-            referrerpolicy="no-referrer"
-            @error="markCoverBroken(entry.id)"
-          />
-          <div class="entry-body">
-            <span class="entry-title">{{ entry.title }}</span>
-            <span v-if="entry.excerpt" class="entry-excerpt">{{ entry.excerpt }}</span>
-            <span class="entry-meta">
-              <span v-if="feedLabel(entry)" class="entry-feed">{{ feedLabel(entry) }}</span>
-              <span class="entry-date" :title="fullTime(entry)">{{ fmtTime(entry) }}</span>
-              <span v-if="showsStarMark(entry)" class="entry-star-mark">
-                <span aria-hidden="true">&#9733;</span>
-                <span class="sr-only">Starred</span>
+        <span
+          class="pull-glyph"
+          :class="{ spinning: pullSpinning }"
+          :style="pullGlyphStyle()"
+          aria-hidden="true"
+          >{{ pullGlyph }}</span
+        >
+        <span class="pull-text">{{ pullHintText }}</span>
+      </div>
+      <ul
+        ref="listEl"
+        class="entries"
+        :class="{ following: pullActive }"
+        :style="pullStyle()"
+        @touchstart="onListTouchStart"
+        @touchmove="onListTouchMove"
+        @touchend="onListTouchEnd"
+        @touchcancel="onListTouchCancel"
+      >
+        <li
+          v-for="(entry, index) in entries"
+          :key="entry.id"
+          :data-entry-id="entry.id"
+          class="entry"
+          :class="{
+            active: entry.id === selectedEntryId,
+            unread: !entry.is_read,
+            'narrow-row': narrow,
+            'touch-row': touch,
+            dragging: dragIntentFor(entry) !== null,
+          }"
+          :style="dragStyle(entry)"
+          @click="emit('select', entry)"
+          @pointerdown="onRowPointerDown($event, entry, index)"
+          @contextmenu="onRowContextMenu($event, entry)"
+        >
+          <!-- Behind the row and revealed by a leftward drag: what a release
+               would do. On a touch layout this replaces the row's star control,
+               so the row gives no width to it until a finger asks for one. A
+               rightward drag reveals nothing, because it commits nothing. -->
+          <template v-if="touch">
+            <div
+              class="swipe-panel trailing"
+              :class="{
+                revealed: dragIntentFor(entry) === 'left',
+                armed: dragIntentFor(entry) === 'left' && dragArmedFor(entry),
+              }"
+              aria-hidden="true"
+            >
+              {{ entry.is_starred ? "Unstar" : "Star" }}
+            </div>
+          </template>
+          <div class="entry-surface">
+            <!-- Decorative: the title carries the meaning. Lazy so covers are
+                 only fetched for rows that actually come into view. No referrer:
+                 an image CDN that refuses hotlinking answers 403 to this app's
+                 own origin, which would hide every cover it serves. -->
+            <img
+              v-if="coverFor(entry)"
+              class="entry-cover"
+              :src="coverFor(entry) ?? ''"
+              alt=""
+              loading="lazy"
+              referrerpolicy="no-referrer"
+              @error="markCoverBroken(entry.id)"
+            />
+            <div class="entry-body">
+              <span class="entry-title">{{ entry.title }}</span>
+              <span v-if="entry.excerpt" class="entry-excerpt">{{ entry.excerpt }}</span>
+              <span class="entry-meta">
+                <span v-if="feedLabel(entry)" class="entry-feed">{{ feedLabel(entry) }}</span>
+                <span class="entry-date" :title="fullTime(entry)">{{ fmtTime(entry) }}</span>
+                <span v-if="showsStarMark(entry)" class="entry-star-mark">
+                  <span aria-hidden="true">&#9733;</span>
+                  <span class="sr-only">Starred</span>
+                </span>
+                <!-- The pointer layout's controls, in the meta line: a pointer
+                     aims at a compact button and hovers to reveal one. A touch
+                     row has neither. They sit here rather than beside the title
+                     so the title and excerpt keep the row's full width — their
+                     width is taken out of the feed label, which ellipsizes
+                     (and is absent in a single-feed view) instead. -->
+                <template v-if="!touch">
+                  <button
+                    class="star"
+                    :class="{ starred: entry.is_starred }"
+                    :title="entry.is_starred ? 'Unstar' : 'Star'"
+                    :aria-label="entry.is_starred ? 'Unstar entry' : 'Star entry'"
+                    @click.stop="emit('toggleStar', entry)"
+                  >
+                    {{ entry.is_starred ? "★" : "☆" }}
+                  </button>
+                  <!-- The row's whole action set, in one menu. The trigger is
+                       revealed by the row being pointed at, being the cursor
+                       row, or holding focus — see the styles below. -->
+                  <RowMenu
+                    :ref="(instance) => setRowMenu(entry.id, instance)"
+                    :items="rowMenuItems(entry, index)"
+                    trigger-title="Entry actions"
+                    @select="(key) => emit('rowMenuSelect', entry, index, key)"
+                  />
+                </template>
               </span>
-              <!-- The pointer layout's controls, in the meta line: a pointer
-                   aims at a compact button and hovers to reveal one. A touch
-                   row has neither. They sit here rather than beside the title
-                   so the title and excerpt keep the row's full width — their
-                   width is taken out of the feed label, which ellipsizes
-                   (and is absent in a single-feed view) instead. -->
-              <template v-if="!touch">
-                <button
-                  class="star"
-                  :class="{ starred: entry.is_starred }"
-                  :title="entry.is_starred ? 'Unstar' : 'Star'"
-                  :aria-label="entry.is_starred ? 'Unstar entry' : 'Star entry'"
-                  @click.stop="emit('toggleStar', entry)"
-                >
-                  {{ entry.is_starred ? "★" : "☆" }}
-                </button>
-                <!-- The row's whole action set, in one menu. The trigger is
-                     revealed by the row being pointed at, being the cursor
-                     row, or holding focus — see the styles below. -->
-                <RowMenu
-                  :ref="(instance) => setRowMenu(entry.id, instance)"
-                  :items="rowMenuItems(entry, index)"
-                  trigger-title="Entry actions"
-                  @select="(key) => emit('rowMenuSelect', entry, index, key)"
-                />
-              </template>
-            </span>
+            </div>
           </div>
-        </div>
-      </li>
-      <li v-if="entries.length === 0" class="empty">No entries.</li>
-      <!-- Always mounted so the observer wiring never has to be rebuilt;
-           hidden only while there is nothing to scroll through. -->
-      <li
-        ref="sentinel"
-        class="sentinel"
-        :class="{ hidden: entries.length === 0 }"
-        aria-live="polite"
-      >
-        <span v-if="loadingMore">Loading…</span>
-        <span v-else-if="hasMore">Scroll for more</span>
-        <span v-else>End of list</span>
-      </li>
-    </ul>
+        </li>
+        <li v-if="entries.length === 0" class="empty">
+          <span class="empty-glyph" aria-hidden="true">{{ emptyGlyph }}</span>
+          <span class="empty-title">{{ emptyTitle }}</span>
+          <span class="empty-hint">{{ emptyHint }}</span>
+          <button
+            v-if="emptyAction"
+            type="button"
+            class="empty-action"
+            :disabled="busy"
+            @click="emptyAction.run()"
+          >
+            {{ emptyAction.label }}
+          </button>
+        </li>
+        <!-- Always mounted so the observer wiring never has to be rebuilt;
+             hidden only while there is nothing to scroll through. -->
+        <li
+          ref="sentinel"
+          class="sentinel"
+          :class="{ hidden: entries.length === 0 }"
+          aria-live="polite"
+        >
+          <span v-if="loadingMore">Loading…</span>
+          <span v-else-if="hasMore">Scroll for more</span>
+          <span v-else>End of list</span>
+        </li>
+      </ul>
+    </div>
 
     <!-- Wide only: the narrow layout dropped this line when its header moved
          to the foot of the list, and the bar carries only controls. -->
@@ -652,7 +807,8 @@ function plural(count: number, one: string, many: string): string {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .refresh-all .glyph.spinning {
+  .refresh-all .glyph.spinning,
+  .pull-glyph.spinning {
     animation: none;
   }
 }
@@ -675,6 +831,57 @@ function plural(count: number, one: string, many: string): string {
   opacity: 0.45;
   cursor: default;
 }
+/* The scroll port and the slot behind it. The slot is the list's own box, so
+   the hint below can sit behind the rows and be revealed by the list moving
+   down rather than by a bar that pushes them around. */
+.list-body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+/* What the finger is doing, and then the refresh it asked for. Its height is
+   the distance the list has moved, so it is exactly the gap that is showing —
+   it is never partially covered and never overflows the gap. */
+.pull-hint {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  /* Below the list (which is the positioned element above it): the hint is
+     revealed, never overlaid. */
+  z-index: 0;
+  /* The same travel as the list, so the two move as one: the words are neither
+     left behind while the list slides down nor uncovered after it has gone
+     back up. Off while the finger owns the slot, which is the one moment the
+     height has to track the touch exactly. */
+  transition: height 200ms ease-out, opacity 160ms ease-out, visibility 200ms;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  box-sizing: border-box;
+  overflow: hidden;
+  background: #f6f8fb;
+  color: #5b6472;
+  font-size: 0.8rem;
+  /* It lives behind the list, which is what receives the touch. */
+  pointer-events: none;
+}
+.pull-hint.following {
+  transition: none;
+}
+.pull-glyph {
+  display: inline-block;
+  font-size: 0.95rem;
+  line-height: 1;
+  /* The glyph follows the finger; a refresh in progress spins it instead. */
+  transition: transform 120ms ease-out;
+}
+.pull-glyph.spinning {
+  animation: refresh-spin 900ms linear infinite;
+}
 .entries {
   list-style: none;
   margin: 0;
@@ -682,6 +889,17 @@ function plural(count: number, one: string, many: string): string {
   overflow-y: auto;
   flex: 1;
   min-height: 0;
+  /* Positioned and opaque so it paints over the hint behind it — without
+     these the absolutely positioned hint would sit on top of the rows. */
+  position: relative;
+  z-index: 1;
+  background: #fff;
+  /* How the list gets back from a pull (or settles into the refresh's slot).
+     Off while the finger owns it, so the list cannot lag behind the touch. */
+  transition: transform 200ms ease-out;
+}
+.entries.following {
+  transition: none;
 }
 .entry {
   /* The surface fills the row and translates while it is dragged; the panels
@@ -930,10 +1148,67 @@ function plural(count: number, one: string, many: string): string {
     outline-offset: 1px;
   }
 }
+/* The empty list. A sentence left at the top of a blank column reads as an
+   error; this is centred in what the reader is looking at, says which of the
+   four empties it is, and offers the one action that would change it. */
 .empty {
-  padding: 1rem 0.75rem;
-  color: #888;
-  font-style: italic;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+  box-sizing: border-box;
+  /* Of the scroll port, so the block is centred in the column rather than at
+     the top of an empty one. If a browser refuses to resolve it against the
+     flex item, the block falls back to sitting at the top — legible either
+     way, which is why nothing depends on it. */
+  min-height: 100%;
+  padding: 2rem 1.5rem;
+  text-align: center;
+}
+.empty-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 3rem;
+  height: 3rem;
+  margin-bottom: 0.35rem;
+  border-radius: 50%;
+  background: #f1f4f9;
+  color: #98a2b3;
+  font-size: 1.35rem;
+  line-height: 1;
+}
+.empty-title {
+  font-size: 0.98rem;
+  font-weight: 600;
+  color: #374151;
+}
+.empty-hint {
+  max-width: 24rem;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: #6b7280;
+}
+.empty-action {
+  margin-top: 0.8rem;
+  border: 1px solid #2d7ff9;
+  background: #2d7ff9;
+  color: #fff;
+  padding: 0.45rem 1rem;
+  border-radius: 6px;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+.empty-action:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+@media (hover: hover) and (pointer: fine) {
+  .empty-action:hover:not(:disabled) {
+    background: #1d5fc4;
+    border-color: #1d5fc4;
+  }
 }
 .sentinel {
   padding: 0.6rem 0.75rem;

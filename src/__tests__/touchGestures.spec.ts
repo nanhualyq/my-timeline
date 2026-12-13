@@ -1234,3 +1234,49 @@ describe("pulling the list to refresh", () => {
     await flush();
   });
 });
+
+/**
+ * The gesture's own answer. The list snapping back says nothing about whether
+ * anything was heard, so it stays where the reader left it until the run it
+ * asked for has settled.
+ */
+describe("the pull's feedback", () => {
+  it("holds the refresh on screen until the run settles", async () => {
+    const wrapper = await mountApp();
+    const gate = backend.holdNext("refresh_feed");
+
+    await pullList(wrapper, 200);
+
+    expect(wrapper.get(".pull-hint").text()).toContain("Refreshing…");
+    expect(wrapper.get(".entries").attributes("style")).toContain(
+      "translateY(56px)",
+    );
+
+    gate.release();
+    await flush();
+
+    expect(wrapper.get(".pull-hint").text()).not.toContain("Refreshing…");
+    expect(wrapper.get(".entries").attributes("style")).toContain(
+      "translateY(0px)",
+    );
+  });
+
+  it("answers a pull that found nothing to fetch, then gets out of the way", async () => {
+    const wrapper = await mountApp();
+    // Every feed was fetched a moment ago, so the gesture starts no run — the
+    // list's own answer is all the reader gets.
+    backend.feeds.forEach((feed) => {
+      feed.last_fetched_at = new Date().toISOString();
+    });
+    wrapper.findComponent(Sidebar).vm.$emit("changed");
+    await flush();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+
+    await pullList(wrapper, 200);
+    expect(wrapper.get(".pull-hint").text()).toContain("Refreshing…");
+
+    await vi.advanceTimersByTimeAsync(600);
+    expect(wrapper.get(".pull-hint").text()).not.toContain("Refreshing…");
+    vi.useRealTimers();
+  });
+});

@@ -1142,6 +1142,21 @@ const refreshRunning = ref(false);
 
 const busy = computed(() => refreshRunning.value);
 
+/** True from a pull gesture's release until the refresh it asked for settles.
+ *  The list holds its own answer to the gesture while the run — or the reason
+ *  there is no run — is still being worked out; the snap-back on its own says
+ *  nothing about whether anything was heard. */
+const pullRefreshing = ref(false);
+/** The acknowledgement of a pull that found nothing to fetch. */
+let pullAckTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearPullAck() {
+  if (pullAckTimer !== null) {
+    clearTimeout(pullAckTimer);
+    pullAckTimer = null;
+  }
+}
+
 let panelTimer: ReturnType<typeof setTimeout> | null = null;
 let summaryTimer: ReturnType<typeof setTimeout> | null = null;
 /** A due-eligible check is resolving or running: the schedule and the
@@ -1200,6 +1215,8 @@ const refreshRunner = createRefreshRunner({
   onDone: (summary) => {
     dueCheckRunning = false;
     refreshRunning.value = false;
+    clearPullAck();
+    pullRefreshing.value = false;
     refreshProgress.value = null;
     // What this run left alone belongs to its report: the runner saw only the
     // targets it was handed, so the skipped count travels with the trigger.
@@ -1407,9 +1424,26 @@ function doRefreshFolder(folderId: number, force: boolean) {
   );
 }
 
+/** How long a pull that found nothing to fetch still shows its own answer.
+ *  Long enough to be seen, short enough not to look like a run that is coming. */
+const PULL_ACK_MS = 600;
+
 /** The pull gesture: refresh what the list is showing. */
-function refreshCurrentList() {
-  return refreshScope(selection.value);
+async function refreshCurrentList() {
+  clearPullAck();
+  pullRefreshing.value = true;
+  const started = await refreshScope(selection.value);
+  // A run that already settled — the runner reuses a finished one when every
+  // target it covers was fetched by it — reports no start and no completion,
+  // so nothing would ever take the answer back down.
+  if (started && refreshRunner.isRunning()) return;
+  // Nothing was due, or there is nothing to fetch: the gesture still deserves
+  // an answer. The panel that explains the skips is a separate, slower one —
+  // and for an empty library there is no panel at all.
+  pullAckTimer = setTimeout(() => {
+    pullAckTimer = null;
+    pullRefreshing.value = false;
+  }, PULL_ACK_MS);
 }
 
 function stopRefresh() {
@@ -1970,6 +2004,9 @@ onBeforeUnmount(() => {
       :batch-actions-available="batchActionsAvailable"
       :narrow="narrow"
       :touch="touch"
+      :has-feeds="feeds.length > 0"
+      :library-size="counts.all_entries"
+      :pull-refreshing="pullRefreshing"
       :row-menu-items="rowItemsFor"
       @select="selectEntry"
       @toggle-star="toggleStar"
@@ -1980,6 +2017,7 @@ onBeforeUnmount(() => {
       @load-more="loadMore"
       @mark-rendered="markRenderedRead"
       @open-nav="openDrawer"
+      @open-settings="openSettings"
       @context-menu="openRowMenu"
       @row-menu-select="chooseRowAction"
       @sync-applied="reload"
@@ -2104,7 +2142,8 @@ body {
   min-width: 44px;
   min-height: 44px;
 }
-:root[data-input="touch"] .feed-item {
+:root[data-input="touch"] .feed-item,
+:root[data-input="touch"] .empty-action {
   min-height: 44px;
 }
 </style>

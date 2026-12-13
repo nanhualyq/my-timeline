@@ -1545,3 +1545,36 @@ describe("an automatic run and the loaded rows", () => {
     expect(list(wrapper).props("total")).toBe(0);
   });
 });
+
+/* --- The empty list ------------------------------------------------------- */
+
+/**
+ * What an empty column means is not the list's to decide: it depends on the
+ * library's own facts, which arrive with the counts, and the message and the
+ * single action follow from them.
+ */
+describe("the empty list", () => {
+  it("names a library with no subscriptions and offers the way to add one", async () => {
+    const wrapper = await mountApp({ entries: 0, feeds: 0 });
+
+    expect(wrapper.get(".empty-title").text()).toBe("No subscriptions yet");
+    expect(wrapper.get(".empty-action").text()).toContain("Add a feed");
+
+    await wrapper.get(".empty-action").trigger("click");
+    expect(wrapper.findComponent(SettingsDialog).exists()).toBe(true);
+  });
+
+  it("asks for a check when a subscription holds no articles yet", async () => {
+    const wrapper = await mountApp({ entries: 0, feeds: 1 });
+
+    // The unread view is empty, but nothing has been read either: widening the
+    // filter would show the same emptiness, so the answer is to fetch.
+    expect(wrapper.get(".empty-title").text()).toBe("Nothing here yet");
+    expect(wrapper.get(".empty-action").text()).toContain(
+      "Check for new articles",
+    );
+
+    await wrapper.get(".empty-action").trigger("click");
+    expect(backend.countCalls("refresh_feed")).toBe(1);
+  });
+});
