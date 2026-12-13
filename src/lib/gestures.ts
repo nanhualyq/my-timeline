@@ -1,20 +1,16 @@
 /**
- * The drags of the touch layout: the rows' and reading pane's horizontal
- * ones, and the media gallery's vertical item switch.
+ * The horizontal drags of the touch layout.
  *
  * Two halves, deliberately separate, mirroring how `keymap.ts` splits the
  * grammar from the dispatcher: `beginDrag`/`resolveDrag`/`releaseDrag` decide
  * what a sequence of finger samples means and touch no DOM, while
- * `useHorizontalDrag` and `useVerticalDrag` feed them Pointer Events and
- * report the outcome.
+ * `useHorizontalDrag` feeds them Pointer Events and reports the outcome.
  *
  * The rules the machine encodes, and why each one exists:
  *
- * - A drag only becomes ours once it is clearly on the surface's own axis. A
- *   finger scrolling a list wanders sideways a little; claiming that would
- *   turn every scroll into row surgery. The axis belongs to the surface —
- *   horizontal for rows and the reading pane, vertical for the gallery's item
- *   switch — so one machine serves both with its axes exchanged.
+ * - A drag only becomes ours once it is clearly horizontal. A finger scrolling
+ *   a list wanders sideways a little; claiming that would turn every scroll
+ *   into row surgery.
  * - A press that never moves is a tap, so the row it lands on still opens.
  * - Nothing is claimed within the gutter the operating system reserves for its
  *   own edge gestures, or the system back action would stop working on a list
@@ -73,15 +69,6 @@ export type DragPhase = "pending" | "ignored" | "dragging";
 
 export type DragDirection = "left" | "right";
 
-/** The gallery's item switch: the other axis, and its own pair of names. */
-export type VerticalDragDirection = "up" | "down";
-
-/** Every direction either axis can commit. */
-export type AnyDragDirection = DragDirection | VerticalDragDirection;
-
-/** Which axis a surface claims, fixed when its press begins. */
-export type DragAxis = "horizontal" | "vertical";
-
 /** Travel that commits, per direction. Fixed when the press began, because the
  *  surface it was measured on cannot change under the finger.
  *
@@ -94,24 +81,13 @@ export interface CommitThresholds {
   readonly right: number | null;
 }
 
-/** The same choice on the vertical axis. `null` where no item lies that way —
- *  the gallery's ends, which the drag must leave alone. */
-export interface VerticalCommitThresholds {
-  readonly up: number | null;
-  readonly down: number | null;
-}
-
 export interface DragState {
-  /** The axis this surface claims; horizontal unless the press said otherwise. */
-  readonly axis: DragAxis;
   readonly phase: DragPhase;
-  /** Travel since the press began, signed: negative is leftward or upward. */
+  /** Horizontal travel since the press began, signed: negative is leftward. */
   readonly dx: number;
   readonly dy: number;
-  /** Travel that commits each direction, fixed when the press began. Only the
-   *  two keys of this surface's axis are present — the others are absent, not
-   *  null, because a surface never had a say in them. */
-  readonly commitAt: Partial<CommitThresholds> & Partial<VerticalCommitThresholds>;
+  /** Travel that commits each direction, fixed when the press began. */
+  readonly commitAt: CommitThresholds;
 }
 
 /** The travel that commits a drag on a surface `width` pixels wide. */
@@ -125,43 +101,34 @@ export function commitDistance(width: number): number {
 export function beginDrag(start: {
   /** Where the finger landed, in client coordinates. */
   x: number;
-  /** The surface's size along the axis it claims: its width horizontally, its
-   *  height vertically — the input to the default commit distance. */
   width: number;
   /** The full width of the screen, for the edge gutter. */
   viewportWidth: number;
   /** Gutter to leave the system; the default unless a surface needs more. */
   gutter?: number;
-  /** The axis this surface claims; horizontal unless it is the gallery's
-   *  vertical switch. */
-  axis?: DragAxis;
   /** The distance that commits each direction, overriding the default. Only the
    *  directions a surface names change; the rest keep `commitDistance`. A
    *  direction given as `null` has no action on this surface. */
-  commit?: (
-    size: number,
-  ) => Partial<CommitThresholds> & Partial<VerticalCommitThresholds>;
+  commit?: (width: number) => Partial<CommitThresholds>;
 }): DragState {
-  const axis = start.axis ?? "horizontal";
   const gutter = start.gutter ?? EDGE_GUTTER;
   const inGutter = start.x < gutter || start.x > start.viewportWidth - gutter;
   const fallback = commitDistance(start.width);
   const chosen = start.commit?.(start.width) ?? {};
   // `null` is a choice, so it cannot be read through `??`: an omitted direction
   // keeps the surface's own distance, a null one has no action.
-  const threshold = (direction: AnyDragDirection): number | null => {
+  const threshold = (direction: DragDirection): number | null => {
     const value = chosen[direction];
     return value === undefined ? fallback : value;
   };
   return {
-    axis,
     phase: inGutter ? "ignored" : "pending",
     dx: 0,
     dy: 0,
-    commitAt:
-      axis === "horizontal"
-        ? { left: threshold("left"), right: threshold("right") }
-        : { up: threshold("up"), down: threshold("down") },
+    commitAt: {
+      left: threshold("left"),
+      right: threshold("right"),
+    },
   };
 }
 
@@ -181,21 +148,19 @@ export function resolveDrag(
     return { ...state, dx, dy };
   }
 
-  const horizontal = state.axis === "horizontal";
-  const primary = horizontal ? Math.abs(dx) : Math.abs(dy);
-  const secondary = horizontal ? Math.abs(dy) : Math.abs(dx);
+  const ax = Math.abs(dx);
+  const ay = Math.abs(dy);
 
   // Still inside the slop: could be a tap.
-  if (primary < DRAG_SLOP && secondary < DRAG_SLOP) return { ...state, dx, dy };
+  if (ax < DRAG_SLOP && ay < DRAG_SLOP) return { ...state, dx, dy };
 
-  // Clearly on the other axis: a scroll for the list, a sideways reach for the
-  // gallery (and the system's own edge gesture), and never ours again.
-  if (secondary >= primary * DIRECTION_RATIO) {
+  // Clearly vertical: a scroll, and never ours again.
+  if (ay >= ax * DIRECTION_RATIO) {
     return { ...state, phase: "ignored", dx, dy };
   }
 
-  // Clearly on our axis and past the lock: ours.
-  if (primary >= DIRECTION_LOCK && primary > secondary * DIRECTION_RATIO) {
+  // Clearly horizontal and past the lock: ours.
+  if (ax >= DIRECTION_LOCK && ax > ay * DIRECTION_RATIO) {
     return { ...state, phase: "dragging", dx, dy };
   }
 
@@ -207,37 +172,31 @@ export function resolveDrag(
  *  nothing about whether releasing would commit — that is `armed` and
  *  `releaseDrag`, because the two directions need not commit at the same
  *  distance. */
-export function dragIntent(state: DragState): AnyDragDirection | null {
+export function dragIntent(state: DragState): DragDirection | null {
   if (state.phase !== "dragging") return null;
-  const horizontal = state.axis === "horizontal";
-  const primary = horizontal ? state.dx : state.dy;
-  if (horizontal) return primary < 0 ? "left" : "right";
-  return primary < 0 ? "up" : "down";
+  return state.dx < 0 ? "left" : "right";
 }
 
 /** Whether the surface has an action in a direction at all, as opposed to one
- *  the finger merely has not travelled far enough for. Directions of the other
- *  axis are absent from a state's thresholds, and read as no action. */
-export function actsIn(state: DragState, direction: AnyDragDirection): boolean {
-  return state.commitAt[direction] != null;
+ *  the finger merely has not travelled far enough for. */
+export function actsIn(state: DragState, direction: DragDirection): boolean {
+  return state.commitAt[direction] !== null;
 }
 
 /** The direction whose threshold the travel has reached: what a surface shows
  *  as "releasing now commits". Null while undecided, null for a drag that is
  *  short of its own direction's distance, and null for a direction the surface
  *  has no action in however far it has travelled. */
-export function armed(state: DragState): AnyDragDirection | null {
+export function armed(state: DragState): DragDirection | null {
   const intent = dragIntent(state);
   if (intent === null) return null;
   const commit = state.commitAt[intent];
-  if (commit == null) return null;
-  const travel = state.axis === "horizontal" ? Math.abs(state.dx) : Math.abs(state.dy);
-  return travel >= commit ? intent : null;
+  if (commit === null) return null;
+  return Math.abs(state.dx) >= commit ? intent : null;
 }
 
-/** What a release commits: a direction of the state's own axis, or nothing
- *  for a short drag. */
-export function releaseDrag(state: DragState): AnyDragDirection | null {
+/** What a release commits: a direction, or nothing for a short drag. */
+export function releaseDrag(state: DragState): DragDirection | null {
   return armed(state);
 }
 
@@ -532,10 +491,7 @@ export function useHorizontalDrag(
       // into space that reveals nothing reads as the gesture being stuck.
       const movingTowards: DragDirection = state.dx < 0 ? "left" : "right";
       offset.value = actsIn(state, movingTowards) ? state.dx : 0;
-      // The state began on the horizontal axis, so its intent is horizontal;
-      // the shared machine's wider union cannot say that at the type level.
-      const intent = armed(state);
-      armedDirection.value = intent === "up" || intent === "down" ? null : intent;
+      armedDirection.value = armed(state);
       if (!dragging.value) {
         dragging.value = true;
         if (target) options.onStart?.(target);
@@ -549,11 +505,7 @@ export function useHorizontalDrag(
     const ended = target;
     const wasDragging = dragging.value;
     reset();
-    // Horizontal, for the same reason as `armed` above: the state began on
-    // that axis, so narrowing is all that is left to do.
-    const horizontal =
-      direction === "left" || direction === "right" ? direction : null;
-    if (horizontal !== null && ended) options.onCommit(ended, horizontal);
+    if (direction !== null && ended) options.onCommit(ended, direction);
     if (wasDragging && ended) options.onEnd?.(ended);
     if (wasDragging) {
       suppressClick = true;
@@ -598,166 +550,4 @@ export function useHorizontalDrag(
   });
 
   return { activeKey, offset, dragging, armed: armedDirection, onPointerDown };
-}
-
-/* --- The gallery's vertical switch ---------------------------------------- */
-
-export interface VerticalDragOptions {
-  /** Commit of a drag that passed the threshold. */
-  onCommit: (target: DragTarget, direction: VerticalDragDirection) => void;
-  /** Travel that commits each direction, where the default is wrong for what
-   *  the gesture does: a finger-scale navigation distance either way, and
-   *  `null` where no item lies that way — the gallery's ends, which the drag
-   *  must leave alone. */
-  commit: () => Partial<VerticalCommitThresholds>;
-  /** Gutter to leave the system, as the horizontal drag does: a drag beginning
-   *  at the side edge belongs to the operating system's back gesture. */
-  gutter?: number;
-  /** False on a pointer layout, where no drag is ever claimed. */
-  enabled: () => boolean;
-  /** Called whenever the drag itself starts or ends, for styling. */
-  onStart?: (target: DragTarget) => void;
-  onEnd?: (target: DragTarget) => void;
-}
-
-export interface VerticalDrag {
-  /** The finger's vertical travel while a claimed drag lasts, signed:
-   *  negative is upward. Zero whenever nothing may move. */
-  offset: Ref<number>;
-  /** True while a claimed drag is in progress. */
-  dragging: Ref<boolean>;
-  /** Bind to the surface that should be draggable. */
-  onPointerDown: (event: PointerEvent, target: DragTarget) => void;
-}
-
-/**
- * Feed Pointer Events into the shared state machine on the vertical axis.
- *
- * The same shape as `useHorizontalDrag` — same slop, same direction lock, same
- * click-swallow — with three differences the gallery needs: the axis is
- * vertical, there is no long press (the gallery's press has one meaning, a
- * tap), and the commit callback decides per direction whether an item lies
- * that way, so the ends report nothing and the surface returns to rest.
- *
- * The surface sets `touch-action: none`: the overlay has nothing to scroll
- * natively, so the browser keeps its hands off and every pointer sample
- * arrives here.
- */
-export function useVerticalDrag(
-  options: VerticalDragOptions,
-): VerticalDrag {
-  const offset = ref(0);
-  const dragging = ref(false);
-
-  let state: DragState | null = null;
-  let target: DragTarget | null = null;
-  let origin = { x: 0, y: 0 };
-  /**
-   * True between a drag and the click the browser synthesises after it, so a
-   * switch never also counts as the tap that closes the gallery — and only
-   * until the end of the current task, which is all the lifetime it needs.
-   */
-  let suppressClick = false;
-
-  function reset() {
-    state = null;
-    target = null;
-    dragging.value = false;
-    offset.value = 0;
-  }
-
-  function onPointerDown(event: PointerEvent, next: DragTarget) {
-    if (!options.enabled()) return;
-    // Primary button only: a right-click is not a drag.
-    if (event.button > 0) return;
-    // A fresh touchdown means whatever was in flight is over, exactly as the
-    // horizontal drag has it: a lost pointerup must not wedge the surface.
-    if (state !== null) reset();
-
-    const surface = event.currentTarget as HTMLElement | null;
-    const height = surface?.getBoundingClientRect?.().height ?? 0;
-    origin = { x: event.clientX, y: event.clientY };
-    target = next;
-    state = beginDrag({
-      x: event.clientX,
-      width: height,
-      viewportWidth: screenWidth(),
-      gutter: options.gutter,
-      axis: "vertical",
-      commit: options.commit,
-    });
-  }
-
-  function onPointerMove(event: PointerEvent) {
-    if (state === null) return;
-    const dx = event.clientX - origin.x;
-    const dy = event.clientY - origin.y;
-    state = resolveDrag(state, { dx, dy });
-    if (state.phase === "dragging") {
-      // An end with no item does not move: travelling into space that reveals
-      // nothing reads as the gesture being stuck, the same as a row's right.
-      const movingTowards: VerticalDragDirection = state.dy < 0 ? "up" : "down";
-      offset.value = actsIn(state, movingTowards) ? state.dy : 0;
-      if (!dragging.value) {
-        dragging.value = true;
-        if (target) options.onStart?.(target);
-      }
-    }
-  }
-
-  function finish(commit: boolean) {
-    if (state === null) return;
-    const direction = commit ? releaseDrag(state) : null;
-    const ended = target;
-    const wasDragging = dragging.value;
-    reset();
-    // Vertical, for the same reason as the horizontal hook narrows: the state
-    // began on this axis, so nothing else can be reported.
-    const vertical =
-      direction === "up" || direction === "down" ? direction : null;
-    if (vertical !== null && ended) options.onCommit(ended, vertical);
-    if (wasDragging && ended) options.onEnd?.(ended);
-    if (wasDragging) {
-      suppressClick = true;
-      // Backstop: the synthesised click arrives before this runs, but a
-      // surface without one must not keep swallowing the next tap.
-      setTimeout(() => {
-        suppressClick = false;
-      }, 0);
-    }
-  }
-
-  function onPointerUp() {
-    finish(true);
-  }
-
-  function onPointerCancel() {
-    finish(false);
-  }
-
-  function onClick(event: MouseEvent) {
-    if (!suppressClick) return;
-    suppressClick = false;
-    event.stopPropagation();
-    event.preventDefault();
-  }
-
-  if (typeof window !== "undefined") {
-    window.addEventListener("pointermove", onPointerMove, { passive: true });
-    window.addEventListener("pointerup", onPointerUp, { passive: true });
-    window.addEventListener("pointercancel", onPointerCancel, { passive: true });
-    // Capture, so the surface's own tap handler never sees a suppressed click.
-    window.addEventListener("click", onClick, true);
-  }
-
-  onBeforeUnmount(() => {
-    reset();
-    if (typeof window === "undefined") return;
-    window.removeEventListener("pointermove", onPointerMove);
-    window.removeEventListener("pointerup", onPointerUp);
-    window.removeEventListener("pointercancel", onPointerCancel);
-    window.removeEventListener("click", onClick, true);
-  });
-
-  return { offset, dragging, onPointerDown };
 }

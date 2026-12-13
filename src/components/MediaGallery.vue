@@ -2,11 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { ArticleMediaItem } from "./ReadingPane.vue";
 import { blockKeyboard } from "../lib/keyboard-blocks";
-import {
-  COMMIT_NAVIGATION,
-  DRAG_SLOP,
-  useVerticalDrag,
-} from "../lib/gestures";
+import { COMMIT_NAVIGATION, DRAG_SLOP, useHorizontalDrag } from "../lib/gestures";
 
 const props = defineProps<{
   /** The open entry's media, in document order. */
@@ -41,18 +37,19 @@ function step(delta: number) {
 }
 
 /**
- * The item switch: upward is the next item, downward the previous, and an end
- * with no item past it commits nothing — the threshold is `null` there, so the
- * finger meets absence rather than a distance.
+ * The item switch: leftward is the next item, rightward the previous — the
+ * reading pane's own vocabulary for turning pages — and an end with no item
+ * past it commits nothing: the threshold is `null` there, so the finger meets
+ * absence rather than a distance.
  */
-const drag = useVerticalDrag({
+const drag = useHorizontalDrag({
   enabled: () => props.touch === true,
   commit: () => ({
-    up: index.value < props.items.length - 1 ? COMMIT_NAVIGATION : null,
-    down: index.value > 0 ? COMMIT_NAVIGATION : null,
+    left: index.value < props.items.length - 1 ? COMMIT_NAVIGATION : null,
+    right: index.value > 0 ? COMMIT_NAVIGATION : null,
   }),
   onCommit: (_target, direction) => {
-    if (direction === "up") step(1);
+    if (direction === "left") step(1);
     else step(-1);
   },
 });
@@ -60,7 +57,7 @@ const drag = useVerticalDrag({
 /** The stage carries the finger: it translates while a drag lasts and springs
  *  back on release, which is the bounce the ends and a short drag show. */
 const stageStyle = computed(() => ({
-  transform: `translateY(${drag.offset.value}px)`,
+  transform: `translateX(${drag.offset.value}px)`,
   transition: drag.dragging.value ? "none" : "transform 150ms ease",
 }));
 
@@ -121,7 +118,10 @@ function close() {
 /** Hold the list's keyboard while the gallery is up — the same counter a
  *  dialog or a menu uses, so no binding can act through the overlay. The
  *  gallery's own keys are handled here, where their lifetime is the
- *  gallery's: down for the next item, up for the previous, Escape to close. */
+ *  gallery's: right for the next item, left for the previous, Escape to
+ *  close. The up and down arrows are not the gallery's to answer — they are
+ *  left alone, without preventDefault, so they keep whatever meaning the rest
+ *  of the application gives them (nothing). */
 const releaseKeyboard = blockKeyboard();
 
 function onKeydown(event: KeyboardEvent) {
@@ -130,10 +130,10 @@ function onKeydown(event: KeyboardEvent) {
   if (event.key === "Escape") {
     event.preventDefault();
     close();
-  } else if (event.key === "ArrowDown") {
+  } else if (event.key === "ArrowRight") {
     event.preventDefault();
     step(1);
-  } else if (event.key === "ArrowUp") {
+  } else if (event.key === "ArrowLeft") {
     event.preventDefault();
     step(-1);
   }

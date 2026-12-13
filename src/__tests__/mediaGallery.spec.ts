@@ -371,20 +371,50 @@ describe("the gallery overlay", () => {
     wrapper.unmount();
   });
 
-  it("stays open when the tap belongs to a drag", () => {
+  it("stays open when the tap belongs to a claimed drag", () => {
     const wrapper = mountGallery(images(3));
     const img = wrapper.get(".gallery-image");
 
+    // A claimed horizontal drag, released short of the commit distance.
     press(img.element, 200, 600);
-    pointer("pointermove", window, 202, 570);
-    pointer("pointerup", window, 202, 570);
-    // What the browser synthesises after the drag; the switch swallowed it.
+    pointer("pointermove", window, 164, 600);
+    pointer("pointerup", window, 164, 600);
+    // What the browser synthesises after the drag, at the press's own point:
+    // the click suppression swallowed it, so the travel guard never runs —
+    // were it to slip through, that guard would see no travel and close.
     img.element.dispatchEvent(
-      new MouseEvent("click", { bubbles: true, cancelable: true }),
+      new MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 200,
+        clientY: 600,
+      }),
     );
 
     expect(wrapper.emitted("close")).toBeUndefined();
     expect(wrapper.get(".gallery-count").text()).toBe("1 / 3");
+    wrapper.unmount();
+  });
+
+  it("stays open after a drag on the axis the machine ignores", () => {
+    const wrapper = mountGallery(images(3));
+    const img = wrapper.get(".gallery-image");
+
+    // A vertical travel: the horizontal machine never claims it, so the
+    // press's travel guard is what keeps the release from counting as a tap.
+    press(img.element, 200, 600);
+    pointer("pointermove", window, 202, 570);
+    pointer("pointerup", window, 202, 570);
+    img.element.dispatchEvent(
+      new MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 202,
+        clientY: 570,
+      }),
+    );
+
+    expect(wrapper.emitted("close")).toBeUndefined();
     wrapper.unmount();
   });
 
@@ -441,7 +471,7 @@ describe("the gallery's video items", () => {
     const pause = vi.spyOn(HTMLMediaElement.prototype, "pause");
     const wrapper = mountGallery([video, images(1)[0]]);
 
-    dragOn(wrapper.element, [200, 600], [200, 500]);
+    dragOn(wrapper.element, [300, 450], [200, 452]);
     await wrapper.vm.$nextTick();
 
     expect(wrapper.get(".gallery-count").text()).toBe("2 / 2");
@@ -462,17 +492,17 @@ describe("the gallery's video items", () => {
 });
 
 describe("switching gallery items by dragging", () => {
-  it("shows the next item for an upward drag and reports the travel", async () => {
+  it("shows the next item for a leftward drag and reports the travel", async () => {
     const wrapper = mountGallery(images(3));
 
-    press(wrapper.element, 200, 600);
-    pointer("pointermove", window, 202, 500);
+    press(wrapper.element, 300, 450);
+    pointer("pointermove", window, 200, 452);
     await wrapper.vm.$nextTick();
     expect(wrapper.get(".gallery-stage").attributes("style")).toContain(
-      "translateY(-100px)",
+      "translateX(-100px)",
     );
 
-    pointer("pointerup", window, 202, 500);
+    pointer("pointerup", window, 200, 452);
     await wrapper.vm.$nextTick();
     expect(wrapper.get(".gallery-count").text()).toBe("2 / 3");
     expect(wrapper.get(".gallery-image").attributes("src")).toBe(
@@ -481,26 +511,26 @@ describe("switching gallery items by dragging", () => {
     wrapper.unmount();
   });
 
-  it("shows the previous item for a downward drag", async () => {
+  it("shows the previous item for a rightward drag", async () => {
     const wrapper = mountGallery(images(3), { initialIndex: 2 });
 
-    dragOn(wrapper.element, [200, 500], [200, 600]);
+    dragOn(wrapper.element, [100, 450], [200, 452]);
     await wrapper.vm.$nextTick();
 
     expect(wrapper.get(".gallery-count").text()).toBe("2 / 3");
     wrapper.unmount();
   });
 
-  it("leaves the first item alone for a downward drag and returns it to rest", async () => {
+  it("leaves the first item alone for a rightward drag and returns it to rest", async () => {
     const wrapper = mountGallery(images(3));
 
-    dragOn(wrapper.element, [200, 500], [200, 620]);
+    dragOn(wrapper.element, [100, 450], [200, 452]);
     await wrapper.vm.$nextTick();
 
     expect(wrapper.get(".gallery-count").text()).toBe("1 / 3");
     // An end is an absence, not a distance: the item never left its place.
     expect(wrapper.get(".gallery-stage").attributes("style")).toContain(
-      "translateY(0px)",
+      "translateX(0px)",
     );
     wrapper.unmount();
   });
@@ -508,26 +538,26 @@ describe("switching gallery items by dragging", () => {
   it("returns a short drag to rest without switching", async () => {
     const wrapper = mountGallery(images(3));
 
-    press(wrapper.element, 200, 600);
-    pointer("pointermove", window, 202, 570);
+    press(wrapper.element, 300, 450);
+    pointer("pointermove", window, 270, 452);
     await wrapper.vm.$nextTick();
     expect(wrapper.get(".gallery-stage").attributes("style")).toContain(
-      "translateY(-30px)",
+      "translateX(-30px)",
     );
 
-    pointer("pointerup", window, 202, 570);
+    pointer("pointerup", window, 270, 452);
     await wrapper.vm.$nextTick();
     expect(wrapper.get(".gallery-count").text()).toBe("1 / 3");
     expect(wrapper.get(".gallery-stage").attributes("style")).toContain(
-      "translateY(0px)",
+      "translateX(0px)",
     );
     wrapper.unmount();
   });
 
-  it("switches nothing for a horizontal drag", async () => {
+  it("switches nothing for a vertical drag", async () => {
     const wrapper = mountGallery(images(3));
 
-    dragOn(wrapper.element, [200, 600], [340, 604]);
+    dragOn(wrapper.element, [200, 300], [204, 440]);
     await wrapper.vm.$nextTick();
 
     expect(wrapper.get(".gallery-count").text()).toBe("1 / 3");

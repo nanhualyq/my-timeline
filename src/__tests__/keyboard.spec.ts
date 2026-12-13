@@ -946,14 +946,24 @@ describe("the media gallery", () => {
     const wrapper = await mountApp({ entries: 12, feeds: 1 });
     await openGallery(wrapper);
 
-    await keys("ArrowDown");
+    await keys("ArrowRight");
     expect(count(wrapper)).toBe("2 / 2");
-    await keys("ArrowDown");
+    await keys("ArrowRight");
     expect(count(wrapper)).toBe("2 / 2");
-    await keys("ArrowUp");
+    await keys("ArrowLeft");
     expect(count(wrapper)).toBe("1 / 2");
-    await keys("ArrowUp");
+    await keys("ArrowLeft");
     expect(count(wrapper)).toBe("1 / 2");
+  });
+
+  it("ignores the up and down arrows", async () => {
+    const wrapper = await mountApp({ entries: 12, feeds: 1 });
+    await openGallery(wrapper);
+
+    await keys("ArrowDown", "ArrowUp", "ArrowDown");
+
+    expect(count(wrapper)).toBe("1 / 2");
+    expect(document.querySelector(".media-gallery")).toBeTruthy();
   });
 
   it("closes with Escape and gives the keys back", async () => {
@@ -974,7 +984,7 @@ describe("the media gallery", () => {
     const wrapper = await mountApp({ entries: 12, feeds: 1 });
     await openGallery(wrapper);
 
-    const event = press("ArrowDown", { ctrl: true });
+    const event = press("ArrowRight", { ctrl: true });
     await flush();
 
     expect(count(wrapper)).toBe("1 / 2");
