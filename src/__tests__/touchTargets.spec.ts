@@ -225,6 +225,29 @@ describe("touch layout controls", () => {
     expect(menu.text()).toMatch(/^\P{L}+$/u);
   });
 
+  it("sizes the gallery's close control for a fingertip", async () => {
+    const wrapper = await mountApp();
+    await wrapper.get(".entry").trigger("click");
+    await flush();
+
+    pane(wrapper).vm.$emit(
+      "openGallery",
+      [{ kind: "image" as const, src: "https://img.example/a.jpg" }],
+      0,
+    );
+    await flush();
+
+    // jsdom performs no layout, so the coverage is structural: a touch input,
+    // a button inside the gallery, carrying the class the unscoped touch rule
+    // in App.vue keys on — the overlay is in no header and no dialog.
+    expect(document.documentElement.dataset.input).toBe("touch");
+    const close = document.querySelector(".gallery-close");
+    expect(close).not.toBeNull();
+    expect(close!.tagName).toBe("BUTTON");
+    expect(close!.classList.contains("touch-target")).toBe(true);
+    expect(close!.getAttribute("aria-label")).toBe("Close gallery");
+  });
+
   it("keeps the wide layout's controls compact", async () => {
     desktop();
     const wrapper = await mountApp();

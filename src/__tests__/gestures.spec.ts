@@ -22,8 +22,10 @@ import {
   resolveDrag,
   resolvePull,
   useHorizontalDrag,
+  useVerticalDrag,
   type CommitThresholds,
   type DragState,
+  type VerticalCommitThresholds,
 } from "../lib/gestures";
 
 /** A surface 360 px wide: a phone row. */
@@ -594,5 +596,234 @@ describe("the pull machine", () => {
 
     expect(releasePull(short)).toBe(false);
     expect(releasePull(long)).toBe(true);
+  });
+});
+
+describe("the vertical drag machine", () => {
+  function startVertical(commit: Partial<VerticalCommitThresholds>): DragState {
+    return beginDrag({
+      x: 200,
+      width: 400,
+      viewportWidth: VIEWPORT,
+      axis: "vertical",
+      commit: () => commit,
+    });
+  }
+
+  const both = { up: COMMIT_NAVIGATION, down: COMMIT_NAVIGATION };
+
+  it("claims a vertical drag past the commit distance", () => {
+    const up = drag(startVertical(both), [[0, -80]]);
+    expect(up.phase).toBe("dragging");
+    expect(dragIntent(up)).toBe("up");
+    expect(releaseDrag(up)).toBe("up");
+
+    const down = drag(startVertical(both), [[0, 80]]);
+    expect(releaseDrag(down)).toBe("down");
+  });
+
+  it("leaves a sideways drag to whatever else owns it", () => {
+    const state = drag(startVertical(both), [
+      [20, 4],
+      [80, 10],
+    ]);
+    expect(state.phase).toBe("ignored");
+    expect(releaseDrag(state)).toBeNull();
+  });
+
+  it("does not arm where no item lies that way", () => {
+    const state = drag(startVertical({ up: null, down: COMMIT_NAVIGATION }), [
+      [0, -300],
+    ]);
+    expect(state.phase).toBe("dragging");
+    expect(dragIntent(state)).toBe("up");
+    expect(actsIn(state, "up")).toBe(false);
+    expect(actsIn(state, "down")).toBe(true);
+    expect(armed(state)).toBeNull();
+    expect(releaseDrag(state)).toBeNull();
+  });
+
+  it("carries only its own axis's directions", () => {
+    const state = startVertical(both);
+    expect(state.axis).toBe("vertical");
+    expect(state.commitAt).toEqual(both);
+    // The horizontal pair was never this surface's to decide, so it reads as
+    // no action rather than as a distance.
+    expect(actsIn(state, "left")).toBe(false);
+    expect(actsIn(state, "right")).toBe(false);
+
+    const horizontal = start();
+    expect(horizontal.commitAt).toEqual({
+      left: commitDistance(ROW_WIDTH),
+      right: commitDistance(ROW_WIDTH),
+    });
+    expect(actsIn(horizontal, "up")).toBe(false);
+  });
+});
+
+/** The smallest component that can host the vertical composable. */
+function verticalProbe(options: {
+  enabled?: () => boolean;
+  commit?: () => Partial<VerticalCommitThresholds>;
+  onCommit?: (target: { key: string | number }, direction: string) => void;
+}) {
+  return defineComponent({
+    setup() {
+      const drag = useVerticalDrag({
+        enabled: options.enabled ?? (() => true),
+        commit:
+          options.commit ??
+          (() => ({ up: COMMIT_NAVIGATION, down: COMMIT_NAVIGATION })),
+        onCommit: options.onCommit ?? (() => {}),
+      });
+      return () =>
+        h(
+          "div",
+          {
+            class: "surface",
+            "data-offset": drag.offset.value,
+            "data-dragging": drag.dragging.value ? "yes" : "no",
+            onPointerdown: (event: PointerEvent) =>
+              drag.onPointerDown(event, { key: 7 }),
+          },
+          "item",
+        );
+    },
+  });
+}
+
+describe("useVerticalDrag", () => {
+  it("commits once and reports the travel while it lasts", async () => {
+    const commits: string[] = [];
+    const wrapper = mount(
+      verticalProbe({ onCommit: (_t, direction) => commits.push(direction) }),
+    );
+    const surface = wrapper.get(".surface");
+
+    press(surface.element, "pointerdown", 200, 600);
+    press(window, "pointermove", 202, 500);
+    await nextTick();
+    expect(surface.attributes("data-offset")).toBe("-100");
+    expect(surface.attributes("data-dragging")).toBe("yes");
+
+    press(window, "pointermove", 202, 460);
+    press(window, "pointerup", 202, 460);
+    await nextTick();
+
+    expect(commits).toEqual(["up"]);
+    expect(surface.attributes("data-dragging")).toBe("no");
+    expect(surface.attributes("data-offset")).toBe("0");
+    wrapper.unmount();
+  });
+
+  it("leaves the item at rest where no item lies that way", async () => {
+    const commits: string[] = [];
+    const wrapper = mount(
+      verticalProbe({
+        commit: () => ({ up: null, down: COMMIT_NAVIGATION }),
+        onCommit: (_t, direction) => commits.push(direction),
+      }),
+    );
+    const surface = wrapper.get(".surface");
+
+    press(surface.element, "pointerdown", 200, 600);
+    press(window, "pointermove", 202, 400);
+    await nextTick();
+    // The end is an absence, not a distance: nothing moves however far the
+    // finger travels into it.
+    expect(surface.attributes("data-offset")).toBe("0");
+
+    press(window, "pointerup", 202, 400);
+    await nextTick();
+    expect(commits).toEqual([]);
+    wrapper.unmount();
+  });
+
+  it("does not claim a drag when it is disabled", async () => {
+    const commits: string[] = [];
+    const wrapper = mount(
+      verticalProbe({ enabled: () => false, onCommit: (_t, d) => commits.push(d) }),
+    );
+
+    press(wrapper.get(".surface").element, "pointerdown", 200, 600);
+    press(window, "pointermove", 202, 400);
+    press(window, "pointerup", 202, 400);
+
+    expect(commits).toEqual([]);
+    expect(wrapper.get(".surface").attributes("data-dragging")).toBe("no");
+    wrapper.unmount();
+  });
+
+  it("swallows the click a committed drag would otherwise become", async () => {
+    const opened = vi.fn();
+    const Host = defineComponent({
+      setup() {
+        const drag = useVerticalDrag({
+          enabled: () => true,
+          commit: () => ({ up: COMMIT_NAVIGATION, down: COMMIT_NAVIGATION }),
+          onCommit: () => {},
+        });
+        return () =>
+          h(
+            "div",
+            {
+              class: "surface",
+              onClick: opened,
+              onPointerdown: (event: PointerEvent) =>
+                drag.onPointerDown(event, { key: 1 }),
+            },
+            "item",
+          );
+      },
+    });
+    // Attached: a click only reaches window's capture listener when the
+    // surface is in the document, which is what a real gallery always is.
+    const wrapper = mount(Host, { attachTo: document.body });
+
+    press(wrapper.get(".surface").element, "pointerdown", 200, 600);
+    press(window, "pointermove", 202, 400);
+    press(window, "pointerup", 202, 400);
+
+    wrapper.get(".surface").element.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true }),
+    );
+
+    expect(opened).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("still lets a plain tap reach the surface", async () => {
+    const opened = vi.fn();
+    const Host = defineComponent({
+      setup() {
+        const drag = useVerticalDrag({
+          enabled: () => true,
+          commit: () => ({ up: COMMIT_NAVIGATION, down: COMMIT_NAVIGATION }),
+          onCommit: () => {},
+        });
+        return () =>
+          h(
+            "div",
+            {
+              class: "surface",
+              onClick: opened,
+              onPointerdown: (event: PointerEvent) =>
+                drag.onPointerDown(event, { key: 1 }),
+            },
+            "item",
+          );
+      },
+    });
+    const wrapper = mount(Host, { attachTo: document.body });
+
+    press(wrapper.get(".surface").element, "pointerdown", 200, 600);
+    press(window, "pointerup", 201, 601);
+
+    wrapper.get(".surface").element.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true }),
+    );
+
+    expect(opened).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
   });
 });

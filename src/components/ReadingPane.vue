@@ -1,3 +1,58 @@
+<script lang="ts">
+/** One piece of media the gallery can show, as the pane collected it from the
+ *  rendered article. The type belongs here because the pane is what produces
+ *  it: the gallery only consumes the list it is handed. */
+export interface ArticleMediaItem {
+  kind: "image" | "video";
+  /** The URL the gallery loads: the candidate the browser selected when there
+   *  is one (`currentSrc` — already fetched, so nothing is requested twice),
+   *  the element's own `src` otherwise, and for a `<video>` of `<source>`s its
+   *  first source. */
+  src: string;
+  /** The image's alternative text, for the gallery's accessible name. */
+  alt?: string;
+  /** The video's poster, when the publisher set one. */
+  poster?: string;
+}
+
+/**
+ * Every image and video a rendered article carries, in document order.
+ *
+ * Read from the live element rather than from `content_html`: the document
+ * order is the order the reader sees, and `currentSrc` is the `srcset`
+ * candidate this viewport actually chose. The chain falls back to `src` — and
+ * for a video to its first `<source>` — because a lazy image the reader has
+ * not scrolled to has no selection yet, and because jsdom, which runs the
+ * tests, performs no selection at all.
+ *
+ * Nothing is filtered out: the list is the article's rendering, element for
+ * element, so a caller can map a tapped element to its index by position.
+ */
+export function collectArticleMedia(root: HTMLElement): ArticleMediaItem[] {
+  const items: ArticleMediaItem[] = [];
+  for (const el of root.querySelectorAll<HTMLImageElement | HTMLVideoElement>(
+    "img, video",
+  )) {
+    if (el instanceof HTMLVideoElement) {
+      const src =
+        el.currentSrc || el.src || el.querySelector("source")?.src || "";
+      items.push({
+        kind: "video",
+        src,
+        ...(el.poster ? { poster: el.poster } : {}),
+      });
+    } else {
+      items.push({
+        kind: "image",
+        src: el.currentSrc || el.src,
+        ...(el.alt ? { alt: el.alt } : {}),
+      });
+    }
+  }
+  return items;
+}
+</script>
+
 <script setup lang="ts">
 import {
   computed,
@@ -50,9 +105,71 @@ const emit = defineEmits<{
   /** Previous or next entry, on a touch layout: a swipe to either side. */
   previous: [];
   next: [];
+  /** An image in the article was tapped: the gallery opens on it, with the
+   *  entry's media and the index of the image that was tapped. */
+  openGallery: [items: ArticleMediaItem[], index: number];
 }>();
 
 const contentEl = ref<HTMLElement | null>(null);
+
+/**
+ * Where the press a click belongs to began, so a drag that ends on an image
+ * does not open the gallery on it. The article's own drag swallows the click
+ * it claims, but a press the drag never claimed — a mouse dragged across an
+ * image on a pointer layout — still arrives here with its travel in hand.
+ */
+let pressOrigin: { x: number; y: number } | null = null;
+
+/** The image the gallery was last opened from, kept for the return trip. */
+let lastTappedImage: HTMLImageElement | null = null;
+
+function onArticlePointerDown(event: PointerEvent) {
+  // Primary button only: a right-click is not a tap on a picture.
+  if (event.button <= 0) {
+    pressOrigin = { x: event.clientX, y: event.clientY };
+  }
+  startDrag(event, { key: "article" });
+}
+
+/**
+ * Tapping an image opens the gallery on it — never follows a link the image is
+ * wrapped in, because the picture is the way in to seeing it larger, and a
+ * link's text is still there to be followed.
+ */
+function onArticleClick(event: MouseEvent) {
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  const img = target.closest("img");
+  if (!img || !contentEl.value?.contains(img)) return;
+  // A press that travelled was a drag or a scroll, not a tap on the picture.
+  const origin = pressOrigin;
+  pressOrigin = null;
+  if (
+    origin &&
+    Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > DRAG_SLOP
+  ) {
+    return;
+  }
+  event.preventDefault();
+  const elements = Array.from(contentEl.value.querySelectorAll("img, video"));
+  const index = elements.indexOf(img);
+  if (index < 0) return;
+  lastTappedImage = img as HTMLImageElement;
+  emit("openGallery", collectArticleMedia(contentEl.value), index);
+}
+
+/**
+ * Where a dismissed gallery leaves the keyboard: back on the image it was
+ * opened from. An image is not focusable as rendered — it is not a control —
+ * so it is made focusable for the return trip only, and without scrolling: the
+ * reader is looking at that image already.
+ */
+function focusGalleryImage() {
+  const img = lastTappedImage;
+  if (!img?.isConnected) return;
+  img.setAttribute("tabindex", "-1");
+  img.focus({ preventScroll: true });
+}
 
 /** The article back to its first element. What an opened entry asks for, and
  *  what the action menu's "Back to top" asks for — the pane owns the scroll
@@ -380,7 +497,7 @@ function articleText(): string {
   return typeof text === "string" ? text : "";
 }
 
-defineExpose({ scrollByScreens, scrollToTop, articleText });
+defineExpose({ scrollByScreens, scrollToTop, articleText, focusGalleryImage });
 </script>
 
 <template>
@@ -555,7 +672,8 @@ defineExpose({ scrollByScreens, scrollToTop, articleText });
         <article
           ref="contentEl"
           class="content"
-          @pointerdown="startDrag($event, { key: 'article' })"
+          @pointerdown="onArticlePointerDown"
+          @click="onArticleClick"
         >
           <!-- The title is not here on any layout: it belongs to the fixed
                header above, so the article opens with the cover or with the

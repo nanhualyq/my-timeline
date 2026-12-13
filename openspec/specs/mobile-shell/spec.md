@@ -291,7 +291,7 @@ On a narrow viewport, the reading screen SHALL show how many entries of the curr
 
 ### Requirement: Back navigation unwinds the narrow layout
 
-On a narrow viewport, the system back action SHALL close the reading screen when it is open, otherwise close the drawer when it is open, and otherwise leave the application. The same unwinding SHALL apply to an open dialog or overlay, which SHALL close first — including the reading screen's action menu and an entry row's long-press menu, which SHALL close before the reading screen or the list beneath them.
+On a narrow viewport, the system back action SHALL close the reading screen when it is open, otherwise close the drawer when it is open, and otherwise leave the application. The same unwinding SHALL apply to an open dialog or overlay, which SHALL close first — including the open media gallery, the reading screen's action menu and an entry row's long-press menu, which SHALL close before the reading screen or the list beneath them.
 
 #### Scenario: Back from the reading screen
 
@@ -312,6 +312,11 @@ On a narrow viewport, the system back action SHALL close the reading screen when
 
 - **WHEN** the reading screen's action menu is open and the reader performs the system back action
 - **THEN** the menu closes, the reading screen remains open on the same entry, and a further back action closes the reading screen
+
+#### Scenario: Back from the media gallery
+
+- **WHEN** the media gallery is open over the reading screen and the reader performs the system back action
+- **THEN** the gallery closes, the reading screen remains open on the same entry as it was, and a further back action closes the reading screen
 
 #### Scenario: Back at the top level
 

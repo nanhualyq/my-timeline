@@ -3,6 +3,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import Sidebar from "./components/Sidebar.vue";
 import EntryList from "./components/EntryList.vue";
 import ReadingPane from "./components/ReadingPane.vue";
+import type { ArticleMediaItem } from "./components/ReadingPane.vue";
+import MediaGallery from "./components/MediaGallery.vue";
 import FeedEditDialog from "./components/FeedEditDialog.vue";
 import SettingsDialog from "./components/SettingsDialog.vue";
 import KeyboardHelp from "./components/KeyboardHelp.vue";
@@ -492,17 +494,38 @@ watch(
 onMounted(() => nextTick(syncActionBar));
 onBeforeUnmount(() => barObserver?.disconnect());
 
+/* --- The media gallery --------------------------------------------------- */
+
+/** The open media gallery, or null: the entry's media in document order and
+ *  the item the reader tapped on. A layer of its own, above the reading
+ *  screen, so back and Escape close it before anything underneath. */
+const gallery = ref<{ items: ArticleMediaItem[]; index: number } | null>(null);
+
+function openGallery(items: ArticleMediaItem[], index: number) {
+  gallery.value = { items, index };
+}
+
+/** Dismissing the gallery by any route — the close control, a tap, Escape,
+ *  the system back action — drops the layer and returns the keyboard to the
+ *  image it was opened from. */
+function closeGallery() {
+  gallery.value = null;
+  paneRef.value?.focusGalleryImage();
+}
+
 /* --- System back --------------------------------------------------------- */
 
 /**
  * The layers the back action can close, bottom to top: the drawer first (it
- * sits over the list), the reading screen over that, and any blocking dialog
- * on top of everything. The last entry is what back closes first.
+ * sits over the list), the reading screen over that, the media gallery over
+ * that, and any blocking dialog on top of everything. The last entry is what
+ * back closes first.
  */
 const openLayers = computed<string[]>(() => {
   const layers: string[] = [];
   if (narrow.value && drawerOpen.value) layers.push("drawer");
   if (narrow.value && readerOpen.value) layers.push("reader");
+  if (gallery.value !== null) layers.push("gallery");
   if (menuRow.value || paneMenu.value) layers.push("menu");
   if (settingsOpen.value || editingFeed.value !== null || helpOpen.value) {
     layers.push("dialog");
@@ -521,6 +544,10 @@ function closeTopLayer() {
   if (menuRow.value || paneMenu.value) {
     menuRow.value = null;
     paneMenu.value = false;
+    return;
+  }
+  if (gallery.value !== null) {
+    closeGallery();
     return;
   }
   if (narrow.value && readerOpen.value) {
@@ -2041,6 +2068,7 @@ onBeforeUnmount(() => {
       @close="closeReader"
       @previous="stepEntry(-1)"
       @next="stepEntry(1)"
+      @open-gallery="openGallery"
     />
     <FeedEditDialog
       v-if="editingFeed"
@@ -2073,6 +2101,15 @@ onBeforeUnmount(() => {
       :items="paneMenuItems"
       @select="choosePaneMenu"
       @close="closePaneMenu"
+    />
+    <!-- Over the reading screen, and over the menus too by its z-index: it is
+         the surface the reader is looking at while it is up. -->
+    <MediaGallery
+      v-if="gallery"
+      :items="gallery.items"
+      :initial-index="gallery.index"
+      :touch="touch"
+      @close="closeGallery"
     />
     <!-- One stacked region for both reports, so a batch mark's undo offer and
          a refresh's progress can never cover each other. -->

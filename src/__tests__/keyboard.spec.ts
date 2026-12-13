@@ -906,3 +906,78 @@ describe("the sync key", () => {
     expect(wrapper.find(".sync-notice").exists()).toBe(false);
   });
 });
+
+describe("the media gallery", () => {
+  const items = [
+    { kind: "image" as const, src: "https://img.example/1.jpg" },
+    { kind: "image" as const, src: "https://img.example/2.jpg" },
+  ];
+
+  /** The gallery as the pane opens it, on the entry the cursor opened. */
+  async function openGallery(wrapper: VueWrapper): Promise<void> {
+    await keys("j");
+    pane(wrapper).vm.$emit("openGallery", items, 0);
+    await flush();
+    expect(document.querySelector(".media-gallery")).toBeTruthy();
+  }
+
+  function count(wrapper: VueWrapper): string {
+    return wrapper.get(".gallery-count").text();
+  }
+
+  it("holds the list's keys while it is open", async () => {
+    const wrapper = await mountApp({ entries: 12, feeds: 1 });
+    await openGallery(wrapper);
+    // The entry the gallery opened on marked itself read on the way in; that
+    // burst has to land before the baseline, or it looks like a leaked `A`.
+    await settleBurst();
+    const marksBefore = markCalls();
+
+    await keys("j", "r", "A");
+
+    // The cursor stayed on the entry the gallery was opened from, and no
+    // refresh or batch mark leaked through the overlay.
+    expect(cursorIndex(wrapper)).toBe(0);
+    expect(backend.countCalls("refresh_feed")).toBe(0);
+    expect(markCalls()).toBe(marksBefore);
+  });
+
+  it("switches items with the arrow keys and does nothing at the ends", async () => {
+    const wrapper = await mountApp({ entries: 12, feeds: 1 });
+    await openGallery(wrapper);
+
+    await keys("ArrowDown");
+    expect(count(wrapper)).toBe("2 / 2");
+    await keys("ArrowDown");
+    expect(count(wrapper)).toBe("2 / 2");
+    await keys("ArrowUp");
+    expect(count(wrapper)).toBe("1 / 2");
+    await keys("ArrowUp");
+    expect(count(wrapper)).toBe("1 / 2");
+  });
+
+  it("closes with Escape and gives the keys back", async () => {
+    const wrapper = await mountApp({ entries: 12, feeds: 1 });
+    await openGallery(wrapper);
+    const opened = cursorIndex(wrapper);
+
+    await keys("Escape");
+    expect(document.querySelector(".media-gallery")).toBeNull();
+    // The reading screen underneath kept its entry.
+    expect(cursorIndex(wrapper)).toBe(opened);
+
+    await keys("j");
+    expect(cursorIndex(wrapper)).toBe(opened + 1);
+  });
+
+  it("leaves modified arrow keys to the webview", async () => {
+    const wrapper = await mountApp({ entries: 12, feeds: 1 });
+    await openGallery(wrapper);
+
+    const event = press("ArrowDown", { ctrl: true });
+    await flush();
+
+    expect(count(wrapper)).toBe("1 / 2");
+    expect(event.defaultPrevented).toBe(false);
+  });
+});

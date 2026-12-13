@@ -64,6 +64,20 @@ async function mountApp(): Promise<VueWrapper> {
   return wrapper;
 }
 
+/** Mount with every entry carrying a picture, so the gallery opens the way a
+ *  reader opens it — by tapping the image in the article. */
+async function mountAppWithPictures(): Promise<VueWrapper> {
+  backend = new FakeBackend({ entries: 12, feeds: 1 });
+  for (const entry of backend.entries) {
+    entry.content_html =
+      '<p><img src="https://img.example/a.jpg" alt="a picture"></p>';
+  }
+  harness.backend = backend;
+  const wrapper = mount(App, { attachTo: document.body });
+  await flush();
+  return wrapper;
+}
+
 function sidebar(wrapper: VueWrapper) {
   return wrapper.findComponent(Sidebar);
 }
@@ -364,6 +378,64 @@ describe("narrow layout back navigation", () => {
     await nextTick();
 
     expect(window.history.length).toBe(before + 1);
+  });
+
+  it("closes the media gallery before the reading screen", async () => {
+    const wrapper = await mountAppWithPictures();
+    await wrapper.get(".entry").trigger("click");
+    await flush();
+    await pane(wrapper).get(".content img").trigger("click");
+    await nextTick();
+    expect(document.querySelector(".media-gallery")).not.toBeNull();
+
+    systemBack();
+    await nextTick();
+
+    expect(document.querySelector(".media-gallery")).toBeNull();
+    // The reading screen underneath was not touched.
+    expect(pane(wrapper).isVisible()).toBe(true);
+
+    systemBack();
+    await nextTick();
+
+    expect(pane(wrapper).isVisible()).toBe(false);
+    expect(list(wrapper).isVisible()).toBe(true);
+  });
+
+  it("drops the gallery's history entry when a control closes it", async () => {
+    const wrapper = await mountAppWithPictures();
+    await wrapper.get(".entry").trigger("click");
+    await flush();
+    await pane(wrapper).get(".content img").trigger("click");
+    await nextTick();
+
+    await wrapper.get(".gallery-close").trigger("click");
+    // Let the mirror's own history pop land, so a stray one would show now.
+    await flush();
+
+    expect(document.querySelector(".media-gallery")).toBeNull();
+    // The pop the close caused must not have closed the reading screen too.
+    expect(pane(wrapper).isVisible()).toBe(true);
+
+    // The next back closes the reading screen, as if nothing were stale.
+    systemBack();
+    await nextTick();
+    expect(pane(wrapper).isVisible()).toBe(false);
+  });
+
+  it("returns the keyboard to the image the gallery was opened from", async () => {
+    const wrapper = await mountAppWithPictures();
+    await wrapper.get(".entry").trigger("click");
+    await flush();
+    const img = pane(wrapper).get(".content img");
+    await img.trigger("click");
+    await nextTick();
+    expect(document.activeElement).toBe(wrapper.get(".gallery-close").element);
+
+    await wrapper.get(".gallery-close").trigger("click");
+    await nextTick();
+
+    expect(document.activeElement).toBe(img.element);
   });
 });
 
