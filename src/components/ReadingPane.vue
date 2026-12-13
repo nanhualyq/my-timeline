@@ -1,7 +1,18 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+} from "vue";
 import type { Entry, Feed } from "../api";
-import { useHorizontalDrag, COMMIT_NAVIGATION } from "../lib/gestures";
+import {
+  useHorizontalDrag,
+  COMMIT_NAVIGATION,
+  DRAG_SLOP,
+  LONG_PRESS_MS,
+} from "../lib/gestures";
 
 const props = defineProps<{
   entry: Entry | null;
@@ -14,7 +25,7 @@ const props = defineProps<{
   touch?: boolean;
   /** Unread entries left in the selection whose list this screen was opened
    *  from, or null where the selection has no unread state (the Starred
-   *  shelf). Rendered in the foot bar's first slot. */
+   *  shelf). Rendered in the header's lead slot. */
   unread?: number | null;
   /** True where the platform offers a back action of its own — an Android back
    *  button or gesture, which the application already unwinds — so a control
@@ -43,7 +54,14 @@ const emit = defineEmits<{
 
 const contentEl = ref<HTMLElement | null>(null);
 
-/** Whether the foot bar's first slot carries the back control. Only where the
+/** The article back to its first element. What an opened entry asks for, and
+ *  what the action menu's "Back to top" asks for — the pane owns the scroll
+ *  port, so both are this one method. */
+function scrollToTop() {
+  if (contentEl.value) contentEl.value.scrollTop = 0;
+}
+
+/** Whether the header's lead slot carries the back control. Only where the
  *  screen is a whole screen and the platform gives the reader no other way
  *  back: everywhere else that slot holds the unread figure instead. */
 const showsBackControl = computed(
@@ -126,6 +144,130 @@ const swipeHint = computed(() => {
   };
 });
 
+/* --- The floating star control ------------------------------------------- */
+
+/**
+ * On a narrow layout the star sits over the foot of the article rather than in
+ * the header, because the header is the one region a thumb reaching for the
+ * screen last. One control, two activations: a tap toggles the star, a hold
+ * opens the action menu — the same one the header's control opens.
+ *
+ * It deliberately does not join the swipe's state machine above. Resolving
+ * "tap or swipe" on a ten-pixel jitter would mean a star that sometimes does
+ * nothing, because that machine swallows the click whenever it claims a drag;
+ * a control whose only job is a reliable tap cannot afford that. The cost is a
+ * swipe begun on the control turns no page — the rest of the article still
+ * does, and the blind spot is one control's worth of one corner.
+ *
+ * The hold's click is suppressed by an explicit flag rather than by the modal
+ * sheet happening to cover the control before the finger lifts, which is how
+ * the row menu gets the same effect: that is an accident of geometry, and this
+ * control must not toggle the star if the geometry ever changes. Measured on
+ * the device, the geometry is worse than that — by the time the release's
+ * click is dispatched the sheet has appeared under the finger, so the click
+ * lands on the sheet, not on this control: at the control's bottom-right
+ * position that is the sheet's Cancel button, and the menu the hold had just
+ * opened closed itself on release. So the click is swallowed once, at capture,
+ * before any element sees it. The flag lives only until the next press, the
+ * next click, or a cancel — a click always implies a press first, so a
+ * deliberate tap that follows can never be the one eaten.
+ */
+let fabHeld = false;
+let fabHold: number | null = null;
+let fabSuppressClick = false;
+let fabOrigin = { x: 0, y: 0 };
+
+function clearFabHold() {
+  if (fabHold !== null) {
+    window.clearTimeout(fabHold);
+    fabHold = null;
+  }
+}
+
+function fabPointerDown(event: PointerEvent) {
+  // Primary button only: a right-click is not a hold.
+  if (event.button > 0) return;
+  fabSuppressClick = false;
+  fabHeld = true;
+  fabOrigin = { x: event.clientX, y: event.clientY };
+  clearFabHold();
+  fabHold = window.setTimeout(() => {
+    fabHold = null;
+    fabSuppressClick = true;
+    emit("openMenu");
+  }, LONG_PRESS_MS);
+}
+
+/** Movement past the slop is a drag, not a hold: no menu, and the tap that
+ *  follows is an ordinary tap again. */
+function fabPointerMove(event: PointerEvent) {
+  if (!fabHeld || fabHold === null) return;
+  if (
+    Math.abs(event.clientX - fabOrigin.x) > DRAG_SLOP ||
+    Math.abs(event.clientY - fabOrigin.y) > DRAG_SLOP
+  ) {
+    clearFabHold();
+  }
+}
+
+function fabPointerUp() {
+  fabHeld = false;
+  clearFabHold();
+  // The flag stays: the click this release is about to produce must not also
+  // star the entry. It is cleared by that click, or by the next press.
+}
+
+function fabPointerCancel() {
+  fabPointerUp();
+  fabSuppressClick = false;
+}
+
+/** One activation of the control — unless the hold just claimed the press,
+ *  in which case the capture listener below has already eaten the click and
+ *  this never runs. */
+function fabClick() {
+  if (fabSuppressClick) {
+    fabSuppressClick = false;
+    return;
+  }
+  emit("toggleStar");
+}
+
+/** The click a hold's release produces, wherever it lands. Capture on the
+ *  window because that is the only place that sees it before the element it
+ *  lands on — this control, or the sheet that has just appeared over it. */
+function fabSwallowClick(event: MouseEvent) {
+  if (!fabSuppressClick) return;
+  fabSuppressClick = false;
+  event.stopPropagation();
+  event.preventDefault();
+}
+
+/** Any new press ends the hold's claim, so the next click is an ordinary one. */
+function fabAnyPointerDown() {
+  fabSuppressClick = false;
+}
+
+// Window rather than the control: a finger that lifts outside it, and a mouse
+// released off it, must still end the hold. Same shape as the swipe's hook.
+if (typeof window !== "undefined") {
+  window.addEventListener("pointermove", fabPointerMove, { passive: true });
+  window.addEventListener("pointerup", fabPointerUp);
+  window.addEventListener("pointercancel", fabPointerCancel);
+  window.addEventListener("pointerdown", fabAnyPointerDown, true);
+  window.addEventListener("click", fabSwallowClick, true);
+}
+
+onBeforeUnmount(() => {
+  clearFabHold();
+  if (typeof window === "undefined") return;
+  window.removeEventListener("pointermove", fabPointerMove);
+  window.removeEventListener("pointerup", fabPointerUp);
+  window.removeEventListener("pointercancel", fabPointerCancel);
+  window.removeEventListener("pointerdown", fabAnyPointerDown, true);
+  window.removeEventListener("click", fabSwallowClick, true);
+});
+
 /** The entry whose lead image failed to load, by id: the pane is reused for the
  *  next entry, and a broken cover on one must not hide the next one's. */
 const failedCoverFor = ref<number | null>(null);
@@ -135,7 +277,7 @@ const failedCoverFor = ref<number | null>(null);
 watch(
   () => props.entry?.id,
   () => {
-    if (contentEl.value) contentEl.value.scrollTop = 0;
+    scrollToTop();
     // A cover that failed on the entry we just left must not hide this one's,
     // and a failure that was the network's does not outlive the visit: coming
     // back to the entry tries again.
@@ -238,17 +380,17 @@ function articleText(): string {
   return typeof text === "string" ? text : "";
 }
 
-defineExpose({ scrollByScreens, articleText });
+defineExpose({ scrollByScreens, scrollToTop, articleText });
 </script>
 
 <template>
   <section class="reading-pane">
     <template v-if="entry">
-      <header class="pane-header" :class="{ 'narrow-header': props.narrow }">
+      <header class="pane-header" :class="{ 'one-pane': props.narrow }">
         <!-- The bar's lead slot: the narrow layout's way back, or the
-             selection's unread figure. On a narrow layout this is the foot
-             bar's first element, so it stays one element whether it holds a
-             control or only text. -->
+             selection's unread figure. On a narrow layout this is the header's
+             second line, after the meta line, so it stays one element whether
+             it holds a control or only text. -->
         <div v-if="showsBackControl || showsUnread" class="pane-lead">
           <button
             v-if="showsBackControl"
@@ -274,12 +416,12 @@ defineExpose({ scrollByScreens, articleText });
                apply; the click goes through `openLink`, which is what hands the
                URL to the external browser.
 
-               Wide only: on a narrow layout the same title is rendered at the
-               top of the scrolling article instead (see the copy inside
-               `.content`), so it scrolls away with the text and the bar carries
-               only the meta line and the controls. The two copies must stay in
-               step — only one is ever in the DOM. -->
-          <h2 v-if="!props.narrow" class="pane-title">
+               The same element on every layout: the header is fixed above the
+               article on a wide one and on a narrow one alike, so the title is
+               never rendered inside the scroll port. One copy, one link, and
+               the share payload reads the title separately from the pane's own
+               meta line — nothing to keep in step. -->
+          <h2 class="pane-title">
             <a
               v-if="entry.link"
               class="pane-title-link"
@@ -326,11 +468,14 @@ defineExpose({ scrollByScreens, articleText });
           </div>
           <!-- On every layout: the pane is where an article is actually read,
                so its star should not require going back to the list — and so it
-               is the one article action that stays inline — in the header on a
-               wide layout, in the foot bar on a narrow one — rather than
-               moving into the menu. Drawn as a glyph alone, the way a row draws
-               its star. -->
+               is the one article action that stays inline rather than moving
+               into the menu. Wide draws it here, beside the menu it shares the
+               header with; narrow has no room in a two-line header and, more to
+               the point, the top of the screen is where a thumb arrives last,
+               so it is the floating control at the foot of the article
+               instead. Drawn as a glyph alone, the way a row draws its star. -->
           <button
+            v-if="!props.narrow"
             type="button"
             class="icon-toggle star-toggle"
             :class="{ starred: entry.is_starred, 'touch-target': props.touch }"
@@ -345,7 +490,7 @@ defineExpose({ scrollByScreens, articleText });
                through while it is unread. The accessible name says what
                activating it does, so the control claims no pressed state and
                needs no text label. A wide layout keeps it inline; the narrow
-               layout folds it into the menu below. -->
+               layout folds it into the menu. -->
           <button
             v-if="!props.narrow"
             type="button"
@@ -387,7 +532,7 @@ defineExpose({ scrollByScreens, articleText });
             </svg>
           </button>
           <!-- The rest of the pane's actions. One control on every layout: on a
-               narrow bar a fifth button would leave the feed-and-date line
+               narrow header a further button would leave the feed-and-date line
                unreadable, and on a wide one this is where sharing is reachable
                at all. The name is the menu's, not the glyph's. -->
           <button
@@ -412,29 +557,13 @@ defineExpose({ scrollByScreens, articleText });
           class="content"
           @pointerdown="startDrag($event, { key: 'article' })"
         >
-          <!-- Narrow only: the title begins the scrolling article, so it leaves
-               the fixed bar entirely and scrolls with the text — the same link
-               markup the wide header renders, kept in step with it above. It is
-               a heading for a reader, but not article text for the share:
-               `articleText()` reads the body element, so the title travels
-               once, ahead of the text, exactly as on a wide layout. -->
-          <h2 v-if="props.narrow" class="pane-title">
-            <a
-              v-if="entry.link"
-              class="pane-title-link"
-              :href="entry.link"
-              target="_blank"
-              rel="noopener noreferrer"
-              @click.prevent="emit('openLink', entry.link)"
-              >{{ entry.title }}</a
-            >
-            <template v-else>{{ entry.title }}</template>
-          </h2>
+          <!-- The title is not here on any layout: it belongs to the fixed
+               header above, so the article opens with the cover or with the
+               first paragraph. -->
           <!-- The feed's own picture, when the body carries none. It sits inside
                the scroll port so it scrolls with the text while the fixed
-               chrome — the header on a wide layout, the foot bar on a narrow
-               one — stays put; `alt` names the entry once, the way the
-               collectors' own body image does. -->
+               header above stays put on both layouts; `alt` names the entry
+               once, the way the collectors' own body image does. -->
           <figure v-if="leadCover" class="lead-cover">
             <!-- No referrer, for the same reason as a row's cover: an image
                  CDN that refuses hotlinking answers 403 to this app's own
@@ -463,6 +592,27 @@ defineExpose({ scrollByScreens, articleText });
           </span>
           <span class="pane-swipe-label">{{ swipeHint.label }}</span>
         </div>
+        <!-- Narrow only: the star at the foot of the article, where the thumb
+             already is — the header's star would be the one control a
+             one-handed reader has to shift grip for. Semi-transparent so the
+             text behind it stays readable, with a solid glyph so the state
+             does not. A tap toggles it; a hold opens the action menu. -->
+        <button
+          v-if="props.narrow"
+          type="button"
+          class="icon-toggle star-toggle star-fab"
+          :class="{
+            starred: entry.is_starred,
+            'touch-target': props.touch,
+          }"
+          :aria-label="entry.is_starred ? 'Unstar entry' : 'Star entry'"
+          :title="entry.is_starred ? 'Unstar' : 'Star'"
+          :aria-pressed="entry.is_starred"
+          @pointerdown="fabPointerDown"
+          @click="fabClick"
+        >
+          {{ entry.is_starred ? "★" : "☆" }}
+        </button>
       </div>
     </template>
     <p v-else class="placeholder">Select an entry to read.</p>
@@ -486,30 +636,45 @@ defineExpose({ scrollByScreens, articleText });
   border-bottom: 1px solid #ddd;
   flex-shrink: 0;
 }
-/* Narrow: the header is the foot bar. The title has left it for the scrolling
-   article, so one flex row carries what remains — the return control or unread
-   figure, the feed-and-date line, and the actions — and `order` places it after
-   the body so the bar sits at the foot of the screen. DOM order stays
-   header-first, leaving the wide layout's focus order untouched; the border
-   flips with the position: a rule over the bar, not under it. */
-.narrow-header {
-  order: 2;
-  display: flex;
+/* The one-pane layout: two lines, the title on the first and the meta line
+   with the controls on the second, so the header reads as the block the
+   article is about. `.pane-meta` gives up its box and its children become rows
+   of the header itself; the class is deliberately not `narrow-header`, which
+   names the entry list's bar at the foot of its screen. */
+.pane-header.one-pane {
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.25rem 0.5rem;
   padding: 0.5rem 0.75rem;
-  border-top: 1px solid #ddd;
-  border-bottom: none;
 }
-.narrow-header .pane-meta {
-  flex: 1;
-  min-width: 0;
+.pane-header.one-pane .pane-meta {
+  display: contents;
 }
-.narrow-header .pane-sub {
+/* Order, not source: the header's own order is lead, meta, actions, and the
+   line reads better with the figure or the way back at its end. */
+.pane-header.one-pane .pane-title {
+  order: 1;
+  flex: 1 1 100%;
+  margin: 0;
+}
+.pane-header.one-pane .pane-sub {
+  order: 2;
+  /* Basis 0, not `auto`: flexbox breaks lines on the *hypothetical* size, and
+     this line's content is nowrap — at 320 px its own width alone would exceed
+     the header and push the controls onto a third line. With a zero base it
+     shares the second line whatever it says, and grows into the space the
+     controls leave, ellipsizing there. */
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.pane-header.one-pane .pane-actions {
+  order: 3;
+}
+.pane-header.one-pane .pane-lead {
+  order: 4;
 }
 .pane-meta {
   /* The title and its meta line are the flexible part of the header: whatever
@@ -523,13 +688,6 @@ defineExpose({ scrollByScreens, articleText });
   line-height: 1.3;
   min-width: 0;
   overflow-wrap: anywhere;
-}
-/* Narrow only: the same title rendered inside the article, where it is the
-   article's own heading rather than a line of chrome. Same type size as the
-   header's — the title is the same title — but with a real gap before the
-   cover or the first paragraph. */
-.content > .pane-title {
-  margin: 0 0 0.75rem;
 }
 /* The title is the original-article link, but it is a heading first: no link
    decoration until the pointer or the focus ring is on it. */
@@ -601,6 +759,24 @@ defineExpose({ scrollByScreens, articleText });
 .icon-toggle:focus-visible {
   outline: 2px solid #2d7ff9;
   outline-offset: 1px;
+}
+/* Narrow only: the star over the foot of the article. A translucent scrim so
+   the paragraph behind it stays readable, a solid glyph so the state does not,
+   and a circle because it is one target rather than a row of them. The offset
+   rides above the notice column, which publishes its own height, and the pane
+   is already clear of the system's gesture area by `.layout`'s safe-area
+   padding — adding that inset here would count it twice. */
+.star-fab {
+  position: absolute;
+  right: 0.75rem;
+  bottom: calc(1.5rem + var(--notice-stack-h, 0px));
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.72);
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.2);
+  font-size: 1.2rem;
+  /* A hold must not start a selection of the glyph under it. */
+  -webkit-user-select: none;
+  user-select: none;
 }
 .star-toggle.starred {
   color: #d4a017;

@@ -339,11 +339,11 @@ function chooseRowAction(entry: EntryListItem, index: number, key: string) {
 /**
  * The reading screen's actions, in one sheet.
  *
- * On a narrow viewport the foot bar has room for the star and one control —
- * the title scrolls with the article; on a wide one the same menu is how a
- * touch layout reaches sharing at all. The
- * item list is the same either way — only what is drawn inline differs — because
- * a list that changed shape between layouts would be two menus to keep in step.
+ * On a narrow viewport the header has room for one control — the star is the
+ * floating control at the foot of the article — and on a wide one the same menu
+ * is how a touch layout reaches sharing at all. The item list is the same
+ * either way — only what is drawn inline differs — because a list that changed
+ * shape between layouts would be two menus to keep in step.
  *
  * Share items appear only where the platform can share: an offer the application
  * cannot honour is worse than no offer. The ends of the list keep their items and
@@ -373,6 +373,11 @@ const paneMenuItems = computed<MenuItem[]>(() => {
     label: "Next entry",
     disabled: !hasNextEntry.value,
   });
+  // Last, and never unavailable: the article's own beginning is always there to
+  // return to. It is a scroll rather than an entry action, so it follows the
+  // navigation group instead of joining the entry's state — and unlike the ends
+  // of the list, "already at the top" is not something the reader can see.
+  items.push({ key: "top", label: "Back to top" });
   return items;
 });
 
@@ -420,6 +425,7 @@ function choosePaneMenu(key: string) {
   else if (key === "read") toggleRead();
   else if (key === "previous") stepEntry(-1);
   else if (key === "next") stepEntry(1);
+  else if (key === "top") paneRef.value?.scrollToTop();
 }
 
 /**
@@ -437,13 +443,17 @@ watch(narrow, (isNarrow) => {
 /* --- Foot-bar height for the floating notices ---------------------------- */
 
 /**
- * The bar at the foot of the narrow layout's active screen publishes its own
- * height as `--action-bar-h`, so the notice stack (undo, refresh, sync) can
- * ride above the bar instead of over it. The height is measured rather than
- * assumed: the list's bar wraps to a second row at phone width and its labels
- * change with state ("Mark 12 read" vs "Refreshing…"). The wide layout has no
- * bar: the property is removed and the notices sit exactly where they always
- * did — which is also the fallback when nothing has published yet.
+ * The list's bar at the foot publishes its own height as `--action-bar-h`, so
+ * the notice stack (undo, refresh, sync) can ride above the bar instead of over
+ * it. The height is measured rather than assumed: the bar wraps to a second row
+ * at phone width and its labels change with state ("Mark 12 read" vs
+ * "Refreshing…").
+ *
+ * Only the list publishes. The reading screen has no bar at its foot — its
+ * controls are in a fixed header and its star floats over the article — so while it is
+ * open the property is removed and the notices sit exactly where they always
+ * did, which is also the fallback when nothing has published yet. The wide
+ * layout has no bar either.
  */
 let barObserver: ResizeObserver | null = null;
 
@@ -451,12 +461,10 @@ function syncActionBar() {
   barObserver?.disconnect();
   barObserver = null;
   const root = document.documentElement;
-  const selector = readerOpen.value
-    ? ".pane-header.narrow-header"
-    : ".list-header.narrow-header";
-  const bar = narrow.value
-    ? layoutEl.value?.querySelector<HTMLElement>(selector)
-    : null;
+  const bar =
+    narrow.value && !readerOpen.value
+      ? layoutEl.value?.querySelector<HTMLElement>(".list-header.narrow-header")
+      : null;
   if (!bar) {
     root.style.removeProperty("--action-bar-h");
     return;
@@ -473,12 +481,11 @@ function syncActionBar() {
 }
 
 // Post-flush, so the screen swap has been rendered; nextTick, so the re-render
-// inside that flush has landed and the new bar exists to measure. `selectedEntry`
-// is a source because the reading screen opens before its entry arrives —
-// `selectEntry` fetches the full entry — so the pane's bar appears one turn
-// later than `readerOpen` does.
+// inside that flush has landed and the new bar exists to measure. `readerOpen`
+// is what changes which screen is on, so it is what changes whether anything
+// publishes.
 watch(
-  [narrow, readerOpen, selectedEntry],
+  [narrow, readerOpen],
   () => nextTick(syncActionBar),
   { flush: "post" },
 );
@@ -591,7 +598,7 @@ const viewedCount = computed(() => entries.value.length);
 
 /**
  * Unread entries left in the current selection, for the reading screen's
- * foot bar: what the list behind the screen still holds.
+ * header: what the list behind the screen still holds.
  *
  * Read from the same figures the sidebar badges use, so the number the reader
  * saw before opening an entry is the number the screen reports — an entry that
@@ -2082,11 +2089,14 @@ body {
    rather than to a `touch-target` class. Written once here so a control added
    to a header, a pane, or a dialog cannot quietly end up too small to tap —
    measured on the emulator, the header buttons were 28 CSS px tall. The narrow
-   layout's foot bars are these same header elements, repositioned by CSS, so
-   this rule covers them as well — and it must keep covering the wide layout's
-   headers, where a touch layout (a tablet) still shows them at the top. */
+   layout's list bar is this same header element repositioned by CSS, so this
+   rule covers it as well — and it must keep covering the wide layout's
+   headers, where a touch layout (a tablet) still shows them at the top. The
+   reading screen's star is named outright because it is in no header at all:
+   it floats over the article, where a header selector cannot reach it. */
 :root[data-input="touch"] .list-header button,
 :root[data-input="touch"] .pane-header button,
+:root[data-input="touch"] .star-fab,
 :root[data-input="touch"] .dialog button,
 :root[data-input="touch"] .settings-btn,
 :root[data-input="touch"] .row-menu-trigger,

@@ -211,10 +211,12 @@ describe("touch layout controls", () => {
 
     // Borderless glyphs still need a 44px hit area; the class is what the
     // unscoped touch rule in App.vue keys on, so it can be asserted here. The
-    // read toggle is not drawn on a narrow header — it lives in the menu.
+    // read toggle is not drawn on a narrow header — it lives in the menu — and
+    // the star is the floating control at the foot of the article.
     const star = pane(wrapper).get(".star-toggle");
     const menu = pane(wrapper).get(".menu-toggle");
     expect(star.classes()).toContain("touch-target");
+    expect(star.classes()).toContain("star-fab");
     expect(menu.classes()).toContain("touch-target");
     expect(pane(wrapper).find(".read-toggle").exists()).toBe(false);
 
@@ -234,15 +236,18 @@ describe("touch layout controls", () => {
     expect(sidebar(wrapper).props("narrow")).toBe(false);
   });
 
-  it("marks the narrow reading screen so its header can wrap", async () => {
+  it("marks the narrow reading screen's header as the one-pane layout's", async () => {
     const wrapper = await mountApp();
     await wrapper.get(".entry").trigger("click");
     await flush();
 
     expect(pane(wrapper).props("narrow")).toBe(true);
-    expect(pane(wrapper).get(".pane-header").classes()).toContain(
-      "narrow-header",
-    );
+    // Two lines above the article, not a bar at the foot of it. The class
+    // names the layout on purpose and is not the entry list's `narrow-header`,
+    // which names a bar this screen no longer has.
+    const header = pane(wrapper).get(".pane-header");
+    expect(header.classes()).toContain("one-pane");
+    expect(header.classes()).not.toContain("narrow-header");
   });
 
   it("does not mount the reading screen's back control on the wide layout", async () => {

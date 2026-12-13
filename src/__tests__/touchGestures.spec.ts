@@ -15,6 +15,7 @@ import {
   stubScrollGeometry,
   type InstalledViewport,
 } from "./fakeBackend";
+import { LONG_PRESS_MS } from "../lib/gestures";
 
 const harness = vi.hoisted(() => ({
   backend: {
@@ -530,13 +531,104 @@ describe("reading pane", () => {
     for (const label of ["Open original", "Mark read", "Mark unread"]) {
       expect(text).not.toContain(label);
     }
-    // A narrow header holds two glyphs and nothing else: the star, which is the
-    // one action worth a permanent place, and the control that opens the menu
-    // the rest of them moved to.
+    // A narrow header holds one glyph and nothing else: the control that opens
+    // the menu the rest of the actions moved to. The star is not among them —
+    // it is the floating control at the foot of the article.
     const actions = pane(wrapper).get(".pane-actions");
-    expect(actions.findAll("button").length).toBe(2);
-    expect(actions.findAll(".icon-toggle").length).toBe(2);
+    expect(actions.findAll("button").length).toBe(1);
+    expect(actions.findAll(".icon-toggle").length).toBe(1);
     expect(actions.findAll(".btn").length).toBe(0);
+    expect(pane(wrapper).find(".star-fab").exists()).toBe(true);
+  });
+
+  it("draws the star at the foot of the article, where the thumb is", async () => {
+    const wrapper = await mountApp();
+    await openRow(wrapper, 1);
+
+    const fab = pane(wrapper).get(".star-fab");
+    // The same star the header used to draw: same accessible name, same
+    // pressed state — only its place has changed.
+    expect(fab.attributes("aria-label")).toBe("Star entry");
+    expect(fab.attributes("aria-pressed")).toBe("false");
+    expect(pane(wrapper).find(".pane-header .star-toggle").exists()).toBe(false);
+    // It belongs to the screen rather than to the article, so it cannot scroll
+    // away with the text.
+    expect(fab.element.closest("article")).toBeNull();
+
+    await fab.trigger("click");
+    await flush();
+
+    expect(pane(wrapper).get(".star-fab").attributes("aria-pressed")).toBe(
+      "true",
+    );
+    expect(
+      backend.entries.find((e) => e.id === openEntryId(wrapper))?.is_starred,
+    ).toBe(true);
+  });
+
+  it("keeps the star in the header where the layout is wide", async () => {
+    viewport.set({ narrow: false, coarseNarrow: false, coarse: false });
+    const wrapper = await mountApp();
+    await openRow(wrapper, 1);
+
+    expect(pane(wrapper).find(".star-fab").exists()).toBe(false);
+    expect(
+      pane(wrapper).get(".pane-header .star-toggle").attributes("aria-label"),
+    ).toBe("Star entry");
+  });
+
+  it("opens the menu on a hold and stars on the tap that follows", async () => {
+    const wrapper = await mountApp();
+    await openRow(wrapper, 1);
+    const openId = openEntryId(wrapper);
+
+    vi.useFakeTimers();
+    press(pane(wrapper).get(".star-fab").element, "pointerdown", 300, 600);
+    vi.advanceTimersByTime(LONG_PRESS_MS + 1);
+    await nextTick();
+    vi.useRealTimers();
+
+    // The hold opened the menu and starred nothing.
+    expect(wrapper.findComponent(TouchMenu).exists()).toBe(true);
+    expect(backend.entries.find((e) => e.id === openId)?.is_starred).toBe(
+      false,
+    );
+
+    // By the time the release's click is dispatched the sheet has appeared
+    // under the finger, so the click lands on the sheet — measured on the
+    // device, at this control's bottom-right position, on its Cancel button.
+    // Swallowed: the menu the hold just opened must not dismiss itself, and
+    // the entry must not star.
+    press(window, "pointerup", 300, 600);
+    const releaseClick = wrapper
+      .findComponent(TouchMenu)
+      .find(".touch-menu-cancel")
+      .element as HTMLButtonElement;
+    releaseClick.click();
+    await flush();
+
+    expect(wrapper.findComponent(TouchMenu).exists()).toBe(true);
+    expect(backend.entries.find((e) => e.id === openId)?.is_starred).toBe(
+      false,
+    );
+
+    // A deliberate tap presses first, which ends the hold's claim: the next
+    // click is an ordinary one and the sheet dismisses.
+    const cancel = wrapper.findComponent(TouchMenu).find(".touch-menu-cancel");
+    press(cancel.element, "pointerdown", 200, 700);
+    (cancel.element as HTMLButtonElement).click();
+    await flush();
+
+    expect(wrapper.findComponent(TouchMenu).exists()).toBe(false);
+
+    // And the control itself is re-armed: an ordinary tap stars.
+    press(pane(wrapper).get(".star-fab").element, "pointerdown", 300, 600);
+    press(window, "pointerup", 300, 600);
+    await nextTick();
+    await pane(wrapper).get(".star-fab").trigger("click");
+    await flush();
+
+    expect(backend.entries.find((e) => e.id === openId)?.is_starred).toBe(true);
   });
 
   it("still stars an entry whose row is no longer loaded", async () => {
@@ -786,6 +878,51 @@ describe("reading pane", () => {
     expect(wrapper.findComponent(TouchMenu).exists()).toBe(false);
   });
 
+  it("returns the article to its beginning from the menu", async () => {
+    const wrapper = await mountApp();
+    await openRow(wrapper, 1);
+    const openId = openEntryId(wrapper);
+
+    // jsdom scrolls nothing, so the port's position is a value the test gives
+    // it — the way the keyboard's page-up tests do.
+    const content = wrapper.get(".content").element;
+    Object.defineProperty(content, "scrollTop", {
+      value: 400,
+      writable: true,
+      configurable: true,
+    });
+
+    await openPaneMenu(wrapper);
+    await menuItem(wrapper, "Back to top").trigger("click");
+    await flush();
+
+    expect(content.scrollTop).toBe(0);
+    // A scroll, not an action: the entry, its read state, and its star stand.
+    expect(openEntryId(wrapper)).toBe(openId);
+    expect(wrapper.findComponent(TouchMenu).exists()).toBe(false);
+    expect((pane(wrapper).props("entry") as { is_read: boolean }).is_read).toBe(
+      true,
+    );
+    expect(
+      (pane(wrapper).props("entry") as { is_starred: boolean }).is_starred,
+    ).toBe(false);
+  });
+
+  it("offers the same menu on a wide layout, star in the header", async () => {
+    viewport.set({ narrow: false, coarseNarrow: false, coarse: false });
+    const wrapper = await mountApp();
+    await openRow(wrapper, 1);
+
+    await openPaneMenu(wrapper);
+    // The item list is one list for both layouts, so the scroll action is here
+    // too — and the wide header still draws the star inline beside the control
+    // that opens this menu.
+    expect(menuItem(wrapper, "Back to top").exists()).toBe(true);
+    expect(wrapper.findComponent(TouchMenu).exists()).toBe(true);
+    expect(pane(wrapper).find(".pane-header .star-toggle").exists()).toBe(true);
+    expect(pane(wrapper).find(".read-toggle").exists()).toBe(true);
+  });
+
   it("keeps the step controls on a wide touch layout", async () => {
     viewport.set({ narrow: false, coarseNarrow: false, coarse: true });
     const wrapper = await mountApp();
@@ -832,6 +969,7 @@ describe("reading pane", () => {
         "Mark entry unread",
         "Previous entry",
         "Next entry",
+        "Back to top",
       ]);
       // The sheet names the entry it acts on and says which menu it is.
       expect(wrapper.get(".touch-menu").attributes("aria-label")).toBe(
@@ -924,6 +1062,7 @@ describe("reading pane", () => {
         "Mark entry unread",
         "Previous entry",
         "Next entry",
+        "Back to top",
       ]);
     });
   });

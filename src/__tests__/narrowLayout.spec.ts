@@ -7,6 +7,7 @@ import ReadingPane from "../components/ReadingPane.vue";
 import Sidebar from "../components/Sidebar.vue";
 import TouchMenu from "../components/TouchMenu.vue";
 import type { Entry } from "../api";
+import { NOTICE_LINGER_MS } from "../lib/notice";
 import {
   FakeBackend,
   FakeIntersectionObserver,
@@ -99,6 +100,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  vi.useRealTimers();
   delete document.documentElement.dataset.layout;
   delete document.documentElement.dataset.input;
 });
@@ -551,23 +553,26 @@ describe("reading screen header slot", () => {
 });
 
 /**
- * On a narrow layout the reading screen has no fixed header: the title is the
- * first thing in the scrolling article, and the meta line plus the controls
- * form the bar at the foot of the screen. jsdom sees structure, not CSS — the
- * bar's placement (`order`) is measured on the emulator — so these assert what
- * belongs where in the DOM: one title, in the article; the controls, in the
- * bar; the wide header, untouched.
+ * On a narrow layout the reading screen's chrome is a fixed header: the title
+ * on its first line, the meta line with the menu control and the figure that
+ * says how to get back on the second, and the star as the floating control at
+ * the foot of the article. jsdom sees structure, not CSS — where the header
+ * sits and where the control sits are measured on the emulator — so these
+ * assert what belongs where in the DOM: one title, in the header; the star, at
+ * the foot; the wide header, untouched.
  */
-describe("reading screen foot bar", () => {
-  it("renders the title once, as the first element of the scrolling article", async () => {
+describe("reading screen header", () => {
+  it("renders the title once, in the fixed header", async () => {
     const wrapper = await mountApp();
     await wrapper.get(".entry").trigger("click");
     await flush();
 
     const titles = pane(wrapper).findAll(".pane-title");
     expect(titles).toHaveLength(1);
-    expect(titles[0].element.closest("article.content")).not.toBeNull();
-    expect(pane(wrapper).find(".pane-header .pane-title").exists()).toBe(false);
+    expect(titles[0].element.closest(".pane-header")).not.toBeNull();
+    expect(pane(wrapper).find("article.content .pane-title").exists()).toBe(
+      false,
+    );
   });
 
   it("keeps the title in the header on a wide layout", async () => {
@@ -588,24 +593,26 @@ describe("reading screen foot bar", () => {
     expect(pane(wrapper).find(".pane-header .read-toggle").exists()).toBe(true);
   });
 
-  it("carries the meta line and the controls in the bar", async () => {
+  it("carries the meta line and the controls in the header", async () => {
     const wrapper = await mountApp();
     await wrapper.get(".entry").trigger("click");
     await flush();
 
-    const bar = pane(wrapper).get(".pane-header");
-    expect(bar.classes()).toContain("narrow-header");
+    const header = pane(wrapper).get(".pane-header");
+    expect(header.classes()).toContain("one-pane");
     // The second line's contents, all of it: feed and date…
-    expect(bar.get(".pane-sub").text()).toContain("Feed");
-    // …the star and the action menu (the read toggle and the steps stay in
-    // the menu on narrow, exactly as before the move).
-    expect(bar.find(".star-toggle").exists()).toBe(true);
-    expect(bar.find(".menu-toggle").exists()).toBe(true);
-    // And no title: the bar holds only the meta line and the controls.
-    expect(bar.find(".pane-title").exists()).toBe(false);
+    expect(header.get(".pane-sub").text()).toContain("Feed");
+    // …the control that opens the menu (the read toggle and the steps stay in
+    // the menu on narrow), and the title the header is about.
+    expect(header.find(".menu-toggle").exists()).toBe(true);
+    expect(header.find(".pane-title").exists()).toBe(true);
+    // The star is not here: it is the floating control at the foot of the
+    // article, where a thumb already is.
+    expect(header.find(".star-toggle").exists()).toBe(false);
+    expect(pane(wrapper).find(".star-fab").exists()).toBe(true);
   });
 
-  it("opens the original article from the title in the article", async () => {
+  it("opens the original article from the title in the header", async () => {
     const wrapper = await mountApp();
     await wrapper.get(".entry").trigger("click");
     await flush();
@@ -620,13 +627,14 @@ describe("reading screen foot bar", () => {
 });
 
 /**
- * The floating notices (undo, refresh, sync) must ride above the narrow
- * layout's foot bar, not over it: the active bar publishes its height as
- * `--action-bar-h` on the document, and the stack's offset reads that custom
- * property — falling back to 0, its original offset, where there is no bar.
- * jsdom measures no layout and never injects the stylesheet, so what belongs
- * here is the published property; the stack's position above the bar is
- * measured on the emulator.
+ * The floating notices (undo, refresh, sync) must ride above whatever is at the
+ * foot of the screen: the list's bar publishes its height as `--action-bar-h`
+ * on the document, and the stack's offset reads that custom property — falling
+ * back to 0, its original offset, where there is no bar. The reading screen has
+ * no bar at all, so it publishes nothing and the stack sits at that original
+ * offset, above which the star control rides on its own property. jsdom
+ * measures no layout and never injects the stylesheet, so what belongs here is
+ * the published property; the positions are measured on the emulator.
  */
 describe("foot bar height for the floating notices", () => {
   class FakeResizeObserver {
@@ -644,12 +652,14 @@ describe("foot bar height for the floating notices", () => {
     trigger() {
       this.callback([], this as unknown as ResizeObserver);
     }
-    static last(): FakeResizeObserver {
-      const instances = FakeResizeObserver.instances;
-      const instance = instances[instances.length - 1];
-      expect(instance, "an observer was created for the active bar").toBeTruthy();
-      return instance!;
-    }
+  }
+
+  /** The observer watching a given element, if any. The notice stack observes
+   *  itself as well, so "the last one created" is no way to find a bar. */
+  function observerFor(target: Element): FakeResizeObserver | undefined {
+    return FakeResizeObserver.instances.find(
+      (instance) => instance.target === target,
+    );
   }
 
   beforeEach(() => {
@@ -663,7 +673,9 @@ describe("foot bar height for the floating notices", () => {
       value: height,
       configurable: true,
     });
-    FakeResizeObserver.last().trigger();
+    const observer = observerFor(bar.element);
+    expect(observer, "an observer watches that bar").toBeTruthy();
+    observer!.trigger();
     return document.documentElement.style.getPropertyValue("--action-bar-h");
   }
 
@@ -672,22 +684,28 @@ describe("foot bar height for the floating notices", () => {
     await flush();
 
     expect(publishHeight(wrapper.get(".list-header"), 96)).toBe("96px");
-    expect(FakeResizeObserver.last().target).toBe(
-      wrapper.get(".list-header").element,
-    );
+    expect(observerFor(wrapper.get(".list-header").element)).toBeDefined();
   });
 
-  it("switches to the reading screen's bar when an entry opens", async () => {
+  it("publishes nothing while the reading screen is open", async () => {
     const wrapper = await mountApp();
     await flush();
     await wrapper.get(".entry").trigger("click");
     await flush();
 
-    // A new screen, a new bar: the observer now watches the pane's.
-    expect(publishHeight(pane(wrapper).get(".pane-header"), 60)).toBe("60px");
-    expect(FakeResizeObserver.last().target).toBe(
-      pane(wrapper).get(".pane-header").element,
-    );
+    // The reading screen has no bar: the property is dropped rather than
+    // repointed at the header, and no observer watches one.
+    expect(
+      document.documentElement.style.getPropertyValue("--action-bar-h"),
+    ).toBe("");
+    expect(
+      observerFor(pane(wrapper).get(".pane-header").element),
+    ).toBeUndefined();
+
+    // Leaving it starts the list publishing again.
+    pane(wrapper).vm.$emit("close");
+    await flush();
+    expect(publishHeight(wrapper.get(".list-header"), 96)).toBe("96px");
   });
 
   it("publishes nothing on a wide layout, leaving the original offset", async () => {
@@ -695,16 +713,64 @@ describe("foot bar height for the floating notices", () => {
     const wrapper = await mountApp();
     await flush();
 
-    // No bar, no property: the stack's own fallback (0) is today's offset.
+    // No bar, so nothing watches one — the notice stack watches itself.
     expect(
       document.documentElement.style.getPropertyValue("--action-bar-h"),
     ).toBe("");
-    expect(FakeResizeObserver.instances).toHaveLength(0);
+    expect(observerFor(wrapper.get(".list-header").element)).toBeUndefined();
 
     // And returning to a phone starts publishing again.
     phone();
     await flush();
     expect(publishHeight(wrapper.get(".list-header"), 96)).toBe("96px");
+  });
+});
+
+/**
+ * The reading screen's floating star rides above the notice column, so the
+ * column publishes its own height while it holds a report and publishes
+ * nothing when it is empty — the star's offset reads that property and falls
+ * back to its resting value without one. jsdom lays out nothing, so the height
+ * is a value the test gives the element; what belongs here is that the property
+ * follows it. The positions are measured on the emulator.
+ */
+describe("notice height for the floating star", () => {
+  it("publishes while it holds a report and drops when it is empty", async () => {
+    // Fake timers from the start: the undo offer arms its window when it is
+    // mounted, so a clock installed afterwards would control nothing.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+
+    const wrapper = await mountApp();
+    await flush();
+
+    const stack = wrapper.get(".notice-stack").element;
+    // Nothing reported yet: no height at all, so the star keeps the offset it
+    // rests at.
+    expect(
+      document.documentElement.style.getPropertyValue("--notice-stack-h"),
+    ).toBe("");
+
+    Object.defineProperty(stack, "offsetHeight", {
+      value: 56,
+      configurable: true,
+    });
+
+    // A batch mark is a report: the undo offer gives the column a height.
+    await wrapper.get(".mark-rendered").trigger("click");
+    await flush();
+    expect(
+      document.documentElement.style.getPropertyValue("--notice-stack-h"),
+    ).toBe("56px");
+
+    // The offer withdraws on its own. The column empties, the property goes
+    // with it, and the star drops back down.
+    vi.advanceTimersByTime(NOTICE_LINGER_MS + 1);
+    await flush();
+    expect(
+      document.documentElement.style.getPropertyValue("--notice-stack-h"),
+    ).toBe("");
+
+    vi.useRealTimers();
   });
 });
 

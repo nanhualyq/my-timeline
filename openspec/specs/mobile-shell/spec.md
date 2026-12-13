@@ -105,9 +105,9 @@ On a narrow viewport the sidebar SHALL be reachable from a control that is alway
 - **WHEN** the drawer is open and the reader taps the backdrop
 - **THEN** the drawer closes and the current selection is unchanged
 
-### Requirement: The reading pane is a separate screen on narrow viewports
+### Requirement: The reading screen is a separate screen on narrow viewports
 
-On a narrow viewport, selecting an entry SHALL replace the entry list with the reading screen for that entry, and whenever the entry list becomes visible again while an entry is open — the reader returning from the reading screen by any of the routes the platform offers, or the viewport widening back to the three-column layout — the list SHALL show the entry that is open as the selected row and bring it into view if it is outside the visible rows. When the row is already within the visible rows, the list's own scroll position SHALL be left as it was. Marking an entry read on opening it SHALL behave as it does on desktop. The reading screen SHALL show no fixed header of its own: the entry's title SHALL open the scrolling article, and the controls and figures the header used to hold SHALL sit in a bar fixed at the foot of the screen — the entry's star and action-menu control, the feed title and publication time, and the return control or unread figure. The entry's title SHALL remain the link to the original article. It SHALL NOT place its actions in a further row of text-labelled buttons.
+On a narrow viewport, selecting an entry SHALL replace the entry list with the reading screen for that entry, and whenever the entry list becomes visible again while an entry is open — the reader returning from the reading screen by any of the routes the platform offers, or the viewport widening back to the three-column layout — the list SHALL show the entry that is open as the selected row and bring it into view if it is outside the visible rows. When the row is already within the visible rows, the list's own scroll position SHALL be left as it was. Marking an entry read on opening it SHALL behave as it does on desktop. The reading screen SHALL show a fixed header of its own: the entry's title SHALL open that header as the link to the original article, and the feed title and publication time, the action-menu control, and the return control or unread figure SHALL sit with it; the entry's star SHALL sit in the floating control at the foot of the reading screen instead. The header SHALL stay in place while the article scrolls beneath it. It SHALL NOT place its actions in a further row of text-labelled buttons.
 
 #### Scenario: Opening an entry
 
@@ -137,50 +137,94 @@ On a narrow viewport, selecting an entry SHALL replace the entry list with the r
 #### Scenario: The reading screen has its own actions
 
 - **WHEN** the reading screen is shown
-- **THEN** it offers the entry's star in the bottom bar, the rest of its actions through the bottom bar's menu control, and the link to the original article through the entry's title, and it offers a control that returns to the list only where the platform provides no back action of its own
+- **THEN** it offers the entry's star through the floating control at the foot of the screen, the rest of its actions through the header's menu control, and the link to the original article through the entry's title in the header, and it offers a control that returns to the list only where the platform provides no back action of its own
 
 #### Scenario: The actions do not cost a row
 
 - **WHEN** the reading screen is shown on a narrow viewport
-- **THEN** the entry's title opens the scrolling article with no fixed header above it, the feed title and publication time, the star, and the menu control occupy the bar fixed at the foot of the screen without a further row of text buttons, and the article fills the space above that bar
+- **THEN** its chrome is the fixed header — the title on the first line, the feed with the publication time, the menu control, and the return control or unread figure on the second — plus the floating star control over the article's foot, no action is placed in a further row of text-labelled buttons, and the article fills the space between them
 
-#### Scenario: The title scrolls with the article
+#### Scenario: The title stays with the header
 
 - **WHEN** the reader scrolls the open article on a narrow viewport
-- **THEN** the title scrolls away with the article while the bottom bar stays fixed at the foot of the screen
+- **THEN** the header and the title it holds stay in place above the article while the article scrolls, and the title does not leave the screen
 
 #### Scenario: Every action is still reachable
 
 - **WHEN** the reader is inside an article on a touch device and wants to star it, mark it read or unread, move to another entry, or open the original article
 - **THEN** all of them remain available on the reading screen, each with a target of at least 44 by 44 CSS pixels
 
+### Requirement: The reading screen's star sits at the foot of the screen
+
+On a narrow viewport the reading screen SHALL offer the entry's star as a persistent control drawn over the foot of the article rather than in the header. It SHALL show the entry's current star state, SHALL toggle that star when activated without scrolling or navigating the article, SHALL present a target of at least 44 by 44 CSS pixels on a touch layout, and SHALL stay legible over the article's content. Holding it SHALL open the reading screen's action menu and SHALL NOT change the star. It SHALL be drawn only on a narrow viewport, where the header holds no star, and SHALL NOT appear on a wide layout. It SHALL sit clear of the system's navigation gesture area and of any report the application shows at the foot of the screen.
+
+#### Scenario: Starring from the foot of the article
+
+- **WHEN** the reader activates the floating star control on a narrow reading screen
+- **THEN** the open entry becomes starred, the control shows the starred state, and the article neither scrolls nor navigates
+
+#### Scenario: Unstarring the same way
+
+- **WHEN** the reader activates the floating star control while the open entry is starred
+- **THEN** the entry is no longer starred and the control shows the unstarred state
+
+#### Scenario: Holding the control opens the menu without starring
+
+- **WHEN** the reader holds the floating star control past the hold threshold
+- **THEN** the reading screen's action menu opens, the entry's star is unchanged, and releasing the press afterwards changes nothing
+
+#### Scenario: The header keeps a visible route to the same menu
+
+- **WHEN** the reader wants the reading screen's actions without holding any control
+- **THEN** the action-menu control in the header opens the same menu
+
+#### Scenario: A report at the foot does not cover the control
+
+- **WHEN** a refresh or sync report is shown at the foot of the screen while the reading screen is open
+- **THEN** the floating star control remains visible and tappable, with the report stacked below it rather than over it
+
+#### Scenario: The wide layout keeps its star in the header
+
+- **WHEN** the reading pane is displayed on a wide layout
+- **THEN** no floating star control is drawn, and the header's star toggles the entry as it does today
+
+#### Scenario: Clear of the system's gesture area
+
+- **WHEN** the reading screen is shown on a device with a gesture navigation area
+- **THEN** the floating star control sits above that area and is tappable there
+
 ### Requirement: The reading pane's actions live in one menu
 
-On every layout, the reading pane SHALL show the entry's star as an inline icon control and SHALL offer its remaining actions through a single control that opens the application's action menu — beside the star in the header on a wide layout, and beside the star in the bottom bar on a narrow one. The menu SHALL carry the entry's read toggle, the previous and next entry, and — where the platform offers a sharing interface — the entry's two share actions. Actions that cannot be performed at the moment, such as moving past either end of the list, SHALL be present but unavailable rather than silently missing.
+On every layout, the reading pane SHALL show the entry's star as an icon control of its own — in the header on a wide layout, in the floating control at the foot of the reading screen on a narrow one — and SHALL offer its remaining actions through a single control that opens the application's action menu. The menu SHALL carry the entry's read toggle, the previous and next entry, an action that returns the article to its beginning, and — where the platform offers a sharing interface — the entry's two share actions. Actions that cannot be performed at the moment, such as moving past either end of the list, SHALL be present but unavailable rather than silently missing.
 
-On a narrow viewport the read toggle and the previous/next steps SHALL NOT also be drawn inline: the menu is where they are. On a wide viewport they MAY remain inline as shortcuts, and the menu SHALL offer the same items regardless.
+On a narrow viewport the read toggle and the previous/next steps SHALL NOT also be drawn inline: the menu is where they are. On a wide viewport they MAY remain inline as shortcuts, and the menu SHALL offer the same items regardless. The menu SHALL be reachable on every layout from its control in the header, which requires no gesture, and on a narrow viewport also from the floating star control when it is held; both routes SHALL open the same menu with the same items.
 
 The control that opens the menu SHALL carry an accessible name, SHALL present a target of at least 44 by 44 CSS pixels on a touch layout, and every item in the menu SHALL present the same minimum. Opening the menu SHALL change nothing about the entry; dismissing it SHALL change nothing either.
 
 #### Scenario: The star stays inline
 
 - **WHEN** the reading screen is shown
-- **THEN** the entry's star is a control shown next to the action-menu control — in the header on a wide layout, in the bottom bar on a narrow one — and not an item in the menu
+- **THEN** the entry's star is a control of its own — in the header on a wide layout, in the floating control at the foot of the reading screen on a narrow one — and not an item in the menu
 
 #### Scenario: The menu holds the rest
 
 - **WHEN** the reader opens the action-menu control
-- **THEN** the menu offers the entry's read toggle, the previous entry, the next entry, and the share actions where the platform can share
+- **THEN** the menu offers the entry's read toggle, the previous entry, the next entry, the action that returns the article to its beginning, and the share actions where the platform can share
 
 #### Scenario: The ends of the list
 
 - **WHEN** the open entry is the first or last of the list and the menu is opened
 - **THEN** the action for the missing direction is shown as unavailable, and choosing it does nothing
 
+#### Scenario: Returning to the beginning of the article
+
+- **WHEN** the reader has scrolled into an article and chooses the action that returns to its beginning
+- **THEN** the article is scrolled back to its first element, and the entry, its star, and its read state are unchanged
+
 #### Scenario: A narrow header keeps two lines
 
 - **WHEN** the reading screen is shown on a narrow viewport
-- **THEN** its chrome stays at most two lines — the title opening the scrolling article, and a bar fixed at the foot of the screen carrying the feed with the publication time beside the star and the menu control — and the article fills the space between them
+- **THEN** its chrome stays at most two lines — the title on the header's first line, and the feed with the publication time beside the menu control and the return control or unread figure on the second — with the star in the floating control over the article's foot
 
 #### Scenario: A wide layout keeps its shortcuts
 
@@ -304,7 +348,7 @@ On a touch layout, every interactive control in the entry list, reading screen, 
 
 #### Scenario: Row controls meet the minimum
 
-- **WHEN** a touch layout renders the entry list's controls and the reading screen's controls — in the header on a wide layout, in the bottom bar on a narrow one
+- **WHEN** a touch layout renders the entry list's controls and the reading screen's controls — in the header on a wide layout, and on a narrow one in the header and in the floating star control
 - **THEN** each control's tappable area is at least 44 by 44 CSS pixels
 
 #### Scenario: The row's own targets meet the minimum
@@ -338,22 +382,23 @@ On a narrow viewport, the settings, feed-edit, folder, and confirmation dialogs 
 
 ### Requirement: Content respects system insets
 
-On Android, the narrow layout SHALL keep its topmost and bottommost content clear of the status bar, the navigation gesture area, and the on-screen keyboard, so that the entry list's first rows, the reading screen's title, the fixed bottom bars, and focused inputs are not obscured.
+On Android, the narrow layout SHALL keep its topmost and bottommost content clear of the status bar, the navigation gesture area, and the on-screen keyboard, so that the entry list's first rows, the reading screen's header and title, the entry list's bottom bar, the reading screen's floating star control, and focused inputs are not obscured.
 
 #### Scenario: Header below the status bar
 
 - **WHEN** the application is shown on a device with a status bar
-- **THEN** the narrow layout's topmost content — the entry list's first row and the reading screen's title — is fully visible below it
+- **THEN** the narrow layout's topmost content — the entry list's first row and the reading screen's title in its header — is fully visible below it
 
 #### Scenario: Bottom bars clear of the navigation area
 
 - **WHEN** the application is shown on a device with a gesture navigation area
-- **THEN** the entry list's bottom bar and the reading screen's bottom bar are fully visible, and every control in them is tappable above that area
+- **THEN** the entry list's bottom bar and the reading screen's floating star control are fully visible, and every control in them is tappable above that area
 
 #### Scenario: Inputs stay visible while typing
 
 - **WHEN** the reader focuses the add-feed field and the on-screen keyboard appears
 - **THEN** the field and the action that submits it remain visible above the keyboard
+
 ### Requirement: Refreshing is available on resume
 
 On a narrow viewport the application SHALL keep the existing manual refresh actions reachable, and a refresh activated that way SHALL NOT block interaction while it runs. Returning to the foreground SHALL NOT start a refresh of its own: the feeds of the current selection are fetched by the reader's own action, or by the automatic check one timer period later, whichever comes first. A refresh that fails SHALL be reported as it is everywhere else, leaving the list usable.
