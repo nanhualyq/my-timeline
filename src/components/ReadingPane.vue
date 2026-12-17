@@ -675,9 +675,20 @@ defineExpose({ scrollByScreens, scrollToTop, articleText, focusGalleryImage });
           @pointerdown="onArticlePointerDown"
           @click="onArticleClick"
         >
-          <!-- The title is not here on any layout: it belongs to the fixed
-               header above, so the article opens with the cover or with the
-               first paragraph. -->
+          <!-- The translation, at the head of the article it belongs to. The
+               fixed header above keeps the publisher's title — it is the link
+               to the publisher's page — so this is where the pair lives: what
+               the model produced, and beneath it in grey what the publisher
+               wrote, close enough to compare. Not drawn at all when there is
+               no translation, so an untranslated entry opens exactly as it
+               always did. -->
+          <div v-if="entry.title_zh" class="content-translation">
+            <p class="content-translation-title">{{ entry.title_zh }}</p>
+            <p class="content-translation-excerpt">
+              {{ entry.excerpt_zh ?? entry.excerpt }}
+            </p>
+            <p class="content-translation-original">{{ entry.excerpt }}</p>
+          </div>
           <!-- The feed's own picture, when the body carries none. It sits inside
                the scroll port so it scrolls with the text while the fixed
                header above stays put on both layouts; `alt` names the entry
@@ -758,8 +769,7 @@ defineExpose({ scrollByScreens, scrollToTop, articleText, focusGalleryImage });
    with the controls on the second, so the header reads as the block the
    article is about. `.pane-meta` gives up its box and its children become rows
    of the header itself; the class is deliberately not `narrow-header`, which
-   names the entry list's bar at the foot of its screen. */
-.pane-header.one-pane {
+   names the entry list's bar at the foot of its screen. */.pane-header.one-pane {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.25rem 0.5rem;
@@ -818,6 +828,40 @@ defineExpose({ scrollByScreens, scrollToTop, articleText, focusGalleryImage });
   outline-offset: 2px;
   border-radius: 2px;
   text-decoration: underline;
+}
+/* The translation at the head of the article. The fixed header above keeps
+   the publisher's title — it is the link to the publisher's page — so this
+   block is where the pair lives: what the model produced, and beneath it in
+   grey what the publisher wrote, close enough to compare line by line. It
+   scrolls with the article rather than sitting in the header, and it is not
+   drawn at all when there is no translation, so an untranslated entry opens
+   exactly as it always did. */
+.content-translation {
+  margin: 0 0 1rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid #e5e5e5;
+}
+.content-translation-title {
+  margin: 0 0 0.35rem;
+  font-size: 1.1rem;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.content-translation-excerpt {
+  margin: 0;
+  font-size: 0.92rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.content-translation-original {
+  display: block;
+  margin-top: 0.35rem;
+  color: #888;
+  font-size: 0.78rem;
+  font-weight: 400;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 .pane-sub {
   margin: 0;

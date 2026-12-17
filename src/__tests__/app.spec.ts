@@ -1546,6 +1546,155 @@ describe("an automatic run and the loaded rows", () => {
   });
 });
 
+/* --- Reloading a list the reader is not at the top of -------------------- */
+
+describe("a refresh away from the top of the list", () => {
+  /** One stored entry newer than everything the seeded library holds. */
+  function newerEntry(id: number): StoredEntry {
+    return {
+      id,
+      feed_id: 1,
+      title: `Entry ${id}`,
+      link: `https://example.test/${id}`,
+      content_html: `<p>Body ${id}</p>`,
+      excerpt: `Body ${id}`,
+      image_url: null,
+      published_at: "2026-01-01T03:00:00+00:00",
+      sort_key: "2026-01-01T03:00:00+00:00",
+      is_read: false,
+      is_starred: false,
+    };
+  }
+
+  /** Put the list where a reader who has paged down would be, and report the
+   *  scroll the browser would report. jsdom lays nothing out, so the position
+   *  is set on the scroll port itself and the scroll event that follows is
+   *  the one it would fire. */
+  async function scrollListTo(wrapper: VueWrapper, top: number): Promise<void> {
+    const box = wrapper.get(".entries").element;
+    Object.defineProperty(box, "scrollTop", {
+      configurable: true,
+      get: () => top,
+    });
+    box.dispatchEvent(new Event("scroll"));
+    await flush();
+  }
+
+  it("keeps the loaded window when an entry arrives above it", async () => {
+    const wrapper = await mountApp({ entries: 120, feeds: 1, view: "all" });
+    const loaded = rows(wrapper).map((r) => r.id);
+    expect(loaded).toHaveLength(50);
+
+    await scrollListTo(wrapper, 500);
+    backend.entries.push(newerEntry(121));
+
+    list(wrapper).vm.$emit("refreshAll");
+    await flush();
+
+    expect(
+      rows(wrapper).map((r) => r.id),
+      "nothing is inserted above what is being read, and nothing drops off the end",
+    ).toEqual(loaded);
+    expect(
+      backend.countCalls("list_window"),
+      "re-read from the window's own first row, not from the newest entry",
+    ).toBe(1);
+  });
+
+  it("loads what arrived once the reader is back at the top", async () => {
+    const wrapper = await mountApp({ entries: 120, feeds: 1, view: "all" });
+    const loaded = rows(wrapper).map((r) => r.id);
+
+    await scrollListTo(wrapper, 500);
+    backend.entries.push(newerEntry(121));
+    list(wrapper).vm.$emit("refreshAll");
+    await flush();
+    expect(rows(wrapper).map((r) => r.id)).toEqual(loaded);
+
+    // The reader scrolls back up: this is the moment the entry stored while
+    // they were deep can be shown, and it must be shown, not stranded.
+    await scrollListTo(wrapper, 0);
+
+    expect(rows(wrapper).map((r) => r.id)).toEqual([121, ...loaded]);
+    expect(list(wrapper).props("hasMore")).toBe(true);
+  });
+
+  it("still shows what arrived when the reader refreshes at the top", async () => {
+    const wrapper = await mountApp({ entries: 120, feeds: 1, view: "all" });
+    backend.entries.push(newerEntry(121));
+
+    list(wrapper).vm.$emit("refreshAll");
+    await flush();
+
+    expect(
+      rows(wrapper).map((r) => r.id),
+      "at the top of the list, a refresh is the reader asking for what arrived",
+    ).toEqual(Array.from({ length: 50 }, (_, i) => 121 - i));
+    expect(backend.countCalls("list_window")).toBe(0);
+  });
+
+  it("loads arrivals that span more than one batch when the reader returns", async () => {
+    const wrapper = await mountApp({ entries: 120, feeds: 1, view: "all" });
+    const loaded = rows(wrapper).map((r) => r.id);
+
+    await scrollListTo(wrapper, 500);
+    // Sixty arrivals: more than one batch, so stopping after the first would
+    // leave a hole between them and the window.
+    for (let id = 121; id <= 180; id++) backend.entries.push(newerEntry(id));
+    list(wrapper).vm.$emit("refreshAll");
+    await flush();
+    expect(rows(wrapper).map((r) => r.id)).toEqual(loaded);
+
+    await scrollListTo(wrapper, 0);
+
+    const ids = rows(wrapper).map((r) => r.id);
+    expect(ids).toHaveLength(110);
+    expect(ids.slice(0, 60), "newest first, in order").toEqual(
+      Array.from({ length: 60 }, (_, i) => 180 - i),
+    );
+    expect(ids.slice(60), "straight into the window, no gap").toEqual(loaded);
+  });
+
+  it("moves nothing when the reader returns to the top with nothing newer", async () => {
+    const wrapper = await mountApp({ entries: 120, feeds: 1, view: "all" });
+    const loaded = rows(wrapper).map((r) => r.id);
+    expect(loaded).toHaveLength(50);
+
+    await scrollListTo(wrapper, 500);
+    list(wrapper).vm.$emit("refreshAll");
+    await flush();
+    expect(rows(wrapper).map((r) => r.id)).toEqual(loaded);
+
+    // Every response carries one row beyond the page as its `hasMore` probe:
+    // that row sits directly below the window, and must not be read as one
+    // that arrived above it.
+    await scrollListTo(wrapper, 0);
+
+    expect(rows(wrapper).map((r) => r.id)).toEqual(loaded);
+  });
+
+  it("re-applies the view's filter to a window re-read deep in the list", async () => {
+    const wrapper = await mountApp({ entries: 120, feeds: 1 });
+    const loaded = rows(wrapper).map((r) => r.id);
+    expect(loaded, "the unread view is what opens").toHaveLength(50);
+
+    await scrollListTo(wrapper, 500);
+    backend.entries.push(newerEntry(121));
+    // The reader reads the row the window starts at while they are deep in
+    // the list: it no longer belongs to this view.
+    backend.entries.find((e) => e.id === loaded[0])!.is_read = true;
+
+    list(wrapper).vm.$emit("refreshAll");
+    await flush();
+
+    const after = rows(wrapper).map((r) => r.id);
+    expect(after, "the window keeps its depth").toHaveLength(50);
+    expect(after[0], "a row the view no longer matches leaves it").toBe(loaded[1]);
+    expect(after.slice(0, 49)).toEqual(loaded.slice(1, 50));
+    expect(after, "and nothing arrives from above").not.toContain(121);
+  });
+});
+
 /* --- The empty list ------------------------------------------------------- */
 
 /**

@@ -63,7 +63,7 @@ async function fillConnection(
   wrapper: ReturnType<typeof mountDialog>,
   url = "https://dav.example/dav",
 ) {
-  const inputs = wrapper.findAll(".sync-connection input");
+  const inputs = wrapper.findAll(".fields input");
   await inputs[0].setValue(url);
   await inputs[1].setValue("state.json");
   await inputs[2].setValue("me");
@@ -98,7 +98,7 @@ describe("WebDAV section", () => {
     const wrapper = mountDialog();
     await flush();
 
-    const inputs = wrapper.findAll(".sync-connection input");
+    const inputs = wrapper.findAll(".fields input");
     expect((inputs[0].element as HTMLInputElement).value).toBe(SAVED.url);
     expect((inputs[1].element as HTMLInputElement).value).toBe(SAVED.path);
     expect((inputs[2].element as HTMLInputElement).value).toBe(SAVED.username);
@@ -129,7 +129,7 @@ describe("WebDAV section", () => {
     const wrapper = mountDialog();
     await flush();
     await fillConnection(wrapper);
-    await wrapper.get(".sync-actions form, form.sync-connection").trigger("submit");
+    await wrapper.get(".sync-actions form, form.fields").trigger("submit");
     await flush();
 
     expect(harness.invoke).toHaveBeenCalledWith("save_sync_config", {
@@ -142,7 +142,7 @@ describe("WebDAV section", () => {
       },
     });
     expect(wrapper.get(".dialog-notice").text()).toContain("saved");
-    const url = wrapper.findAll(".sync-connection input")[0];
+    const url = wrapper.findAll(".fields input")[0];
     expect((url.element as HTMLInputElement).value).toBe("https://dav.example/dav");
   });
 
@@ -159,7 +159,7 @@ describe("WebDAV section", () => {
     order.length = 0;
     await fillConnection(wrapper);
     await wrapper
-      .get(".sync-actions form, form.sync-connection")
+      .get(".sync-actions form, form.fields")
       .trigger("submit");
     await flush();
 

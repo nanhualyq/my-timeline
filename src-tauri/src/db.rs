@@ -70,6 +70,19 @@ const COLUMN_MIGRATIONS: &[&str] = &[
     // different from "one hour" once documents start carrying the value.
     "ALTER TABLE feeds ADD COLUMN min_interval_minutes INTEGER NOT NULL DEFAULT 60",
     "ALTER TABLE feeds ADD COLUMN min_interval_ctr INTEGER NOT NULL DEFAULT 0",
+    // Translation of the title and the excerpt, with the source text each was
+    // translated from. NULL in the _zh columns means "no translation
+    // available" — not yet attempted, not needed (the source is Chinese), or
+    // not yet relevant (read) — which is exactly the state the queue's
+    // predicate selects, so no backfill is needed for rows stored before these
+    // existed. The _src columns are the fingerprint that makes a publisher's
+    // edit visible as an inequality: they, like the _zh columns, are left out
+    // of upsert_entry's DO UPDATE SET on purpose, so a re-fetch never touches
+    // a translation.
+    "ALTER TABLE entries ADD COLUMN title_zh TEXT",
+    "ALTER TABLE entries ADD COLUMN excerpt_zh TEXT",
+    "ALTER TABLE entries ADD COLUMN zh_src_title TEXT",
+    "ALTER TABLE entries ADD COLUMN zh_src_excerpt TEXT",
 ];
 
 /// The interval a subscription is given when nobody has chosen one.
@@ -919,6 +932,79 @@ pub fn save_refresh_settings(conn: &Connection, settings: &RefreshSettings) -> R
     meta_set(conn, REFRESH_SETTINGS_KEY, &text).map_err(|e| e.to_string())
 }
 
+/// How titles and excerpts are translated. Device-local like the refresh
+/// schedule: it lives in `app_meta`, which never leaves this database, so a
+/// sync document never carries it and two installations may run different
+/// providers or none.
+///
+/// The shape is deliberately the generic OpenAI-compatible triple — base URL,
+/// key, model — so OpenRouter, DeepSeek, or a local Ollama each fit by
+/// configuration alone and no provider is hard-coded. A fresh library reads
+/// back as all-empty and off: the reference endpoint is carried by the
+/// dialog's placeholder, not by a stored default, so nothing configured ever
+/// looks configured.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TranslationSettings {
+    pub enabled: bool,
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+}
+
+const TRANSLATION_SETTINGS_KEY: &str = "translation_settings";
+
+impl Default for TranslationSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            base_url: String::new(),
+            api_key: String::new(),
+            model: String::new(),
+        }
+    }
+}
+
+impl TranslationSettings {
+    /// `None` when translation is off or the configuration is complete;
+    /// otherwise the name of the first missing field. The dialog reports this
+    /// at save time so an incomplete configuration fails visibly instead of
+    /// silently producing no translations later.
+    pub fn missing_field(&self) -> Option<&'static str> {
+        if !self.enabled {
+            return None;
+        }
+        if self.base_url.trim().is_empty() {
+            return Some("base URL");
+        }
+        if self.api_key.trim().is_empty() {
+            return Some("API key");
+        }
+        if self.model.trim().is_empty() {
+            return Some("model");
+        }
+        None
+    }
+}
+
+/// The saved configuration, or the default (off, reference base URL, no key,
+/// no model) when none was saved. A stored value this build cannot parse falls
+/// back to the default rather than failing the dialog the reader cannot fix.
+pub fn load_translation_settings(conn: &Connection) -> Result<TranslationSettings, String> {
+    let raw = meta_get(conn, TRANSLATION_SETTINGS_KEY).map_err(|e| e.to_string())?;
+    let Some(raw) = raw else {
+        return Ok(TranslationSettings::default());
+    };
+    Ok(serde_json::from_str(&raw).unwrap_or_default())
+}
+
+pub fn save_translation_settings(
+    conn: &Connection,
+    settings: &TranslationSettings,
+) -> Result<(), String> {
+    let text = serde_json::to_string(settings).map_err(|e| e.to_string())?;
+    meta_set(conn, TRANSLATION_SETTINGS_KEY, &text).map_err(|e| e.to_string())
+}
+
 /// The cookie the X source collects with, as the reader pasted it.
 ///
 /// Device-local like the refresh schedule: it lives in `app_meta`, which never
@@ -1338,6 +1424,18 @@ pub struct EntryDto {
     pub title: String,
     pub link: Option<String>,
     pub content_html: String,
+    /// Translated title, present only while translation is enabled — the
+    /// display rule lives here so switching translation off reveals the
+    /// originals without destroying anything. `None` means "show `title`".
+    pub title_zh: Option<String>,
+    /// Translated excerpt under the same rule; stored and shown as a pair
+    /// with `title_zh`.
+    pub excerpt_zh: Option<String>,
+    /// The entry's own excerpt, untranslated. It travels with the entry so the
+    /// reading pane can show the pair — original under translation — where the
+    /// list response has carried it all along; without it the pane could only
+    /// ever show one side.
+    pub excerpt: String,
     /// The same cover the row shows. It travels with the entry so the reading
     /// pane can lead with it when the body carries no media of its own: the
     /// row may be replaced by a refresh while the entry stays open.
@@ -1420,6 +1518,43 @@ pub fn upsert_entry(
             image_url,
             published_at
         ],
+    )?;
+    Ok(())
+}
+
+/// Store an entry's translated title and excerpt together with the source text
+/// they were translated from. The pair is written in one statement so a row is
+/// never half-translated, and the fingerprint is what lets a later batch see a
+/// publisher's edit as an inequality instead of needing an invalidation event.
+pub fn store_translation(
+    conn: &Connection,
+    entry_id: i64,
+    title_zh: &str,
+    excerpt_zh: &str,
+    src_title: &str,
+    src_excerpt: &str,
+) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "UPDATE entries
+         SET title_zh = ?1, excerpt_zh = ?2,
+             zh_src_title = ?3, zh_src_excerpt = ?4
+         WHERE id = ?5",
+        params![title_zh, excerpt_zh, src_title, src_excerpt, entry_id],
+    )?;
+    Ok(())
+}
+
+/// Return an entry to the untranslated state: no translation and no
+/// fingerprint. Used when a retranslation attempt finds the source is already
+/// Chinese — the eligibility predicate then keeps excluding it, because the
+/// text itself says so rather than because a flag does.
+pub fn clear_translation(conn: &Connection, entry_id: i64) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "UPDATE entries
+         SET title_zh = NULL, excerpt_zh = NULL,
+             zh_src_title = NULL, zh_src_excerpt = NULL
+         WHERE id = ?1",
+        params![entry_id],
     )?;
     Ok(())
 }
@@ -1567,9 +1702,15 @@ pub struct EntryListItemDto {
     pub id: i64,
     pub feed_id: i64,
     pub title: String,
+    /// Translated title, present only while translation is enabled; `None`
+    /// means "show `title`". The pair with `excerpt_zh` is written together
+    /// by the queue, so a row is never half-translated.
+    pub title_zh: Option<String>,
     pub link: Option<String>,
     /// Plain-text snippet; empty when the entry has no text to preview.
     pub excerpt: String,
+    /// Translated excerpt under the same rule as `title_zh`.
+    pub excerpt_zh: Option<String>,
     /// Absolute cover image URL, when one was derived at ingest.
     pub image_url: Option<String>,
     pub published_at: Option<String>,
@@ -1619,6 +1760,72 @@ fn bind_refs(params: &[Param]) -> Vec<&dyn rusqlite::ToSql> {
     params.iter().map(|p| p.as_ref()).collect()
 }
 
+/// Whether translated text is what the reader should see right now. The
+/// single place the display rule is decided: off hides stored translations
+/// from every query without destroying them, so turning translation back on
+/// restores them.
+pub fn translation_enabled(conn: &Connection) -> Result<bool, rusqlite::Error> {
+    let Some(raw) = meta_get(conn, TRANSLATION_SETTINGS_KEY)? else {
+        return Ok(false);
+    };
+    Ok(serde_json::from_str::<TranslationSettings>(&raw)
+        .map(|s| s.enabled)
+        .unwrap_or(false))
+}
+
+/// An entry the translation queue has not finished with: never translated, or
+/// holding a translation of title/excerpt text that has since changed — and
+/// still worth showing, because it is unread or starred.
+#[derive(Debug, Clone)]
+pub struct TranslationCandidate {
+    pub id: i64,
+    pub title: String,
+    pub excerpt: String,
+    /// The stored translation, when one exists; its presence against a
+    /// changed source is what makes this row a retranslation rather than a
+    /// first translation.
+    pub title_zh: Option<String>,
+}
+
+/// The rows a translation batch may consider, in the list's own order —
+/// newest by publication time, arrival time otherwise, tie-broken by id —
+/// which is the order `list_entries` returns.
+///
+/// It used to order by `created_at` alone ("most recently stored"), and that
+/// showed: a freshly fetched feed had its five translated rows sitting in the
+/// middle of the list, because arrival order and publication order are not
+/// the same order. The reader's "newest" is the list's "newest", so the queue
+/// works in it too.
+///
+/// Deliberately unbounded by LIMIT: language eligibility is decided in Rust
+/// (SQLite cannot count Han characters), and a SQL limit could be consumed
+/// entirely by Chinese rows — which are permanent candidates because they are
+/// never translated — starving every real candidate behind them. The read/star
+/// and fingerprint conditions are the selective ones, and they are in SQL.
+pub fn translation_candidates(
+    conn: &Connection,
+) -> Result<Vec<TranslationCandidate>, rusqlite::Error> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, title, COALESCE(excerpt, ''), title_zh
+         FROM entries
+         WHERE (title_zh IS NULL
+                OR zh_src_title IS NOT title
+                OR zh_src_excerpt IS NOT excerpt)
+           AND (is_read = 0 OR is_starred = 1)
+         ORDER BY {key} DESC, id DESC",
+        key = SORT_KEY
+    ))?;
+    let rows = stmt.query_map([], |r| {
+        Ok(TranslationCandidate {
+            id: r.get(0)?,
+            title: r.get(1)?,
+            excerpt: r.get(2)?,
+            title_zh: r.get(3)?,
+        })
+    })?;
+    rows.collect()
+}
+
 /// One page of entries for a scope combined with a view (`"all"` or
 /// `"unread"`), newest first: at most `limit` rows strictly older than
 /// `after`, where `after: None` starts at the newest page.
@@ -1633,9 +1840,49 @@ pub fn list_entries(
     after: Option<&EntryCursor>,
     limit: i64,
 ) -> Result<Vec<EntryListItemDto>, String> {
+    list_rows(conn, view, scope, after.map(|cursor| (cursor, false)), limit)
+}
+
+/// The rows of a view and scope from `from` onward, with the row `from` names
+/// included when it still matches the view.
+///
+/// This is what re-reading an already-loaded window asks for: a reload has to
+/// refresh the rows the reader is looking at without moving the window's
+/// starting point to the newest entry, which is what a plain `after` cursor
+/// cannot do (it starts *below* the row it is given) and what a query from the
+/// newest row does do (it inserts rows the reader has not seen above them).
+/// A boundary row the view no longer matches — read, in the unread view — is
+/// dropped by the same filter as any other, so the window starts at the next
+/// row that belongs.
+pub fn list_window_from(
+    conn: &Connection,
+    view: &str,
+    scope: EntryScope,
+    from: &EntryCursor,
+    limit: i64,
+) -> Result<Vec<EntryListItemDto>, String> {
+    list_rows(conn, view, scope, Some((from, true)), limit)
+}
+
+/// Shared body of the two entry queries above. `start` carries the boundary
+/// row and whether it is included; `None` means the newest row.
+fn list_rows(
+    conn: &Connection,
+    view: &str,
+    scope: EntryScope,
+    start: Option<(&EntryCursor, bool)>,
+    limit: i64,
+) -> Result<Vec<EntryListItemDto>, String> {
     let (mut conditions, mut params) = filter_conditions(view, scope)?;
-    if let Some(cursor) = after {
-        conditions.push(format!("({key} < ? OR ({key} = ? AND id < ?))", key = SORT_KEY));
+    if let Some((cursor, inclusive)) = start {
+        // Keyset, in the order the query sorts by: `sort_key DESC, id DESC`,
+        // so "at or after the cursor" is a smaller key or the same key with a
+        // smaller id.
+        let op = if inclusive { "<=" } else { "<" };
+        conditions.push(format!(
+            "({key} < ? OR ({key} = ? AND id {op} ?))",
+            key = SORT_KEY
+        ));
         params.push(Box::new(cursor.sort.clone()));
         params.push(Box::new(cursor.sort.clone()));
         params.push(Box::new(cursor.id));
@@ -1643,7 +1890,7 @@ pub fn list_entries(
     params.push(Box::new(limit.max(0) + 1));
     let sql = format!(
         "SELECT id, feed_id, title, link, published_at, {key} AS sort_key, is_read, is_starred,
-                COALESCE(excerpt, ''), image_url
+                COALESCE(excerpt, ''), image_url, title_zh, excerpt_zh
          FROM entries {where}
          ORDER BY {key} DESC, id DESC
          LIMIT ?",
@@ -1652,10 +1899,18 @@ pub fn list_entries(
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let refs = bind_refs(&params);
-    stmt.query_map(refs.as_slice(), map_list_item)
+    let mut rows: Vec<EntryListItemDto> = stmt
+        .query_map(refs.as_slice(), map_list_item)
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if !translation_enabled(conn).map_err(|e| e.to_string())? {
+        for row in &mut rows {
+            row.title_zh = None;
+            row.excerpt_zh = None;
+        }
+    }
+    Ok(rows)
 }
 
 fn map_list_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<EntryListItemDto> {
@@ -1665,12 +1920,14 @@ fn map_list_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<EntryListItemDto> {
         id: r.get(0)?,
         feed_id: r.get(1)?,
         title: r.get(2)?,
+        title_zh: r.get(10)?,
         link: r.get(3)?,
         published_at: r.get(4)?,
         sort_key: r.get(5)?,
         is_read: is_read != 0,
         is_starred: is_starred != 0,
         excerpt: r.get(8)?,
+        excerpt_zh: r.get(11)?,
         image_url: r.get(9)?,
     })
 }
@@ -1692,13 +1949,24 @@ pub fn get_entry(
     conn: &Connection,
     entry_id: i64,
 ) -> Result<Option<EntryDto>, rusqlite::Error> {
+    let show_zh = translation_enabled(conn)?;
     conn.query_row(
-        "SELECT id, feed_id, title, link, content_html, image_url, published_at, is_read, is_starred
+        "SELECT id, feed_id, title, link, content_html, image_url, published_at,
+                is_read, is_starred, title_zh, excerpt_zh, COALESCE(excerpt, '')
          FROM entries WHERE id = ?1",
         params![entry_id],
         map_entry,
     )
     .optional()
+    .map(|entry| {
+        entry.map(|mut entry| {
+            if !show_zh {
+                entry.title_zh = None;
+                entry.excerpt_zh = None;
+            }
+            entry
+        })
+    })
 }
 
 fn map_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<EntryDto> {
@@ -1708,8 +1976,11 @@ fn map_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<EntryDto> {
         id: r.get(0)?,
         feed_id: r.get(1)?,
         title: r.get(2)?,
+        title_zh: r.get(9)?,
         link: r.get(3)?,
         content_html: r.get(4)?,
+        excerpt_zh: r.get(10)?,
+        excerpt: r.get(11)?,
         image_url: r.get(5)?,
         published_at: r.get(6)?,
         is_read: is_read != 0,
@@ -2240,6 +2511,324 @@ mod tests {
         };
         assert!(entry_cols.contains(&"is_starred".to_string()));
         assert!(entry_cols.contains(&"created_at".to_string()));
+    }
+
+    #[test]
+    fn translation_columns_migrate_and_default_to_null() {
+        // A pre-upgrade database holding a row stored before the columns
+        // existed: the upgrade must add them as NULL, which is exactly the
+        // "no translation available" state the queue selects.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO feeds (url, title) VALUES ('https://a.example/feed', 'A')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO entries (feed_id, guid, title, content_html)
+             VALUES (1, 'g1', 'Old', '<p>x</p>')",
+            [],
+        )
+        .unwrap();
+
+        // Two passes: the new columns must migrate without tripping the
+        // duplicate-column tolerance.
+        init_schema(&conn).unwrap();
+        init_schema(&conn).unwrap();
+
+        let (title_zh, excerpt_zh, src_title, src_excerpt): (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ) = conn
+            .query_row(
+                "SELECT title_zh, excerpt_zh, zh_src_title, zh_src_excerpt
+                 FROM entries WHERE feed_id = 1 AND guid = 'g1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(title_zh, None, "an old row is untranslated, not empty");
+        assert_eq!(excerpt_zh, None);
+        assert_eq!(src_title, None);
+        assert_eq!(src_excerpt, None);
+    }
+
+    #[test]
+    fn a_refetch_preserves_a_translation_and_exposes_the_source_change() {
+        let conn = open_memory().unwrap();
+        let feed =
+            insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        upsert_entry(
+            &conn,
+            feed,
+            "g1",
+            "Original",
+            None,
+            "<p>x</p>",
+            "summary",
+            None,
+            Some("2026-01-01T00:00:00Z"),
+        )
+        .unwrap();
+        // A translation as the write helper stores it: pair plus fingerprint.
+        conn.execute(
+            "UPDATE entries SET title_zh = ?1, excerpt_zh = ?2,
+                    zh_src_title = ?3, zh_src_excerpt = ?4
+             WHERE feed_id = ?5 AND guid = ?6",
+            params![
+                "原标题",
+                "原摘要",
+                "Original",
+                "summary",
+                feed,
+                "g1"
+            ],
+        )
+        .unwrap();
+
+        // The publisher corrects the title; a later fetch upserts the row.
+        upsert_entry(
+            &conn,
+            feed,
+            "g1",
+            "Original (corrected)",
+            None,
+            "<p>x</p>",
+            "summary",
+            None,
+            Some("2026-01-01T00:00:00Z"),
+        )
+        .unwrap();
+
+        let (title, title_zh, excerpt_zh, zh_src_title): (String, String, String, String) =
+            conn.query_row(
+                "SELECT title, title_zh, excerpt_zh, zh_src_title
+                 FROM entries WHERE feed_id = ?1 AND guid = 'g1'",
+                params![feed],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(title, "Original (corrected)", "the fetch updates the source");
+        assert_eq!(title_zh, "原标题", "the translation survives the re-fetch");
+        assert_eq!(excerpt_zh, "原摘要");
+        assert_eq!(
+            zh_src_title, "Original",
+            "the fingerprint still names what was translated"
+        );
+        assert_ne!(
+            zh_src_title, title,
+            "and the inequality is what selects this row for retranslation"
+        );
+    }
+
+    #[test]
+    fn a_translation_pair_is_stored_and_cleared_together() {
+        let conn = open_memory().unwrap();
+        let feed =
+            insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        insert_entry(&conn, feed, "g1", "Title", None, "<p>x</p>", None).unwrap();
+        let id: i64 = conn
+            .query_row(
+                "SELECT id FROM entries WHERE feed_id = ?1 AND guid = 'g1'",
+                params![feed],
+                |r| r.get(0),
+            )
+            .unwrap();
+
+        store_translation(&conn, id, "标题", "摘要", "Title", "Summary").unwrap();
+        let stored: (String, String, String, String) = conn
+            .query_row(
+                "SELECT title_zh, excerpt_zh, zh_src_title, zh_src_excerpt
+                 FROM entries WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(stored, ("标题".into(), "摘要".into(), "Title".into(), "Summary".into()));
+
+        clear_translation(&conn, id).unwrap();
+        let cleared: (Option<String>, Option<String>, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT title_zh, excerpt_zh, zh_src_title, zh_src_excerpt
+                 FROM entries WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(cleared, (None, None, None, None), "all four go back together");
+    }
+
+    #[test]
+    fn translation_candidates_select_by_state_not_by_events() {
+        let conn = open_memory().unwrap();
+        let feed =
+            insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        // Insertion order is the tie-break within one created_at second, so
+        // candidates come back highest-id first: g5, g4, g1.
+        insert_entry(&conn, feed, "g1", "One", None, "<p>1</p>", None).unwrap();
+        insert_entry(&conn, feed, "g2", "Two", None, "<p>2</p>", None).unwrap();
+        insert_entry(&conn, feed, "g3", "Three", None, "<p>3</p>", None).unwrap();
+        insert_entry(&conn, feed, "g4", "Four", None, "<p>4</p>", None).unwrap();
+        insert_entry(&conn, feed, "g5", "Five", None, "<p>5</p>", None).unwrap();
+
+        let id_of = |guid: &str| -> i64 {
+            conn.query_row(
+                "SELECT id FROM entries WHERE feed_id = ?1 AND guid = ?2",
+                params![feed, guid],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+
+        // g2: translated, source unchanged — the repeated-fetch case.
+        store_translation(&conn, id_of("g2"), "二", "二摘要", "Two", "").unwrap();
+        // g3: untranslated but read — not worth showing, not worth sending.
+        conn.execute(
+            "UPDATE entries SET is_read = 1 WHERE feed_id = ?1 AND guid = 'g3'",
+            params![feed],
+        )
+        .unwrap();
+        // g4: read, but starred — still relevant to the reader.
+        conn.execute(
+            "UPDATE entries SET is_read = 1, is_starred = 1 WHERE feed_id = ?1 AND guid = 'g4'",
+            params![feed],
+        )
+        .unwrap();
+        // g5: translated, then the publisher changed the title — stale.
+        store_translation(&conn, id_of("g5"), "五", "五摘要", "Five (old)", "").unwrap();
+        conn.execute(
+            "UPDATE entries SET title = 'Five (new)' WHERE feed_id = ?1 AND guid = 'g5'",
+            params![feed],
+        )
+        .unwrap();
+
+        let candidates = translation_candidates(&conn).unwrap();
+        let guids: Vec<i64> = candidates.iter().map(|c| c.id).collect();
+        assert_eq!(
+            guids,
+            vec![id_of("g5"), id_of("g4"), id_of("g1")],
+            "stale first (newest stored), starred-read included, read and up-to-date excluded"
+        );
+        assert_eq!(candidates[0].title, "Five (new)");
+        assert_eq!(
+            candidates[0].title_zh.as_deref(),
+            Some("五"),
+            "the stale translation travels with the row so it can be replaced"
+        );
+        assert_eq!(candidates[2].title_zh, None);
+    }
+
+    /// Arrival order and publication order are not the same order, and the
+    /// reader only ever sees one of them: a feed stored oldest-last must still
+    /// be translated in the order the list displays.
+    #[test]
+    fn translation_candidates_follow_the_list_order_not_the_arrival_order() {
+        let conn = open_memory().unwrap();
+        let feed =
+            insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        insert_entry(
+            &conn,
+            feed,
+            "g1",
+            "Stored first, published June",
+            None,
+            "<p>1</p>",
+            Some("2026-06-01T00:00:00+00:00"),
+        )
+        .unwrap();
+        insert_entry(
+            &conn,
+            feed,
+            "g2",
+            "Stored second, published January",
+            None,
+            "<p>2</p>",
+            Some("2026-01-01T00:00:00+00:00"),
+        )
+        .unwrap();
+
+        let titles_of = |rows: Vec<TranslationCandidate>| -> Vec<String> {
+            rows.into_iter().map(|c| c.title).collect()
+        };
+        let queued = titles_of(translation_candidates(&conn).unwrap());
+        assert_eq!(
+            queued,
+            vec!["Stored first, published June", "Stored second, published January"],
+            "the queue's order is the list's order: newest publication first"
+        );
+
+        let listed: Vec<String> = list_all_entries(&conn, "all", EntryScope::All)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.title)
+            .collect();
+        assert_eq!(
+            listed, queued,
+            "the queue works the list in exactly the order the list shows it"
+        );
+    }
+
+    #[test]
+    fn translated_display_follows_the_switch_without_destroying_the_store() {
+        let conn = open_memory().unwrap();
+        let feed =
+            insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        insert_entry(&conn, feed, "g1", "Hello", None, "<p>x</p>", None).unwrap();
+        let id: i64 = conn
+            .query_row(
+                "SELECT id FROM entries WHERE feed_id = ?1 AND guid = 'g1'",
+                params![feed],
+                |r| r.get(0),
+            )
+            .unwrap();
+        store_translation(&conn, id, "你好", "摘录", "Hello", "").unwrap();
+
+        // Off — the default: the row and the pane read the original.
+        let rows = list_all_entries(&conn, "all", EntryScope::All).unwrap();
+        assert_eq!(rows[0].title_zh, None);
+        assert_eq!(rows[0].excerpt_zh, None);
+        assert_eq!(get_entry(&conn, id).unwrap().unwrap().title_zh, None);
+
+        // On: both surfaces show the stored pair.
+        save_translation_settings(
+            &conn,
+            &TranslationSettings {
+                enabled: true,
+                ..TranslationSettings::default()
+            },
+        )
+        .unwrap();
+        let rows = list_all_entries(&conn, "all", EntryScope::All).unwrap();
+        assert_eq!(rows[0].title_zh.as_deref(), Some("你好"));
+        assert_eq!(rows[0].excerpt_zh.as_deref(), Some("摘录"));
+        let full = get_entry(&conn, id).unwrap().unwrap();
+        assert_eq!(full.title_zh.as_deref(), Some("你好"));
+        assert_eq!(full.excerpt_zh.as_deref(), Some("摘录"));
+
+        // Off again: the originals return and the stored pair survives, so
+        // re-enabling shows it without re-translating anything.
+        save_translation_settings(
+            &conn,
+            &TranslationSettings {
+                enabled: false,
+                ..TranslationSettings::default()
+            },
+        )
+        .unwrap();
+        let rows = list_all_entries(&conn, "all", EntryScope::All).unwrap();
+        assert_eq!(rows[0].title_zh, None);
+        let stored: Option<String> = conn
+            .query_row(
+                "SELECT title_zh FROM entries WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored.as_deref(), Some("你好"), "the store is untouched");
     }
 
     #[test]
@@ -2853,6 +3442,62 @@ mod tests {
     }
 
     #[test]
+    fn a_window_reload_starts_at_its_own_first_row() {
+        let conn = open_memory().unwrap();
+        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        for i in 1..=5 {
+            insert_entry(
+                &conn,
+                f,
+                &format!("g{i}"),
+                &format!("E{i}"),
+                None,
+                "<p>x</p>",
+                Some(&format!("2026-01-0{i}T00:00:00+00:00")),
+            )
+            .unwrap();
+        }
+        let titles_of = |rows: Vec<EntryListItemDto>| -> Vec<String> {
+            rows.into_iter().map(|r| r.title).collect()
+        };
+
+        let newest = list_all_entries(&conn, "all", EntryScope::All).unwrap();
+        assert_eq!(titles_of(newest.clone()), vec!["E5", "E4", "E3", "E2", "E1"]);
+        // The reader's window starts at E3 — they have scrolled past E5 and E4.
+        let from = cursor_of(newest.iter().find(|r| r.title == "E3").unwrap());
+
+        // A refresh stores a newer entry while they are deep in the list.
+        insert_entry(
+            &conn,
+            f,
+            "g6",
+            "E6",
+            None,
+            "<p>x</p>",
+            Some("2026-01-06T00:00:00+00:00"),
+        )
+        .unwrap();
+
+        let window = list_window_from(&conn, "all", EntryScope::All, &from, 10).unwrap();
+        assert_eq!(
+            titles_of(window),
+            vec!["E3", "E2", "E1"],
+            "the window starts where it did: nothing is inserted above it"
+        );
+
+        // The boundary row itself is filtered like any other: read in the
+        // unread view, the window begins at the next row that still belongs.
+        conn.execute("UPDATE entries SET is_read = 1 WHERE title = 'E3'", [])
+            .unwrap();
+        let unread = list_window_from(&conn, "unread", EntryScope::All, &from, 10).unwrap();
+        assert_eq!(
+            titles_of(unread),
+            vec!["E2", "E1"],
+            "a boundary row the view no longer matches leaves the window"
+        );
+    }
+
+    #[test]
     fn undated_entries_order_by_arrival_and_stay_reachable() {
         let conn = open_memory().unwrap();
         let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
@@ -3172,6 +3817,65 @@ mod tests {
         save_refresh_settings(&conn, &wanted).unwrap();
 
         assert_eq!(load_refresh_settings(&conn).unwrap(), wanted);
+    }
+
+    #[test]
+    fn translation_settings_default_when_nothing_was_saved() {
+        let conn = open_memory().unwrap();
+        let settings = load_translation_settings(&conn).unwrap();
+        assert!(!settings.enabled, "a fresh library translates nothing");
+        assert_eq!(
+            settings.base_url, "",
+            "nothing configured reads back as empty, not prefilled"
+        );
+        assert_eq!(settings.api_key, "");
+        assert_eq!(settings.model, "");
+        assert_eq!(
+            settings.missing_field(),
+            None,
+            "an off configuration is never incomplete"
+        );
+    }
+
+    #[test]
+    fn translation_settings_round_trip() {
+        let conn = open_memory().unwrap();
+        let wanted = TranslationSettings {
+            enabled: true,
+            base_url: "https://openrouter.ai/api/v1".into(),
+            api_key: "sk-or-test".into(),
+            model: "deepseek/deepseek-chat-v3".into(),
+        };
+        save_translation_settings(&conn, &wanted).unwrap();
+
+        assert_eq!(load_translation_settings(&conn).unwrap(), wanted);
+    }
+
+    #[test]
+    fn an_incomplete_enabled_configuration_names_the_missing_field() {
+        let mut settings = TranslationSettings {
+            enabled: true,
+            base_url: String::new(),
+            ..TranslationSettings::default()
+        };
+        assert_eq!(settings.missing_field(), Some("base URL"));
+
+        settings.base_url = "https://openrouter.ai/api/v1".into();
+        assert_eq!(settings.missing_field(), Some("API key"));
+
+        settings.api_key = "sk-or-test".into();
+        assert_eq!(settings.missing_field(), Some("model"));
+
+        settings.model = "qwen/qwen3-4b".into();
+        assert_eq!(settings.missing_field(), None);
+
+        settings.enabled = false;
+        settings.model = String::new();
+        assert_eq!(
+            settings.missing_field(),
+            None,
+            "switched off, the fields do not matter"
+        );
     }
 
     #[test]

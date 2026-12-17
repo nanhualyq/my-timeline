@@ -7,6 +7,7 @@ mod rowdetail;
 mod sanitize;
 mod sources;
 mod sync;
+mod translate;
 mod webdav;
 
 use reader::{AddFeedResult, SharedConn};
@@ -36,6 +37,26 @@ fn list_entries(
     let conn = shared_conn(&app)?;
     let guard = conn.lock().map_err(|e| e.to_string())?;
     db::list_entries(&guard, &view, scope, after.as_ref(), limit)
+}
+
+/// The rows of a view and scope from `from` onward, the row at `from` included
+/// when it still matches the view.
+///
+/// What a reload of the window the reader already has asks for: it refreshes
+/// those rows without moving their starting point to the newest entry, which
+/// is what would insert rows the reader has not seen above the row they are
+/// reading.
+#[tauri::command]
+fn list_window(
+    app: tauri::AppHandle,
+    view: String,
+    scope: db::EntryScope,
+    from: db::EntryCursor,
+    limit: i64,
+) -> Result<Vec<db::EntryListItemDto>, String> {
+    let conn = shared_conn(&app)?;
+    let guard = conn.lock().map_err(|e| e.to_string())?;
+    db::list_window_from(&guard, &view, scope, &from, limit)
 }
 
 /// Entries matching a view and scope, for the list's progress total.
@@ -247,6 +268,45 @@ fn save_retention(app: tauri::AppHandle, setting: db::RetentionSetting) -> Resul
     let conn = shared_conn(&app)?;
     let guard = conn.lock().map_err(|e| e.to_string())?;
     db::save_retention(&guard, setting)
+}
+
+/// How titles and excerpts are translated. Device-local like the refresh
+/// schedule: read from and written to this library only, and never carried
+/// into the sync document.
+#[tauri::command]
+fn load_translation_settings(app: tauri::AppHandle) -> Result<db::TranslationSettings, String> {
+    let conn = shared_conn(&app)?;
+    let guard = conn.lock().map_err(|e| e.to_string())?;
+    db::load_translation_settings(&guard)
+}
+
+/// Saving with the switch on and a field missing is refused with an error
+/// naming the field, so an incomplete configuration fails visibly in the
+/// dialog instead of silently producing no translations later.
+#[tauri::command]
+fn save_translation_settings(
+    app: tauri::AppHandle,
+    settings: db::TranslationSettings,
+) -> Result<(), String> {
+    if let Some(field) = settings.missing_field() {
+        return Err(format!("Translation needs a {field} before it can be enabled."));
+    }
+    let conn = shared_conn(&app)?;
+    let guard = conn.lock().map_err(|e| e.to_string())?;
+    db::save_translation_settings(&guard, &settings)
+}
+
+/// Translate one batch of entries' titles and excerpts, reporting the rows it
+/// changed and whether anything eligible is still waiting. The frontend calls
+/// this after a list load, shows the reported rows where they already are —
+/// no event channel, no second query — and keeps asking while `pending` says
+/// there is more to do. An empty result with `pending: false` is a finished
+/// queue; `Err` is configuration-class and worth showing once.
+#[tauri::command]
+async fn translate_batch(app: tauri::AppHandle) -> Result<translate::BatchOutcome, String> {
+    let conn = shared_conn(&app)?;
+    let flight = app.state::<translate::Flight>();
+    translate::translate_batch(conn, &flight).await
 }
 
 /// The cookie the X source collects with. Device-local like the retention
@@ -477,6 +537,7 @@ pub fn run() {
             // build takes its copy of the stored value from here.
             sources::x::set_cookie(db::load_x_cookie(&conn)?);
             app.manage(Arc::new(Mutex::new(conn)) as SharedConn);
+            app.manage(translate::Flight::default());
             // One sync at a time, decided here rather than by the triggers.
             app.manage(Arc::new(sync::SyncEngine::new()));
             // The debug build shares the desktop with a release install (on
@@ -492,6 +553,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             list_feeds,
             list_entries,
+            list_window,
             count_entries,
             get_entry,
             list_folders,
@@ -522,6 +584,9 @@ pub fn run() {
             save_refresh_settings,
             load_retention,
             save_retention,
+            load_translation_settings,
+            save_translation_settings,
+            translate_batch,
             load_x_cookie,
             save_x_cookie,
             prune_now
@@ -595,6 +660,9 @@ mod tests {
             "save_refresh_settings",
             "load_retention",
             "save_retention",
+            "load_translation_settings",
+            "save_translation_settings",
+            "translate_batch",
             "load_x_cookie",
             "save_x_cookie",
             "prune_now",

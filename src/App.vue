@@ -13,6 +13,7 @@ import TouchMenu from "./components/TouchMenu.vue";
 import NoticeStack from "./components/NoticeStack.vue";
 import RefreshPanel from "./components/RefreshPanel.vue";
 import SyncNotice from "./components/SyncNotice.vue";
+import TranslationNotice from "./components/TranslationNotice.vue";
 import {
   EMPTY_KEY_STATE,
   isEditableTarget,
@@ -28,6 +29,7 @@ import {
   listFeeds,
   listFolders,
   listEntries,
+  listWindowFrom,
   countEntries,
   getEntry,
   refreshFeed,
@@ -38,6 +40,7 @@ import {
   markReadMany,
   setRead,
   setStarred,
+  translateBatch,
   entryCounts,
   type Cursor,
   type Entry,
@@ -50,6 +53,7 @@ import {
   type RefreshSettings,
   type Selection,
   type SyncStatus,
+  type TranslationWrite,
 } from "./api";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
@@ -107,6 +111,13 @@ const after = ref<Cursor | null>(null);
 const hasMore = ref(false);
 /** A further batch is in flight, so the scroll sentinel does not ask twice. */
 const loadingMore = ref(false);
+/** Rows newer than the loaded window that a reload left out, because the
+ *  reader was away from the top of the list to see them. The trip back to the
+ *  top is what loads them. */
+let newerPending = false;
+/** Whether those rows are being loaded, so a scroll that reports the top more
+ *  than once cannot ask twice. */
+let loadingNewer = false;
 /** Entries matching the current view and scope, for the progress line. */
 const total = ref(0);
 const selection = ref<Selection>({ kind: "all" });
@@ -680,6 +691,19 @@ async function fetchRows(
   return listEntries(activeView(), scopeOf(selection.value), start, limit);
 }
 
+/** Ask the backend for rows from `from` onward, that row included — the query
+ *  that re-reads the window the reader already has. */
+async function fetchRowsFrom(
+  from: Cursor,
+  limit: number,
+): Promise<EntryListItem[]> {
+  return listWindowFrom(activeView(), scopeOf(selection.value), from, limit);
+}
+
+function cursorOf(row: EntryListItem): Cursor {
+  return { sort: row.sort_key, id: row.id };
+}
+
 function cursorOfLast(rows: EntryListItem[]): Cursor | null {
   const last = rows[rows.length - 1];
   return last ? { sort: last.sort_key, id: last.id } : null;
@@ -701,7 +725,91 @@ async function fetchWindow(depth: number): Promise<void> {
   // One row beyond the window: `hasMore` then costs no extra COUNT.
   hasMore.value = rows.length > depth;
   after.value = cursorOfLast(items);
+  // Starting from the newest row is what answers "is anything newer than the
+  // window?" — with this load, no.
+  newerPending = false;
   total.value = await countEntries(activeView(), scopeOf(selection.value));
+}
+
+/**
+ * Re-read the window the reader has, starting at its own first row.
+ *
+ * The counterpart of `fetchWindow`, for a reload while the reader is away from
+ * the top of the list. Reading from the newest row instead would prepend every
+ * entry stored since they scrolled away: rows they cannot see, sitting inside
+ * the loaded window where a batch mark would reach them, and pushing what they
+ * are reading down under a scroll position that does not move. This query
+ * starts at the window's own boundary, so membership, order, and the reader's
+ * place are all preserved — and a boundary row the view no longer matches
+ * leaves it, exactly as it would have before.
+ *
+ * What it cannot say is whether anything newer exists: it never looks above
+ * the boundary. That is what `newerPending` is for — the trip back to the top
+ * of the list finds out.
+ */
+async function fetchWindowAnchored(depth: number): Promise<void> {
+  const gen = generation;
+  const rows = await fetchRowsFrom(cursorOf(entries.value[0]), depth);
+  if (gen !== generation) return;
+  const items = rows.slice(0, depth);
+  entries.value = items;
+  hasMore.value = rows.length > depth;
+  after.value = cursorOfLast(items);
+  newerPending = true;
+  total.value = await countEntries(activeView(), scopeOf(selection.value));
+}
+
+/**
+ * Load what arrived above the window, now that the reader is back at the top
+ * of it to look at it.
+ *
+ * Pages down from the newest row until a batch reaches a row the list already
+ * holds: stopping on a count instead would leave whatever sits between the
+ * last batch and the window as a hole, and stopping on the first batch would
+ * do the same for any arrival past one batch. Every response carries one row
+ * beyond the page so `hasMore` costs no extra count — that row belongs to the
+ * *next* page and must be dropped here, or the row just below the window
+ * arrives at the top of it instead of staying where it is. Batches arrive
+ * newest first and the window is below all of them, so what they hold is
+ * collected in fetch order and inserted in one piece at the top — inserted as
+ * it is fetched, the second batch would land above the first. The rows are
+ * prepended, so the window only ever grows: nothing the reader had loaded is
+ * dropped, and nothing arrives anywhere except under their eyes.
+ */
+async function loadNewerRows(): Promise<void> {
+  if (!newerPending || loadingNewer || entries.value.length === 0) return;
+  loadingNewer = true;
+  const gen = generation;
+  let cursor: Cursor | null = null;
+  let newer: EntryListItem[] = [];
+  try {
+    for (;;) {
+      const rows = await fetchRows(cursor, PAGE_SIZE);
+      if (gen !== generation) return;
+      const batch = rows.slice(0, PAGE_SIZE);
+      const held = new Set([...newer, ...entries.value].map((row) => row.id));
+      const fresh = batch.filter((row) => !held.has(row.id));
+      // Done when the batch reaches a row the list holds, or when there is
+      // nothing beyond it: the window is either bridged or gone.
+      const bridged =
+        rows.length <= PAGE_SIZE || batch.some((row) => held.has(row.id));
+      newer = [...newer, ...fresh];
+      if (bridged || fresh.length === 0) {
+        if (newer.length > 0) {
+          entries.value = [...newer, ...entries.value];
+          // The rows' indices moved; what the cursor points at did not.
+          trackCursor();
+        }
+        newerPending = false;
+        return;
+      }
+      cursor = cursorOfLast(batch);
+    }
+  } catch (e) {
+    loadError.value = String(e);
+  } finally {
+    loadingNewer = false;
+  }
 }
 
 /** Load the first batch and clear everything else. */
@@ -713,8 +821,11 @@ async function loadFirstBatch(): Promise<void> {
 }
 
 /** Load the current window in place. Every refresh path calls this, so a
- *  refresh can never move the reader off what they had loaded. */
-async function reload() {
+ *  refresh can never move the reader off what they had loaded.
+ *
+ *  The public entry point below wraps this with the translation cycle, and
+ *  the cycle's second pass must come back here rather than through itself. */
+async function reloadRows() {
   try {
     await refreshCounts();
     // A deleted folder must not leave a dangling selection behind.
@@ -724,8 +835,15 @@ async function reload() {
     }
     if (entries.value.length === 0) {
       await loadFirstBatch();
-    } else {
+    } else if (listRef.value?.atTop() ?? true) {
+      // At the top of the list, a refresh is the reader asking for what
+      // arrived: the newest window is exactly that, and nothing they were
+      // reading is below the fold.
       await fetchWindow(Math.max(entries.value.length, PAGE_SIZE));
+    } else {
+      // Away from the top, the newest window is not what they asked for: it
+      // would arrive above them, unseen, and move everything they are reading.
+      await fetchWindowAnchored(entries.value.length);
     }
     // The open entry is a separate object from the list rows, so whatever
     // triggered this reload may have changed it (a whole-feed batch mark from
@@ -754,6 +872,135 @@ async function reload() {
   }
 }
 
+/** The last configuration error the translation queue reported, shown until
+ *  dismissed. The same message is not re-shown on every reload — dismissing
+ *  it sticks until the message changes — so a broken provider surfaces once
+ *  instead of chasing the reader around. */
+const translationNotice = ref<string | null>(null);
+let lastTranslationError: string | null = null;
+
+/** Show what a batch wrote where it already is.
+ *
+ *  A translation changes text, never membership, order, counts, or read
+ *  state, so re-reading the list to pick it up would buy nothing and cost a
+ *  lot: `reloadRows` re-anchors the loaded window on the newest row, which
+ *  prepends rows the reader has not seen (a batch mark would then sweep
+ *  them), drops the tail of a deep list, and moves everything under a fixed
+ *  scroll position. Merging the reported rows instead keeps every loaded row
+ *  the object it was — untouched rows are not even re-rendered — so the only
+ *  thing that changes on screen is the text itself. */
+function applyTranslationWrites(writes: TranslationWrite[]): void {
+  if (writes.length === 0) return;
+  const byId = new Map(writes.map((w) => [w.id, w]));
+  entries.value = entries.value.map((row) => {
+    const write = byId.get(row.id);
+    return write
+      ? { ...row, title_zh: write.title_zh, excerpt_zh: write.excerpt_zh }
+      : row;
+  });
+  const openId = selectedEntryId.value;
+  const openWrite = openId === null ? undefined : byId.get(openId);
+  if (openWrite && selectedEntry.value !== null) {
+    selectedEntry.value = {
+      ...selectedEntry.value,
+      title_zh: openWrite.title_zh,
+      excerpt_zh: openWrite.excerpt_zh,
+    };
+  }
+}
+
+/** How many batches one cycle may run before it stops and waits for the next
+ *  load. A batch is deliberately small — five entries, `BATCH_SIZE` on the
+ *  Rust side, because that is what providers answer reliably inside the fetch
+ *  timeout — so a freshly fetched feed needs several rounds to clear. The cap
+ *  keeps a library with a deep backlog from holding the provider for minutes
+ *  at a time; a round that writes nothing ends it long before that, because
+ *  the queue is either empty or nothing in it can be translated. */
+const MAX_BATCH_ROUNDS = 40;
+
+/** Rounds that produced nothing while work was still waiting before the cycle
+ *  gives up, and how long it pauses between them. A refused round, a timeout,
+ *  and a model that answers with the wrong keys all report "nothing written"
+ *  with `pending` still true; a rate limit clears in seconds, so a short pause
+ *  usually settles it, and a bounded count keeps a broken provider from
+ *  holding the cycle open — the next load starts over anyway. */
+const MAX_FAILED_ROUNDS = 3;
+const FAILED_ROUND_PAUSE_MS = 3000;
+
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** One cycle at a time. A reload that lands while a cycle is running is
+ *  turned away and re-asked when this one finishes, rather than starting a
+ *  second drain that would race this one for the same queue. */
+let cycling = false;
+
+/** Let the translation queue catch up with what the list just loaded.
+ *
+ *  State-driven, so calling this after every load is safe: with nothing
+ *  pending the command is one query and reports nothing, and what it does
+ *  report is merged into the rows already on screen — which is what flips
+ *  fresh rows from their originals to Chinese without the reader acting and
+ *  without the list moving under them.
+ *
+ *  It keeps asking while the backend says work is waiting. One round per load
+ *  would leave a freshly fetched feed five entries translated and the rest
+ *  waiting for a reload the reader has no reason to perform — and an empty
+ *  round on its own says nothing: `pending` is what separates a finished
+ *  queue from a round that failed. */
+async function runTranslationCycle() {
+  if (cycling) return;
+  cycling = true;
+  let rerun = false;
+  let failed = 0;
+  try {
+    for (let round = 0; round < MAX_BATCH_ROUNDS; round++) {
+      const gen = generation;
+      const outcome = await translateBatch();
+      // The reader moved to another selection or view while this was in
+      // flight: what is on screen now is a different list, and its own cycle
+      // was the one turned away above.
+      if (gen !== generation) {
+        rerun = true;
+        break;
+      }
+      if (outcome.written.length > 0) {
+        failed = 0;
+        applyTranslationWrites(outcome.written);
+        if (!outcome.pending) break; // this round finished the queue
+        continue;
+      }
+      if (!outcome.pending) break; // nothing eligible, nothing to retry
+      // Work is waiting and nothing came back: a failure, not a finish.
+      failed += 1;
+      if (failed >= MAX_FAILED_ROUNDS) break;
+      await pause(FAILED_ROUND_PAUSE_MS);
+      if (generation !== gen) {
+        rerun = true;
+        break;
+      }
+    }
+  } catch (e) {
+    // Configuration-class: retrying it here would spin on the same 4xx, so
+    // the entries stay candidates and the message is reported once.
+    const message = String(e);
+    if (message !== lastTranslationError) {
+      lastTranslationError = message;
+      translationNotice.value = message;
+    }
+  } finally {
+    cycling = false;
+  }
+  if (rerun) void runTranslationCycle();
+}
+
+/** Reload the list, then let the translation queue catch up. */
+async function reload() {
+  await reloadRows();
+  await runTranslationCycle();
+}
+
 /**
  * What a run that only the schedule started leaves behind: the figures the
  * run changed, and not one row of what the reader is looking at.
@@ -767,6 +1014,11 @@ async function reload() {
  * lying if they stayed behind. The open entry is not re-read either: it is a
  * separate object the pane already holds, and re-reading it mid-article could
  * re-render what the reader is reading.
+ *
+ * The translation queue still runs, because it is what turns the entries this
+ * run stored from their originals into Chinese. It merges what it wrote into
+ * the rows already loaded instead of reloading them, so the guarantee above
+ * holds for it too: same rows, same order, same scroll position.
  */
 async function refreshAfterAutomaticRun(): Promise<void> {
   try {
@@ -778,6 +1030,7 @@ async function refreshAfterAutomaticRun(): Promise<void> {
     } else {
       total.value = await countEntries(activeView(), scopeOf(selection.value));
     }
+    await runTranslationCycle();
     loadError.value = null;
   } catch (e) {
     loadError.value = String(e);
@@ -2049,6 +2302,7 @@ onBeforeUnmount(() => {
       @row-menu-select="chooseRowAction"
       @sync-applied="reload"
       @sync-report="(status) => (syncReport = status)"
+      @at-top="loadNewerRows"
     />
     <ReadingPane
       v-show="!narrow || readerOpen"
@@ -2131,6 +2385,11 @@ onBeforeUnmount(() => {
         v-if="syncReport"
         :status="syncReport"
         @dismiss="syncReport = null"
+      />
+      <TranslationNotice
+        v-if="translationNotice"
+        :message="translationNotice"
+        @dismiss="translationNotice = null"
       />
     </NoticeStack>
   </main>

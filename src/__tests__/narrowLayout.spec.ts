@@ -583,6 +583,7 @@ describe("reading screen header slot", () => {
     published_at: null,
     is_read: true,
     is_starred: false,
+    excerpt: "Excerpt",
   };
 
   function header(props: Record<string, unknown>) {

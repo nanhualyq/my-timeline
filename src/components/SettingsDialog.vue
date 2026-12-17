@@ -16,10 +16,12 @@ import {
   listSourceUrls,
   loadRetention,
   loadSyncConfig,
+  loadTranslationSettings,
   loadXCookie,
   saveRefreshSettings,
   saveRetention,
   saveSyncConfig,
+  saveTranslationSettings,
   saveXCookie,
   testSyncConnection,
 } from "../api";
@@ -29,6 +31,7 @@ import type {
   SyncConfig,
   SyncImportSummary,
   SyncStatus,
+  TranslationSettings,
 } from "../api";
 import { blockKeyboard } from "../lib/keyboard-blocks";
 import {
@@ -57,16 +60,22 @@ const emit = defineEmits<{
 const notice = ref<string | null>(null);
 
 // --- Tabs ------------------------------------------------------------------
-// Four groups of sections, one visible at a time. The buttons are plain
+// Five groups of sections, one visible at a time. The buttons are plain
 // buttons on purpose: no tablist roles, no arrow-key navigation, and the
 // panels are hidden with v-show rather than unmounted, so every section keeps
 // its state and the existing tests keep finding them in the DOM (design D2).
-type SettingsTab = "feeds" | "sync" | "behavior" | "sources";
+type SettingsTab =
+  | "feeds"
+  | "sync"
+  | "behavior"
+  | "sources"
+  | "translation";
 const TABS: { id: SettingsTab; label: string }[] = [
   { id: "feeds", label: "Feeds" },
   { id: "sync", label: "Sync" },
   { id: "behavior", label: "Behavior" },
   { id: "sources", label: "Sources" },
+  { id: "translation", label: "Translation" },
 ];
 /** Fresh per open: App.vue mounts this dialog anew every time it opens. */
 const activeTab = ref<SettingsTab>("feeds");
@@ -166,6 +175,44 @@ async function saveXCookieValue() {
     notice.value = cookie ? "Cookie stored" : "No cookie stored";
   } catch (e) {
     xCookieError.value = String(e);
+  }
+}
+
+// --- Translation -----------------------------------------------------------
+// Device-local like the schedule: the provider triple lives in this library
+// and never enters a sync document. The backend refuses an enabled
+// configuration that is missing a field, with an error naming the field — it
+// lands here rather than as a batch that quietly does nothing.
+const translation = ref<TranslationSettings>({
+  enabled: false,
+  base_url: "",
+  api_key: "",
+  model: "",
+});
+const translationError = ref<string | null>(null);
+
+async function loadTranslationValue() {
+  try {
+    const saved = await loadTranslationSettings();
+    // A bridge that does not answer with a stored configuration leaves the
+    // default — off, nothing configured — in place rather than blanking a
+    // section the reader may already be editing.
+    if (saved && typeof saved.enabled === "boolean") {
+      translation.value = saved;
+    }
+  } catch {
+    // Unreadable configuration reads as the default: off.
+  }
+}
+
+async function saveTranslationValue() {
+  translationError.value = null;
+  notice.value = null;
+  try {
+    await saveTranslationSettings({ ...translation.value });
+    notice.value = "Translation configuration saved";
+  } catch (e) {
+    translationError.value = String(e);
   }
 }
 
@@ -423,6 +470,7 @@ onMounted(() => {
       retention.value = "days365";
     });
   void loadXCookieValue();
+  void loadTranslationValue();
 });
 onBeforeUnmount(() => {
   document.removeEventListener("keydown", onKey);
@@ -582,7 +630,7 @@ onBeforeUnmount(() => {
 
         <section v-show="activeTab === 'sync'" class="section">
           <h3 class="section-title">WebDAV sync</h3>
-          <form class="sync-connection" @submit.prevent="saveSync">
+          <form class="fields" @submit.prevent="saveSync">
             <input
               v-model="config.url"
               type="url"
@@ -639,6 +687,52 @@ onBeforeUnmount(() => {
           </form>
           <p v-if="statusLine" class="dialog-status">{{ statusLine }}</p>
           <p v-if="syncConfigError" class="dialog-error">{{ syncConfigError }}</p>
+        </section>
+
+        <section v-show="activeTab === 'translation'" class="section">
+          <h3 class="section-title">Translation</h3>
+          <form class="fields" @submit.prevent="saveTranslationValue">
+            <label class="schedule-switch">
+              <input
+                v-model="translation.enabled"
+                type="checkbox"
+                :disabled="busy"
+              />
+              <span>Translate titles and excerpts</span>
+            </label>
+            <input
+              v-model="translation.base_url"
+              type="url"
+              placeholder="Base URL — https://openrouter.ai/api/v1"
+              autocomplete="off"
+              :disabled="busy"
+            />
+            <input
+              v-model="translation.api_key"
+              type="password"
+              placeholder="API key"
+              autocomplete="off"
+              :disabled="busy"
+            />
+            <input
+              v-model="translation.model"
+              type="text"
+              placeholder="Model — deepseek/deepseek-chat-v3"
+              autocomplete="off"
+              :disabled="busy"
+            />
+            <div class="row">
+              <button type="submit" :disabled="busy">Save</button>
+            </div>
+          </form>
+          <p class="schedule-hint">
+            Titles and excerpts are translated by any OpenAI-compatible
+            provider; the reference endpoint is openrouter.ai/api/v1. The key
+            is kept on this device and never travels with a sync document.
+          </p>
+          <p v-if="translationError" class="dialog-error">
+            {{ translationError }}
+          </p>
         </section>
 
         <div class="dialog-actions">
@@ -761,18 +855,24 @@ onBeforeUnmount(() => {
   font-size: 0.75rem;
   color: #888;
 }
-.sync-connection {
+/* `.row` is one line of controls — an input beside its button — and every
+   field of a form that has more than one gets its own line instead. Two
+   shapes, so no form has to fake one: a single-line form (Add feed, New
+   folder, the X cookie) keeps `.row`, a field list (WebDAV, Translation) uses
+   `.fields`, which is what stops four inputs from sharing a row they cannot
+   fit. */
+.fields {
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
 }
-.sync-connection input:not([type="checkbox"]) {
+.fields input:not([type="checkbox"]) {
   padding: 0.4rem 0.5rem;
   border: 1px solid #ccc;
   border-radius: 4px;
   font-size: 0.85rem;
 }
-.sync-connection .checkbox {
+.fields .checkbox {
   display: flex;
   align-items: center;
   gap: 0.35rem;

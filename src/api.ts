@@ -43,8 +43,17 @@ export interface Entry {
   id: number;
   feed_id: number;
   title: string;
+  /** Translated title when one exists and translation is on; absent or null
+   *  means the row and pane show `title`. The pair with `excerpt_zh` is
+   *  stored together, so a row is never half-translated. */
+  title_zh?: string | null;
   link: string | null;
   content_html: string;
+  /** Translated excerpt under the same rule as `title_zh`. */
+  excerpt_zh?: string | null;
+  /** The entry's own excerpt, untranslated — the other half of the pair the
+   *  reading pane shows under the translation. */
+  excerpt: string;
   /** The same cover the row shows, so the reading pane can lead with it when the
    *  stored body carries no media of its own. */
   image_url: string | null;
@@ -62,9 +71,14 @@ export interface EntryListItem {
   id: number;
   feed_id: number;
   title: string;
+  /** Translated title when one exists and translation is on; absent or null
+   *  means the row shows `title`. */
+  title_zh?: string | null;
   link: string | null;
   /** Plain-text snippet derived at ingest; empty when the entry has no text. */
   excerpt: string;
+  /** Translated excerpt under the same rule as `title_zh`. */
+  excerpt_zh?: string | null;
   /** Absolute cover image URL, when the feed declared or contained one. */
   image_url: string | null;
   published_at: string | null;
@@ -104,6 +118,18 @@ export interface FeedRefresh {
  *  feed, edited in the feed's own dialog. */
 export interface RefreshSettings {
   enabled: boolean;
+}
+
+/** How titles and excerpts are translated. Device-local like the refresh
+ *  schedule: it never enters the sync document. The generic
+ *  OpenAI-compatible triple — base URL, key, model — so any compatible
+ *  provider fits by configuration alone. All-empty and off when nothing has
+ *  been saved. */
+export interface TranslationSettings {
+  enabled: boolean;
+  base_url: string;
+  api_key: string;
+  model: string;
 }
 
 /** How long this installation keeps stored entries. Device-local like the
@@ -153,6 +179,24 @@ export function listEntries(
   limit: number,
 ): Promise<EntryListItem[]> {
   return invoke<EntryListItem[]>("list_entries", { view, scope, after, limit });
+}
+
+/**
+ * The rows of a view and scope from `from` onward, the row at `from` itself
+ * included when it still matches the view.
+ *
+ * What a reload of the window the reader already has asks for: it refreshes
+ * those rows without moving the window's starting point to the newest entry,
+ * which is what would put rows the reader has not seen above the row they are
+ * reading.
+ */
+export function listWindowFrom(
+  view: EntryView,
+  scope: EntryScope,
+  from: Cursor,
+  limit: number,
+): Promise<EntryListItem[]> {
+  return invoke<EntryListItem[]>("list_window", { view, scope, from, limit });
 }
 
 /** How many entries match a view and scope, for the list's progress total. */
@@ -231,6 +275,51 @@ export function loadRetention(): Promise<RetentionSetting> {
 
 export function saveRetention(setting: RetentionSetting): Promise<void> {
   return invoke("save_retention", { setting });
+}
+
+export function loadTranslationSettings(): Promise<TranslationSettings> {
+  return invoke<TranslationSettings>("load_translation_settings");
+}
+
+/** Refused by the backend with an error naming the missing field when the
+ *  switch is on and a field is empty — the dialog shows that message. */
+export function saveTranslationSettings(
+  settings: TranslationSettings,
+): Promise<void> {
+  return invoke("save_translation_settings", { settings });
+}
+
+/**
+ * One row a translation batch changed, in the shape the caller needs to show
+ * it where it already is: the translation now stored, or two nulls for a row
+ * whose stale translation was cleared because its source turned out to be
+ * Chinese already. Rows rather than a count is what lets the list update in
+ * place — re-reading it would re-anchor the loaded window on the newest row.
+ */
+export interface TranslationWrite {
+  id: number;
+  title_zh: string | null;
+  excerpt_zh: string | null;
+}
+
+/** What one round of the queue did: the rows it changed, and whether an
+ *  eligible entry is still waiting.
+ *
+ *  `pending` is what an empty `written` cannot say on its own — "the queue is
+ *  clean" and "this round failed" both arrive as an empty list, and only the
+ *  caller can tell them apart: it retries a pending round and leaves a quiet
+ *  one alone. */
+export interface BatchOutcome {
+  written: TranslationWrite[];
+  pending: boolean;
+}
+
+/** Translate one batch of entries' titles and excerpts; resolves with the
+ *  rows it changed and whether anything is still waiting. An empty result
+ *  with `pending: false` is a finished queue, while a rejection is a
+ *  configuration problem the caller is expected to show once. */
+export function translateBatch(): Promise<BatchOutcome> {
+  return invoke<BatchOutcome>("translate_batch");
 }
 
 /** The cookie the X source collects with, or `null` when none is stored. */

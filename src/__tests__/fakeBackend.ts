@@ -9,6 +9,7 @@ import type {
   RefreshSettings,
   SyncConfig,
   SyncStatus,
+  TranslationWrite,
 } from "../api";
 
 /** A stored entry as the backend sees it: rows carry their ordering position,
@@ -17,9 +18,13 @@ export interface StoredEntry {
   id: number;
   feed_id: number;
   title: string;
+  /** Translated title when the queue has written one for this row. */
+  title_zh?: string | null;
   link: string | null;
   content_html: string;
   excerpt: string;
+  /** Translated excerpt; stored and shown as a pair with `title_zh`. */
+  excerpt_zh?: string | null;
   image_url: string | null;
   published_at: string | null;
   sort_key: string;
@@ -65,6 +70,25 @@ export class FakeBackend {
   /** Whether the library holds changes the recorded document has not been
    *  given. Cleared by a sync, as `db.rs` clears it. */
   syncPending = false;
+
+  /** What a translation batch writes when it next runs — the rows it reaches
+   *  and the text it stores for them. Consumed by the call, like the real
+   *  queue's candidates: a row reported once is translated and stops being
+   *  pending. Empty by default, which is what most tests should see. */
+  translationWrites: TranslationWrite[] = [];
+
+  /** What each successive `translate_batch` reports: the rows it wrote, and
+   *  whether anything is still waiting. `pending` defaults to "another round
+   *  is scripted", which is what a test means when it leaves it out. Takes
+   *  precedence over the single-shot `translationWrites` while it lasts. */
+  translationWriteRounds: Array<{
+    written: TranslationWrite[];
+    pending?: boolean;
+  }> = [];
+
+  /** When set, `translate_batch` rejects with this message, as the real
+   *  command does for a configuration-class refusal. */
+  translationError: string | null = null;
 
   /** What the next sync reports. */
   syncOutcome: SyncStatus = {
@@ -162,6 +186,8 @@ export class FakeBackend {
         };
       case "list_entries":
         return this.listEntries(args);
+      case "list_window":
+        return this.listWindow(args);
       case "count_entries":
         return this.filtered(args).length;
       case "get_entry": {
@@ -223,6 +249,32 @@ export class FakeBackend {
         )];
       case "load_refresh_settings":
         return { ...this.refreshSettings };
+      case "translate_batch": {
+        if (this.translationError !== null) {
+          throw new Error(this.translationError);
+        }
+        // One answer per call: rounds take precedence while they last, then
+        // the single-shot writes, which are consumed like the real queue's
+        // candidates — reported once, then nothing is pending.
+        const scripted = this.translationWriteRounds.shift();
+        const round = scripted ?? {
+          written: this.consumeTranslationWrites(),
+          pending: false,
+        };
+        // Stored like the Rust side stores them, so a later list read shows
+        // them too — and reported back so the caller can show them in place.
+        for (const write of round.written) {
+          const entry = this.entries.find((e) => e.id === write.id);
+          if (entry) {
+            entry.title_zh = write.title_zh;
+            entry.excerpt_zh = write.excerpt_zh;
+          }
+        }
+        return {
+          written: round.written.map((write) => ({ ...write })),
+          pending: round.pending ?? this.translationWriteRounds.length > 0,
+        };
+      }
       case "save_refresh_settings": {
         const settings = args.settings as RefreshSettings;
         this.refreshSettings = { ...settings };
@@ -266,24 +318,42 @@ export class FakeBackend {
   }
 
   private listEntries(args: Args): StoredEntry[] {
+    return this.rowsFrom(args, (args.after ?? null) as Cursor | null, false);
+  }
+
+  /** `db::list_window_from`: from `args.from`, that row included when it still
+   *  matches the view — the query a reload of the loaded window makes. */
+  private listWindow(args: Args): StoredEntry[] {
+    return this.rowsFrom(args, args.from as Cursor, true);
+  }
+
+  private rowsFrom(args: Args, from: Cursor | null, inclusive: boolean): StoredEntry[] {
     const view = args.view as EntryView;
     const scope = args.scope as EntryScope;
-    const after = (args.after ?? null) as Cursor | null;
     const limit = args.limit as number;
 
     const ordered = this.filtered({ view, scope }).sort(
       (a, b) =>
         b.sort_key.localeCompare(a.sort_key) || b.id - a.id,
     );
-    const tail = after
+    const tail = from
       ? ordered.filter(
           (e) =>
-            e.sort_key < after.sort ||
-            (e.sort_key === after.sort && e.id < after.id),
+            e.sort_key < from.sort ||
+            (e.sort_key === from.sort &&
+              (inclusive ? e.id <= from.id : e.id < from.id)),
         )
       : ordered;
     // One row beyond the page, exactly like `db::list_entries`.
     return tail.slice(0, limit + 1).map((e) => ({ ...e }));
+  }
+
+  /** The single-shot `translationWrites`, handed out once — the same
+   *  consume-once rule the real queue's candidates follow. */
+  private consumeTranslationWrites(): TranslationWrite[] {
+    const writes = this.translationWrites;
+    this.translationWrites = [];
+    return writes;
   }
 
   /** Unread entries of one feed, the figure `db::list_feeds` computes in SQL. */

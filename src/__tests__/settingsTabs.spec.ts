@@ -75,6 +75,7 @@ const TAB_SECTIONS: [string, string[]][] = [
   ["Sync", ["Sync", "WebDAV sync"]],
   ["Behavior", ["Refresh", "Retention"]],
   ["Sources", ["X timeline"]],
+  ["Translation", ["Translation"]],
 ];
 
 const ALL_SECTION_TITLES = TAB_SECTIONS.flatMap(([, titles]) => titles);

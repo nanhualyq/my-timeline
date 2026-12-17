@@ -168,10 +168,10 @@ describe("touch layout controls", () => {
     // what gives dialog buttons their 44px minimum — it covers Close, Add,
     // and these tabs alike, so a tab added here is sized without doing
     // anything. jsdom performs no layout, so the coverage is asserted
-    // structurally: a touch input, four tab buttons, inside `.dialog`.
+    // structurally: a touch input, five tab buttons, inside `.dialog`.
     expect(document.documentElement.dataset.input).toBe("touch");
     const tabs = document.querySelectorAll(".dialog .tab");
-    expect(tabs).toHaveLength(4);
+    expect(tabs).toHaveLength(5);
     for (const tab of tabs) expect(tab.tagName).toBe("BUTTON");
   });
 

@@ -86,6 +86,9 @@ const emit = defineEmits<{
   syncApplied: [];
   /** The outcome of a sync activated from the list's controls, for the report area. */
   syncReport: [status: SyncStatus];
+  /** The reader is back at the top of the list: the one place where rows a
+   *  reload left out above the loaded window can be shown. */
+  atTop: [];
 }>();
 
 /** The scrolling list and the row at its end that asks for another batch. */
@@ -118,7 +121,29 @@ watch(() => props.selectedEntryId, revealCursor, { flush: "post" });
  * `display: none` subtree. The container therefore asks once the list is back
  * on screen, which is also the only moment the reveal is worth anything.
  */
-defineExpose({ visibleRowCount, revealEntry: revealCursor });
+/**
+ * Whether the reader is at the top of the list — the state a reload reads
+ * before deciding whether it may put newer rows above the loaded window.
+ *
+ * Tracked rather than measured: the narrow layout hides the list behind the
+ * reading pane, and a `display: none` box has no scroll position to read, so
+ * the last thing the reader actually did is what survives being hidden.
+ */
+const atTopState = ref(true);
+
+/** Every scroll is a chance to update that state, and reaching the top is the
+ *  moment what was left out above the window can finally be loaded. */
+function onListScroll() {
+  const top = (listEl.value?.scrollTop ?? 0) < 1;
+  atTopState.value = top;
+  if (top) emit("atTop");
+}
+
+function atTop(): boolean {
+  return atTopState.value;
+}
+
+defineExpose({ visibleRowCount, revealEntry: revealCursor, atTop });
 
 /**
  * Rows that fit in the list box. Measured from a rendered row rather than from
@@ -575,6 +600,7 @@ function plural(count: number, one: string, many: string): string {
         class="entries"
         :class="{ following: pullActive }"
         :style="pullStyle()"
+        @scroll="onListScroll"
         @touchstart="onListTouchStart"
         @touchmove="onListTouchMove"
         @touchend="onListTouchEnd"
@@ -628,8 +654,8 @@ function plural(count: number, one: string, many: string): string {
               @error="markCoverBroken(entry.id)"
             />
             <div class="entry-body">
-              <span class="entry-title">{{ entry.title }}</span>
-              <span v-if="entry.excerpt" class="entry-excerpt">{{ entry.excerpt }}</span>
+              <span class="entry-title">{{ entry.title_zh ?? entry.title }}</span>
+              <span v-if="entry.excerpt_zh ?? entry.excerpt" class="entry-excerpt">{{ entry.excerpt_zh ?? entry.excerpt }}</span>
               <span class="entry-meta">
                 <span v-if="feedLabel(entry)" class="entry-feed">{{ feedLabel(entry) }}</span>
                 <span class="entry-date" :title="fullTime(entry)">{{ fmtTime(entry) }}</span>
