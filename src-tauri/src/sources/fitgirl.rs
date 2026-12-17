@@ -20,10 +20,12 @@
 //! the move has also already been through ammonia, so the move reorders
 //! sanitised nodes and introduces nothing.
 //!
-//! One kind of post is not stored at all: the site's update roundups, which
-//! the publisher files under its own `Updates Digest` category. They are link
-//! roundups with no value to this reader, and they arrive often, so a
-//! collection drops them before anything is derived or written.
+//! Two kinds of post are not stored at all: the site's update roundups,
+//! which the publisher files under its own `Updates Digest` category, and the
+//! repack-update notices whose title ends with `Repack Updated` — link
+//! roundups and duplicate announcements with no value to this reader, which
+//! arrive often, so a collection drops them before anything is derived or
+//! written.
 
 use super::{Collecting, Source};
 use crate::fetch::{self, FetchError, ParsedFeed};
@@ -53,6 +55,24 @@ const SECTION_HEADING: &str = "Screenshots";
 /// anything else. If the category disappears, digests are stored again — the
 /// status quo, not a failure, the same degradation [`SECTION_HEADING`] accepts.
 const DIGEST_CATEGORY: &str = "Updates Digest";
+
+/// The ending the publisher gives its repack-update notices — `Wartales
+/// Repack Updated`, `Persona 4 Golden Repack Updated` — matched as an exact
+/// suffix of an item's title.
+///
+/// Measured on the live site (2026-07 → 2026-12): every notice sampled from
+/// 2016 to 2026 ends with it, and the alternatives do not decide. The
+/// notices are filed under `Uncategorized`, which the `Upcoming Repacks` post
+/// and the site's donation/news posts share, so the category cannot tell them
+/// apart; their slugs are usually `<game>-repack-updated`, but `World of
+/// Final Fantasy Repack Updated` keeps the slug `woff-woff-woff`, so the slug
+/// misses real notices; and the body's opening sentence (`This is just a
+/// notice for my subscribers …`) is absent from two of the five notices this
+/// rule was written for. A title containing `Updated` without ending this way
+/// is collected as any other title. If the publisher rewords the ending,
+/// notices are stored again — the status quo, not a failure, the same
+/// degradation [`SECTION_HEADING`] accepts.
+const NOTICE_TITLE_SUFFIX: &str = "Repack Updated";
 
 pub struct FitGirl;
 
@@ -84,20 +104,23 @@ async fn collect() -> Result<ParsedFeed, FetchError> {
 ///
 /// Split from [`collect`] so every test here runs without the network:
 /// identity, excerpt and cover are the shared `parse_feed` rules, and the only
-/// thing this source adds is the section relocation. A payload that is not a
+/// things this source adds are the two collection-time skips (the digest
+/// roundups and the `Repack Updated` notices) and the section relocation. A
+/// payload that is not a
 /// feed fails with a message that says so, on the same terms as every other
 /// ingest path: the status travels with the error when the server sent one.
 fn from_bytes(bytes: &[u8]) -> Result<ParsedFeed, FetchError> {
     let mut feed = fetch::parse_feed(bytes)
         .map_err(|error| FetchError::plain(format!("not a FitGirl feed: {error}")))?;
-    // Drop the roundups first: a skipped item pays no relocation work, and
-    // everything downstream — the move, the store, the counts — sees only the
-    // items that become entries.
+    // Drop the roundups and the notices first: a skipped item pays no
+    // relocation work, and everything downstream — the move, the store, the
+    // counts — sees only the items that become entries.
     feed.entries.retain(|entry| {
         !entry
             .categories
             .iter()
             .any(|category| category == DIGEST_CATEGORY)
+            && !entry.title.ends_with(NOTICE_TITLE_SUFFIX)
     });
     for entry in &mut feed.entries {
         entry.content_html = relocate_screenshots(&entry.content_html);
@@ -237,12 +260,18 @@ mod tests {
     /// survive the digest skip.
     const UPCOMING_BODY: &str = r#"<h3>Upcoming Repacks</h3><ul><li>Example Game 2</li><li>Example Game 3</li></ul>"#;
 
-    /// The fixture feed: the game post, the digest post, and the upcoming-list
-    /// post above, as the publisher would serve them — categories included.
+    /// The repack-update notice: the publisher's own opening sentence, filed
+    /// under `Uncategorized` exactly like the upcoming list, and titled to
+    /// end with `Repack Updated`.
+    const NOTICE_BODY: &str = r#"<p>This is just a notice for my subscribers about freshly updated <strong><a href="https://fitgirl-repacks.site/wartales/">Wartales repack</a></strong>. Now it’s updated to The Mercenaries Edition v1.0.49836 and includes 10 DLCs/Bonuses.</p>"#;
+
+    /// The fixture feed: the game post, the digest post, the upcoming-list
+    /// post, and the repack-update notice above, as the publisher would serve
+    /// them — categories included.
     fn fixture() -> String {
         format!(
-            "<?xml version=\"1.0\"?><rss version=\"2.0\"              xmlns:content=\"http://purl.org/rss/1.0/modules/content/\"><channel>             <title>FitGirl Fixture</title><link>https://fitgirl-repacks.site/</link>             <item><title>Example Game</title><link>https://fitgirl-repacks.site/?p=68049</link>             <guid>https://fitgirl-repacks.site/?p=68049</guid>             <pubDate>Thu, 03 Dec 2026 08:00:00 +0000</pubDate>             <category><![CDATA[Lossless Repack]]></category>             <content:encoded><![CDATA[{}]]></content:encoded></item>             <item><title>Updates Digest</title><link>https://fitgirl-repacks.site/?p=68050</link>             <guid>https://fitgirl-repacks.site/?p=68050</guid>             <category><![CDATA[Updates Digest]]></category>             <content:encoded><![CDATA[{}]]></content:encoded></item>             <item><title>Upcoming Repacks</title><link>https://fitgirl-repacks.site/upcoming-repacks-10/</link>             <guid>https://fitgirl-repacks.site/?p=68051</guid>             <pubDate>Fri, 11 Dec 2026 01:23:01 +0000</pubDate>             <category><![CDATA[Uncategorized]]></category>             <content:encoded><![CDATA[{}]]></content:encoded></item></channel></rss>",
-            POST_BODY, DIGEST_BODY, UPCOMING_BODY
+            "<?xml version=\"1.0\"?><rss version=\"2.0\"              xmlns:content=\"http://purl.org/rss/1.0/modules/content/\"><channel>             <title>FitGirl Fixture</title><link>https://fitgirl-repacks.site/</link>             <item><title>Example Game</title><link>https://fitgirl-repacks.site/?p=68049</link>             <guid>https://fitgirl-repacks.site/?p=68049</guid>             <pubDate>Thu, 03 Dec 2026 08:00:00 +0000</pubDate>             <category><![CDATA[Lossless Repack]]></category>             <content:encoded><![CDATA[{}]]></content:encoded></item>             <item><title>Updates Digest</title><link>https://fitgirl-repacks.site/?p=68050</link>             <guid>https://fitgirl-repacks.site/?p=68050</guid>             <category><![CDATA[Updates Digest]]></category>             <content:encoded><![CDATA[{}]]></content:encoded></item>             <item><title>Upcoming Repacks</title><link>https://fitgirl-repacks.site/upcoming-repacks-10/</link>             <guid>https://fitgirl-repacks.site/?p=68051</guid>             <pubDate>Fri, 11 Dec 2026 01:23:01 +0000</pubDate>             <category><![CDATA[Uncategorized]]></category>             <content:encoded><![CDATA[{}]]></content:encoded></item>             <item><title>Wartales Repack Updated</title><link>https://fitgirl-repacks.site/wartales-repack-updated-7/</link>             <guid>https://fitgirl-repacks.site/?p=84620</guid>             <pubDate>Sat, 13 Dec 2026 19:18:37 +0000</pubDate>             <category><![CDATA[Uncategorized]]></category>             <content:encoded><![CDATA[{}]]></content:encoded></item></channel></rss>",
+            POST_BODY, DIGEST_BODY, UPCOMING_BODY, NOTICE_BODY
         )
     }
 
@@ -270,9 +299,10 @@ mod tests {
     #[test]
     fn entries_carry_the_publishers_identity_and_time() {
         let feed = from_bytes(fixture().as_bytes()).unwrap();
-        // The fixture mirrors what the publisher serves — game, digest and
-        // upcoming-list posts — and the digest item is skipped, so the two
-        // stored entries are the game and the upcoming list.
+        // The fixture mirrors what the publisher serves — game, digest,
+        // upcoming-list and notice posts — and the digest item and the notice
+        // are skipped, so the two stored entries are the game and the upcoming
+        // list.
         assert_eq!(feed.entries.len(), 2);
         let post = &feed.entries[0];
         assert_eq!(post.guid, "https://fitgirl-repacks.site/?p=68049");
@@ -377,6 +407,77 @@ mod tests {
     }
 
     #[test]
+    fn a_notice_is_skipped_for_its_title_ending_not_for_its_category() {
+        // The notice and the upcoming list are both filed under
+        // `Uncategorized`: the title's ending is what separates them, so the
+        // list post stays and the notice does not.
+        let feed = from_bytes(fixture().as_bytes()).unwrap();
+        assert_eq!(
+            feed.entries
+                .iter()
+                .map(|entry| entry.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Example Game", "Upcoming Repacks"],
+            "the notice occupies no row; the game and the upcoming list do",
+        );
+        assert!(
+            feed.entries
+                .iter()
+                .all(|entry| entry.guid != "https://fitgirl-repacks.site/?p=84620"),
+            "the notice carries no identity into the store",
+        );
+    }
+
+    #[test]
+    fn a_feed_of_only_repack_update_notices_is_an_empty_collection_not_a_failure() {
+        let feed = from_bytes(
+            feed_of(
+                "Wartales Repack Updated",
+                "wartales-repack-updated-7/",
+                "Uncategorized",
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        assert!(
+            feed.entries.is_empty(),
+            "every item skipped reads as a collection carrying no entries",
+        );
+    }
+
+    #[test]
+    fn the_title_s_ending_decides_not_the_words_it_contains() {
+        // A game post whose title carries `Updated` inside but does not end
+        // with the notice's ending is stored …
+        let stored = from_bytes(
+            feed_of(
+                "Wartales: The Mercenaries Edition – Updated v1.0.49836 + 10 DLCs/Bonuses",
+                "wartales/",
+                "Lossless Repack",
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(stored.entries.len(), 1);
+
+        // … and the notice's own ending skips the item whatever category it
+        // is filed under.
+        let skipped = from_bytes(
+            feed_of(
+                "Wartales Repack Updated",
+                "wartales-repack-updated-7/",
+                "Lossless Repack",
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        assert!(
+            skipped.entries.is_empty(),
+            "the ending decides, not the category",
+        );
+    }
+
+    #[test]
     fn the_category_decides_whether_an_item_is_stored_not_its_title() {
         // An ordinary title filed under the digest category is skipped …
         let filed = from_bytes(feed_of("Example Game", "?p=68100", DIGEST_CATEGORY).as_bytes())
@@ -445,6 +546,19 @@ mod tests {
                 .all(|entry| !entry.title.starts_with("Updates Digest")),
             "no update roundup reaches the list; if one does, the publisher \
              has renamed its category and the skip no longer matches",
+        );
+        // Same shape for the repack-update notices, whose rule keys on the
+        // title's ending because their category (`Uncategorized`) is shared
+        // with posts that must be kept. This sees a reworded notice only when
+        // one is in the feed: the publisher removed the notices this rule was
+        // written for days after publishing them, so a run may well carry
+        // none — the fixture tests above are what prove the rule itself.
+        assert!(
+            feed.entries
+                .iter()
+                .all(|entry| !entry.title.ends_with(NOTICE_TITLE_SUFFIX)),
+            "no repack-update notice reaches the list; if one does, the \
+             publisher has reworded its notices and the skip no longer matches",
         );
         let post = feed
             .entries

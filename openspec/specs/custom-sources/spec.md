@@ -378,15 +378,21 @@ when it was published rather than by when it was collected.
 
 The system SHALL provide the source `fitgirl` with the path `feed`, collecting
 `https://fitgirl-repacks.site/feed/` and carrying the items the feed holds when
-it is collected, except for the items the publisher files under the WordPress
-category `Updates Digest`, which a collection of this source SHALL skip: no
-entry SHALL be stored for such an item, it SHALL be counted by no list, and
-skipping it SHALL NOT be reported as a failure or as a collection that found
-nothing. Each entry SHALL carry its title, its article link, the publication
-time the publisher states, and the publisher's own GUID as its identity, so
-that the same post collected again remains the same stored entry. Items of any
-other category SHALL be collected exactly as they are today, the site's
-`Upcoming Repacks` post among them.
+it is collected, except for the items this source skips: the items the
+publisher files under the WordPress category `Updates Digest`, and the items
+whose title ends with `Repack Updated` — the publisher's repack-update
+notices, which announce a game post already carried. For either kind no entry
+SHALL be stored, the item SHALL be counted by no list, and skipping it SHALL
+NOT be reported as a failure or as a collection that found nothing. The title
+rule SHALL decide on the title's ending alone: a title containing `Updated`
+earlier, or `Repack Updated` as part of a longer title, SHALL be collected as
+any other title, and no item SHALL be skipped for its category beyond the
+`Updates Digest` rule. Each entry SHALL carry its title, its article link, the
+publication time the publisher states, and the publisher's own GUID as its
+identity, so that the same post collected again remains the same stored entry.
+Items of any other kind SHALL be collected exactly as they are today, the
+site's `Upcoming Repacks` post — `Uncategorized`, like the notices — among
+them.
 
 The stored body SHALL be the feed's content for the entry, with the Screenshots
 section relocated: that section is the heading whose text begins with
@@ -402,8 +408,7 @@ A collection that cannot read the feed SHALL fail with a message naming what
 came back, including the response's status when the publisher sent one, and
 SHALL NOT be recorded as a collection that found nothing. A collection that
 reads the feed and finds it carrying no items, or carrying only items of the
-`Updates Digest` category, SHALL be a successful collection carrying no
-entries.
+two skipped kinds, SHALL be a successful collection carrying no entries.
 
 #### Scenario: Adding the feed
 
@@ -420,10 +425,27 @@ entries.
   skip message is reported, and the feed's other items are stored as they
   would be otherwise
 
+#### Scenario: A repack-update notice is not stored
+
+- **WHEN** the feed carries an item whose title ends with `Repack Updated`,
+  such as `Wartales Repack Updated`
+- **THEN** no entry is stored for it, it is counted by no list, no failure or
+  skip message is reported, and the feed's other items are stored as they
+  would be otherwise
+
+#### Scenario: The title's ending decides, not the words it contains
+
+- **WHEN** the feed carries a game post whose title contains `Updated` but does
+  not end with `Repack Updated`, such as
+  `Wartales: The Mercenaries Edition – Updated v1.0.49836 + 10 DLCs/Bonuses`
+- **THEN** it is stored as an entry with its title, link and publisher GUID as
+  identity
+
 #### Scenario: Posts of other categories are collected as today
 
 - **WHEN** the feed carries the site's `Upcoming Repacks` post, filed under
-  `Uncategorized`, alongside game posts filed under their genre categories
+  `Uncategorized` — the category the notices are filed under too — alongside
+  game posts filed under their genre categories
 - **THEN** each of them is stored as an entry with its title, link and
   publisher GUID as identity, and none of them is dropped for being a list
   rather than a game post
@@ -432,6 +454,13 @@ entries.
 
 - **WHEN** every item the feed carries is filed under the `Updates Digest`
   category
+- **THEN** the collection succeeds carrying no entries, and the refresh
+  reports it the same way it reports a collection that carried no items rather
+  than as a failure
+
+#### Scenario: A feed of only repack-update notices is an empty collection, not a failure
+
+- **WHEN** every item the feed carries is titled to end with `Repack Updated`
 - **THEN** the collection succeeds carrying no entries, and the refresh
   reports it the same way it reports a collection that carried no items rather
   than as a failure
