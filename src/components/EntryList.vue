@@ -614,6 +614,7 @@ function plural(count: number, one: string, many: string): string {
           :class="{
             active: entry.id === selectedEntryId,
             unread: !entry.is_read,
+            starred: entry.is_starred,
             'narrow-row': narrow,
             'touch-row': touch,
             dragging: dragIntentFor(entry) !== null,
@@ -660,7 +661,7 @@ function plural(count: number, one: string, many: string): string {
                 <span v-if="feedLabel(entry)" class="entry-feed">{{ feedLabel(entry) }}</span>
                 <span class="entry-date" :title="fullTime(entry)">{{ fmtTime(entry) }}</span>
                 <span v-if="showsStarMark(entry)" class="entry-star-mark">
-                  <span aria-hidden="true">&#9733;</span>
+                  <span class="entry-star-glyph" aria-hidden="true">&#9733;</span>
                   <span class="sr-only">Starred</span>
                 </span>
                 <!-- The pointer layout's controls, in the meta line: a pointer
@@ -1033,6 +1034,29 @@ function plural(count: number, one: string, many: string): string {
 .entry.active .entry-surface {
   background: #e3efff;
 }
+/* A starred row says so before the reader reaches its star control: a warm
+   wash and a gold rule down the leading edge. The rule is an inset shadow so
+   the surface keeps its exact box under the drag's translateX, and the states
+   already on the surface are given explicit variants rather than left to the
+   cascade — the generic hover, press and selection rules above all sit at the
+   same specificity as the base rule and would otherwise win by order alone. */
+.entry.starred .entry-surface {
+  background: #fffdf4;
+  box-shadow: inset 3px 0 0 #d4a017;
+}
+@media (hover: hover) and (pointer: fine) {
+  .entry.starred:hover .entry-surface {
+    background: #fdf7e4;
+  }
+}
+.entry.starred:active .entry-surface {
+  background: #f7f0da;
+}
+/* The open entry keeps the selection's blue; the gold rule stays, so a
+   starred row that is also the one being read still reads as starred. */
+.entry.starred.active .entry-surface {
+  background: #e3efff;
+}
 .entry-cover {
   /* Stretched rather than sized: the row height is fixed, so the cover simply
      fills the row's interior and the two can never drift apart. */
@@ -1104,10 +1128,18 @@ function plural(count: number, one: string, many: string): string {
   flex-shrink: 0;
 }
 /* A touch row's starred state, once the row no longer carries a star button.
-   The glyph is decorative; the label beside it is what a screen reader reads. */
+   The glyph is decorative; the label beside it is what a screen reader reads.
+   The amber chip sits on the glyph alone, so the "· " separator in front of
+   it stays on the row's background instead of being swallowed by it. */
 .entry-star-mark {
   flex-shrink: 0;
-  color: #d4a017;
+}
+.entry-star-glyph {
+  color: #9a6a00;
+  background: #fdf1d0;
+  border-radius: 4px;
+  font-weight: 700;
+  padding: 0 0.15rem;
 }
 .entry-date + .entry-star-mark::before,
 .entry-feed + .entry-star-mark::before {
@@ -1146,8 +1178,20 @@ function plural(count: number, one: string, many: string): string {
     color: #d4a017;
   }
 }
+/* The starred star carries the amber treatment: a deep-gold, bold glyph on a
+   light chip, so the state reads in a dense list where #d4a017 alone did not.
+   The chip is set after the generic hover rule above, so hovering a starred
+   star must deepen it itself rather than let the gray wash it out. */
 .star.starred {
-  color: #d4a017;
+  color: #9a6a00;
+  background: #fdf1d0;
+  font-weight: 700;
+}
+@media (hover: hover) and (pointer: fine) {
+  .star.starred:hover {
+    background: #f7e3b0;
+    color: #9a6a00;
+  }
 }
 /* The row's actions trigger. Revealed by the row being pointed at, by the row
    the cursor is on, and by the row that holds keyboard focus — a tab stop the

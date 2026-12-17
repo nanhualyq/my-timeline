@@ -326,6 +326,19 @@ describe("row detail", () => {
     expect(row.find(".entry-star-mark").exists()).toBe(false);
   });
 
+  // The row's own background treatment hangs off this class; the styles that
+  // paint it live in the component's <style>, which jsdom never evaluates, so
+  // the binding itself is what a test can hold on to.
+  it("carries the starred state on the row itself", () => {
+    const wrapper = render({
+      entries: [makeRow(1, { is_starred: true }), makeRow(2)],
+    });
+
+    const [starred, plain] = wrapper.findAll(".entry");
+    expect(starred.classes()).toContain("starred");
+    expect(plain.classes()).not.toContain("starred");
+  });
+
   it("draws the star and the actions trigger inside the meta line", () => {
     const wrapper = render({ entries: [makeRow(1)] });
 

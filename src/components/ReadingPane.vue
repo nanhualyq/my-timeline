@@ -940,8 +940,14 @@ defineExpose({ scrollByScreens, scrollToTop, articleText, focusGalleryImage });
   -webkit-user-select: none;
   user-select: none;
 }
+/* The starred star wears the same amber chip as a list row's — deep gold on
+   a light chip — so the state reads at a glance in the header and in the
+   floating control alike. `.icon-toggle` already supplies the box (radius and
+   padding), so the chip simply fills it. */
 .star-toggle.starred {
-  color: #d4a017;
+  color: #9a6a00;
+  background: #fdf1d0;
+  font-weight: 700;
 }
 .back {
   /* A screen-level control on the narrow layout: it has to be tappable. */
@@ -972,6 +978,17 @@ defineExpose({ scrollByScreens, scrollToTop, articleText, focusGalleryImage });
    borderless glyph otherwise looks like it did nothing. */
 .icon-toggle:active {
   background: #ddd;
+}
+/* The star's chip must survive the shared hover and press grays above: they
+   sit at the same specificity and later in the sheet, so without these the
+   state's own background would be washed out exactly while the pointer is on
+   the control. Hover deepens the chip, a press darkens it — the feedback never
+   drops the state it is giving feedback for. */
+.star-toggle.starred:hover {
+  background: #f7e3b0;
+}
+.star-toggle.starred:active {
+  background: #efd48f;
 }
 .content {
   padding: 1rem 1.25rem;
