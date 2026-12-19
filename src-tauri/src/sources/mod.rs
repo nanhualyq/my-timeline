@@ -31,6 +31,7 @@ use url::Url;
 
 pub mod bbc;
 pub mod caixin;
+pub mod cdt;
 pub mod douban;
 pub mod dxy;
 pub mod fitgirl;
@@ -74,6 +75,7 @@ pub trait Source: Sync {
 /// Every source this build provides. Adding a site is one file and one line here.
 static BBC: bbc::Bbc = bbc::Bbc;
 static CAIXIN: caixin::Caixin = caixin::Caixin;
+static CDT: cdt::Cdt = cdt::Cdt;
 static DOUBAN: douban::Douban = douban::Douban;
 static DXY: dxy::Dxy = dxy::Dxy;
 static FITGIRL: fitgirl::FitGirl = fitgirl::FitGirl;
@@ -88,11 +90,12 @@ static X: x::X = x::X;
 #[cfg(test)]
 static FIXTURE: fixture::Fixture = fixture::Fixture;
 #[cfg(not(test))]
-static SOURCES: &[&dyn Source] = &[&BBC, &CAIXIN, &DOUBAN, &DXY, &FITGIRL, &GOLD, &LIANHEZAOBAO, &X];
+static SOURCES: &[&dyn Source] = &[&BBC, &CAIXIN, &CDT, &DOUBAN, &DXY, &FITGIRL, &GOLD, &LIANHEZAOBAO, &X];
 #[cfg(test)]
 static SOURCES: &[&dyn Source] = &[
     &BBC,
     &CAIXIN,
+    &CDT,
     &DOUBAN,
     &DXY,
     &FITGIRL,
@@ -428,6 +431,16 @@ mod tests {
     }
 
     #[test]
+    fn a_cdt_news_url_resolves_to_its_canonical_form() {
+        let resolved = resolve("timeline://cdt/news").unwrap();
+        assert_eq!(resolved.source.name(), "cdt");
+        assert_eq!(resolved.url, "timeline://cdt/news");
+
+        let shouting = resolve("timeline://CDT/News").unwrap();
+        assert_eq!(shouting.url, resolved.url);
+    }
+
+    #[test]
     fn an_unknown_value_in_a_douban_path_states_the_range() {
         let message = rejection("timeline://douban/movie_hot/11");
         assert!(message.contains("movie_hot[/<min>]"), "{message}");
@@ -441,6 +454,7 @@ mod tests {
         for name in [
             "bbc",
             "caixin",
+            "cdt",
             "douban",
             "dxy",
             "fitgirl",

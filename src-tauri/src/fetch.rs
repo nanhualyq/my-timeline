@@ -286,8 +286,13 @@ pub fn finish_entry(parts: EntryParts<'_>) -> ParsedEntry {
     }
 }
 
-/// Parse feed bytes with feed-rs and sanitize entry HTML with ammonia (ingest-time).
+/// What either ingestion path knows about one entry before the shared rules run.
 ///
+/// A feed supplies these from `feed-rs`; a collector supplies them from whatever
+/// it collected. Everything that decides how an entry looks and what it is worth
+/// — the sanitising policy, the list snippet, the cover — happens in
+/// [`finish_entry`], so a second ingestion path cannot produce a row that renders
+/// differently for no visible reason.
 /// Media RSS's `media:description` is the fallback body for an entry whose feed
 /// gives it no `description` and no `content:encoded`; a feed may carry several
 /// `media` objects (one per `media:group`), so the first non-empty wins, the same
@@ -302,7 +307,19 @@ fn media_description(entry: &feed_rs::model::Entry) -> &str {
         .unwrap_or("")
 }
 
-pub fn parse_feed(bytes: &[u8]) -> Result<ParsedFeed, String> {
+/// Parse feed bytes with feed-rs, apply a rewrite to each entry's content and summary,
+/// then sanitize and derive excerpt/cover via `finish_entry`.
+///
+/// The rewrite receives the raw content HTML and summary HTML for an entry, and returns
+/// the rewritten pair. This runs *before* `finish_entry` so the snippet and cover are
+/// derived from the rewritten content. `parse_feed` is the identity rewrite.
+pub fn parse_feed_with<F>(
+    bytes: &[u8],
+    mut rewrite: F,
+) -> Result<ParsedFeed, String>
+where
+    F: FnMut(&str, &str) -> (String, String),
+{
     // Custom id generator: when a feed entry has no GUID, fall back to its link
     // (empty link -> empty id -> entry filtered out below, never stored without identity).
     let parser = feed_parser::Builder::default()
@@ -328,15 +345,22 @@ pub fn parse_feed(bytes: &[u8]) -> Result<ParsedFeed, String> {
                 e.id.trim().to_string()
             } else {
                 link.clone().unwrap_or_default()
-            }; // feed-rs already applies the link fallback via the id generator above
+            };
             let bodies = e.content.as_ref().and_then(|c| c.body.as_deref());
+            let raw_body = bodies.unwrap_or("");
+            let raw_summary = e.summary.as_ref().map(|s| s.content.as_str()).unwrap_or("");
+
+            // Apply the rewrite to content and summary before finish_entry derives
+            // the snippet, cover, and sanitized body.
+            let (rewritten_body, rewritten_summary) = rewrite(raw_body, raw_summary);
+
             let bases = rowdetail::bases_for(&e, site_url.as_deref());
             let mut entry = finish_entry(EntryParts {
                 guid: &guid,
                 title: e.title.as_ref().map(|t| t.content.as_str()),
                 link: link.as_deref(),
-                summary_html: e.summary.as_ref().map(|s| s.content.as_str()).unwrap_or(""),
-                body_html: bodies.unwrap_or(""),
+                summary_html: &rewritten_summary,
+                body_html: &rewritten_body,
                 fallback_html: media_description(&e),
                 published_at: e.published.or(e.updated).map(|dt| dt.to_rfc3339()),
                 declared_cover: rowdetail::declared_cover(&e, site_url.as_deref()),
@@ -361,6 +385,16 @@ pub fn parse_feed(bytes: &[u8]) -> Result<ParsedFeed, String> {
         site_url,
         entries,
     })
+}
+
+/// Parse feed bytes with feed-rs and sanitize entry HTML with ammonia (ingest-time).
+///
+/// Media RSS's `media:description` is the fallback body for an entry whose feed
+/// gives it no `description` and no `content:encoded`; a feed may carry several
+/// `media` objects (one per `media:group`), so the first non-empty wins, the same
+/// way [`rowdetail::declared_cover`] resolves its own conflicts.
+pub fn parse_feed(bytes: &[u8]) -> Result<ParsedFeed, String> {
+    parse_feed_with(bytes, |body, summary| (body.to_string(), summary.to_string()))
 }
 
 /// Store a parsed feed and its entries; returns what the store wrote.
@@ -595,7 +629,8 @@ mod tests {
       <title>Markup in the description</title>
       <link>https://mrss.example/4</link>
       <guid isPermaLink="false">md-4</guid>
-      <media:description>&lt;p&gt;A &lt;b&gt;paragraph&lt;/b&gt; &amp; a tail.&lt;/p&gt;&lt;script&gt;alert(1)&lt;/script&gt;</media:description>
+      <media:description>&lt;p&gt;A &lt;b&gt;paragraph&lt;/b&gt; &amp; a tail.&lt;/p&gt;&lt;script&gt;alert(1)&lt;/script&gt;
+</media:description>
     </item>
   </channel>
 </rss>"#;
@@ -1164,5 +1199,65 @@ mod tests {
             })
             .unwrap();
         assert_eq!(old, 0, "the old item stays gone");
+    }
+
+    /// Test for `parse_feed_with`: a rewrite changing the stored snippet.
+    #[test]
+    fn parse_feed_with_rewrite_changes_snippet() {
+        // An entry whose content carries a marker that should be removed by the rewrite.
+        const REWRITE_FIXTURE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Rewrite Feed</title>
+    <link>https://rewrite.example/</link>
+    <item>
+      <title>With marker</title>
+      <link>https://rewrite.example/1</link>
+      <guid isPermaLink="false">rw-1</guid>
+      <description>&lt;p&gt;Summary with MARKER&lt;/p&gt;</description>
+      <content:encoded><![CDATA[<p>Body with MARKER to remove</p>]]></content:encoded>
+      <pubDate>Mon, 01 Jan 2026 00:00:00 +0000</pubDate>
+    </item>
+    <item>
+      <title>Empty description with marker</title>
+      <link>https://rewrite.example/2</link>
+      <guid isPermaLink="false">rw-2</guid>
+      <description></description>
+      <content:encoded><![CDATA[<p>Body with MARKER and no summary</p>]]></content:encoded>
+    </item>
+    <item>
+      <title>No marker</title>
+      <link>https://rewrite.example/3</link>
+      <guid isPermaLink="false">rw-3</guid>
+      <description>&lt;p&gt;Clean summary&lt;/p&gt;</description>
+      <content:encoded><![CDATA[<p>Clean body</p>]]></content:encoded>
+    </item>
+  </channel>
+</rss>"#;
+
+        let parsed = parse_feed_with(REWRITE_FIXTURE.as_bytes(), |body, summary| {
+            // Remove "MARKER" from both body and summary
+            let clean_body = body.replace("MARKER", "").replace("  ", " ").trim().to_string();
+            let clean_summary = summary.replace("MARKER", "").replace("  ", " ").trim().to_string();
+            (clean_body, clean_summary)
+        })
+        .unwrap();
+
+        assert_eq!(parsed.entries.len(), 3);
+
+        // First entry: had description with MARKER, snippet should come from rewritten summary
+        let first = &parsed.entries[0];
+        assert!(!first.excerpt.contains("MARKER"), "snippet from summary: {}", first.excerpt);
+        assert!(!first.content_html.contains("MARKER"), "body: {}", first.content_html);
+
+        // Second entry: empty description, snippet should come from rewritten content
+        let second = &parsed.entries[1];
+        assert!(!second.excerpt.contains("MARKER"), "snippet from content: {}", second.excerpt);
+        assert!(!second.content_html.contains("MARKER"), "body: {}", second.content_html);
+
+        // Third entry: no marker, should be unchanged
+        let third = &parsed.entries[2];
+        assert_eq!(third.excerpt, "Clean summary");
+        assert!(third.content_html.contains("Clean"), "body: {}", third.content_html);
     }
 }

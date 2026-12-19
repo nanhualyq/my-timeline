@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"
+     xmlns:content="http://purl.org/rss/1.0/modules/content/"
+     xmlns:wfw="http://wellformedweb.org/CommentAPI/"
+     xmlns:dc="http://purl.org/dc/elements/1.1/"
+     xmlns:atom="http://www.w3.org/2005/Atom"
+     xmlns:sy="http://purl.org/rss/1.0/modules/syndication/"
+     xmlns:slash="http://purl.org/rss/1.0/modules/slash/"
+     xmlns:media="http://search.yahoo.com/mrss/">
+  <channel>
+    <title>中国数字时代</title>
+    <atom:link href="https://chinadigitaltimes.net/chinese/feed" rel="self" type="application/rss+xml" />
+    <link>https://chinadigitaltimes.net/chinese</link>
+    <description>中国数字时代</description>
+    <lastBuildDate>Fri, 18 Dec 2026 13:00:00 +0000</lastBuildDate>
+    <language>zh-CN</language>
+    <sy:updatePeriod>hourly</sy:updatePeriod>
+    <sy:updateFrequency>1</sy:updateFrequency>
+    <generator>https://wordpress.org/?v=7.2</generator>
+    <item>
+      <title>【CDT 档案】这是一个带卡片且有 description 的条目</title>
+      <link>https://chinadigitaltimes.net/chinese/735147.html</link>
+      <pubDate>Fri, 18 Dec 2026 12:00:00 +0000</pubDate>
+      <dc:creator><![CDATA[CDT]]></dc:creator>
+      <guid isPermaLink="false">https://chinadigitaltimes.net/chinese/?p=735147</guid>
+      <description>&lt;p&gt;这是发布者提供的摘要，应该成为 snippet 的来源&lt;/p&gt;</description>
+      <content:encoded><![CDATA[<div style="width:42%;float:right;padding-left:20px;">
+  <div class="su-spoiler su-spoiler-style-default su-spoiler-icon-chevron-circle su-spoiler-anchor-false su-spoiler-close su-spoiler-loaded">
+    <div class="su-spoiler-title" style="cursor:pointer;" tabindex="0"><span class="su-spoiler-icon" style="display:inline-block;vertical-align:middle;"></span>CDT 档案卡</div>
+    <div class="su-spoiler-content" style="display:none;">
+      <strong>标题：</strong>这是一个带卡片且有 description 的条目<br>
+      <strong>作者：</strong>CDT<br>
+      <strong>发表日期：</strong>2026-12-18<br>
+      <strong>来源：</strong>中国数字时代<br>
+      <strong>主题归类：</strong>档案<br>
+      <strong>CDS收藏：</strong>价值<br>
+      <strong>版权说明：</strong>该作品版权归原作者所有。中国数字时代仅对原作进行存档…
+    </div>
+  </div>
+</div>
+<p>这是文章的正文内容，应该保留下来成为存储的 body。</p>
+<p>第二段正文内容，继续阅读。</p>]]></content:encoded>
+    </item>
+    <item>
+      <title>每日一语 2026.12.17</title>
+      <link>https://chinadigitaltimes.net/chinese/735148.html</link>
+      <pubDate>Thu, 17 Dec 2026 08:00:00 +0000</pubDate>
+      <dc:creator><![CDATA[CDT]]></dc:creator>
+      <guid isPermaLink="false">https://chinadigitaltimes.net/chinese/?p=735148</guid>
+      <description></description>
+      <content:encoded><![CDATA[<div style="width:42%;float:right;padding-left:20px;">
+  <div class="su-spoiler su-spoiler-style-default su-spoiler-icon-chevron-circle su-spoiler-anchor-false su-spoiler-close su-spoiler-loaded">
+    <div class="su-spoiler-title" style="cursor:pointer;" tabindex="0"><span class="su-spoiler-icon" style="display:inline-block;vertical-align:middle;"></span>CDT 档案卡</div>
+    <div class="su-spoiler-content" style="display:none;">
+      <strong>标题：</strong>每日一语 2026.12.17<br>
+      <strong>作者：</strong>CDT<br>
+      <strong>发表日期：</strong>2026-12-17<br>
+      <strong>来源：</strong>中国数字时代<br>
+      <strong>主题归类：</strong>每日一语<br>
+      <strong>CDS收藏：</strong>价值<br>
+      <strong>版权说明：</strong>该作品版权归原作者所有。中国数字时代仅对原作进行存档…
+    </div>
+  </div>
+</div>
+<p>这是每日一语的内容，没有 description，snippet 应该从 content 导出。</p>
+<p>第二段内容，继续阅读。</p>]]></content:encoded>
+    </item>
+    <item>
+      <title>这是一个没有卡片的条目</title>
+      <link>https://chinadigitaltimes.net/chinese/735149.html</link>
+      <pubDate>Wed, 16 Dec 2026 10:00:00 +0000</pubDate>
+      <dc:creator><![CDATA[CDT]]></dc:creator>
+      <guid isPermaLink="false">https://chinadigitaltimes.net/chinese/?p=735149</guid>
+      <description>&lt;p&gt;这是一个没有卡片的条目，body 应该原样存储（经过 sanitize）&lt;/p&gt;</description>
+      <content:encoded><![CDATA[<p>这是一个完全正常的文章，没有任何 CDT 档案卡。</p>
+<p>第二段正文内容，正常阅读。</p>]]></content:encoded>
+    </item>
+  </channel>
+</rss>
