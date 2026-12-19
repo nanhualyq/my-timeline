@@ -277,6 +277,17 @@ export function saveRetention(setting: RetentionSetting): Promise<void> {
   return invoke("save_retention", { setting });
 }
 
+/** Whether a finished refresh run reports with a system notification.
+ *  Device-local, default off: see the refresh-notification section in the
+ *  Settings dialog. */
+export function loadRefreshNotification(): Promise<boolean> {
+  return invoke<boolean>("load_refresh_notification");
+}
+
+export function saveRefreshNotification(enabled: boolean): Promise<void> {
+  return invoke("save_refresh_notification", { enabled });
+}
+
 export function loadTranslationSettings(): Promise<TranslationSettings> {
   return invoke<TranslationSettings>("load_translation_settings");
 }

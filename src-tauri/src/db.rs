@@ -1085,6 +1085,26 @@ pub fn save_retention(conn: &Connection, setting: RetentionSetting) -> Result<()
     meta_set(conn, RETENTION_KEY, &text).map_err(|e| e.to_string())
 }
 
+/// Whether a finished refresh run reports itself with a system notification.
+/// Device-local like the retention window: `app_meta`, never in the sync
+/// document, applied from the next finished run with no restart.
+///
+/// Stored as one of exactly two strings — never a parsed JSON boolean — so a
+/// value this build cannot read means "off", which is both the specification's
+/// default and the quiet direction to fail in.
+const REFRESH_NOTIFICATION_KEY: &str = "refresh_notification";
+
+/// The saved choice, or `false` (the default) when nothing was saved.
+pub fn load_refresh_notification(conn: &Connection) -> Result<bool, String> {
+    let raw = meta_get(conn, REFRESH_NOTIFICATION_KEY).map_err(|e| e.to_string())?;
+    Ok(raw.as_deref() == Some("on"))
+}
+
+pub fn save_refresh_notification(conn: &Connection, enabled: bool) -> Result<(), String> {
+    let text = if enabled { "on" } else { "off" };
+    meta_set(conn, REFRESH_NOTIFICATION_KEY, text).map_err(|e| e.to_string())
+}
+
 /// An entry's age as one SQLite expression: publication time when that date
 /// is present and plausible, arrival time otherwise. This is *the* age rule —
 /// the write-side floor and the periodic prune must both derive from it,
@@ -3940,6 +3960,27 @@ mod tests {
         assert_eq!(load_retention(&conn).unwrap(), RetentionSetting::Days365);
         meta_set(&conn, RETENTION_KEY, "{\"days\":90}").unwrap();
         assert_eq!(load_retention(&conn).unwrap(), RetentionSetting::Days365);
+    }
+
+    #[test]
+    fn refresh_notification_round_trips_and_defaults_to_off() {
+        let conn = open_memory().unwrap();
+
+        // Nothing saved yet: the specification's default, so an upgrade stops
+        // notifying from the first run.
+        assert!(!load_refresh_notification(&conn).unwrap());
+
+        for enabled in [true, false, true] {
+            save_refresh_notification(&conn, enabled).unwrap();
+            assert_eq!(load_refresh_notification(&conn).unwrap(), enabled);
+        }
+
+        // A value this build cannot read fails toward off — the quiet
+        // direction — rather than erroring the dialog or notifying.
+        meta_set(&conn, REFRESH_NOTIFICATION_KEY, "maybe").unwrap();
+        assert!(!load_refresh_notification(&conn).unwrap());
+        meta_set(&conn, REFRESH_NOTIFICATION_KEY, "true").unwrap();
+        assert!(!load_refresh_notification(&conn).unwrap());
     }
 
     /// The age rule on both sides — the SQL expression the prune uses and the

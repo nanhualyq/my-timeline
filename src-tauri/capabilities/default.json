@@ -5,6 +5,10 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
+    "core:window:allow-set-badge-count",
+    "core:window:allow-set-overlay-icon",
+    "core:window:allow-set-badge-label",
+    "opener:default",
     "opener:default",
     "dialog:default",
     "notification:default",

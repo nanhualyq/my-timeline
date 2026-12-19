@@ -14,11 +14,13 @@ import {
   importSyncDocument,
   loadRefreshSettings,
   listSourceUrls,
+  loadRefreshNotification,
   loadRetention,
   loadSyncConfig,
   loadTranslationSettings,
   loadXCookie,
   saveRefreshSettings,
+  saveRefreshNotification,
   saveRetention,
   saveSyncConfig,
   saveTranslationSettings,
@@ -34,6 +36,7 @@ import type {
   TranslationSettings,
 } from "../api";
 import { blockKeyboard } from "../lib/keyboard-blocks";
+import { requestNotificationPermission } from "../lib/notify";
 import {
   pickSyncDestination,
   pickSyncText,
@@ -54,6 +57,8 @@ const emit = defineEmits<{
    *  the check: without this the change would only take effect at the next
    *  start. */
   schedule: [settings: RefreshSettings];
+  /** The gate is stored by this dialog; the application is what notifies. */
+  notification: [enabled: boolean];
 }>();
 
 /** Success/outcome messages (add feed, folder created, sync summaries). */
@@ -136,6 +141,31 @@ async function setRetention(next: RetentionSetting) {
     // A refused save leaves the control showing what is actually stored.
     retention.value = previous;
     retentionError.value = String(e);
+  }
+}
+
+// --- Refresh notification -------------------------------------------------
+// Device-local like the retention window, and default off: the icon badge and
+// the in-app panel report a finished run unless the reader opts into a system
+// notification. The permission is asked here, with the dialog open and the
+// reader looking, rather than at startup when the default-off setting has
+// nothing to ask for.
+const refreshNotification = ref(false);
+const refreshNotificationError = ref<string | null>(null);
+
+async function setRefreshNotification(event: Event) {
+  const enabled = (event.target as HTMLInputElement).checked;
+  const previous = refreshNotification.value;
+  refreshNotification.value = enabled;
+  refreshNotificationError.value = null;
+  try {
+    await saveRefreshNotification(enabled);
+    emit("notification", enabled);
+    if (enabled) await requestNotificationPermission();
+  } catch (e) {
+    // A refused save leaves the control showing what is actually stored.
+    refreshNotification.value = previous;
+    refreshNotificationError.value = String(e);
   }
 }
 
@@ -469,6 +499,15 @@ onMounted(() => {
     .catch(() => {
       retention.value = "days365";
     });
+  void loadRefreshNotification()
+    .then((saved) => {
+      // A bridge that does not answer with a boolean leaves the default (off)
+      // in place rather than turning notifications on by surprise.
+      refreshNotification.value = saved === true;
+    })
+    .catch(() => {
+      refreshNotification.value = false;
+    });
   void loadXCookieValue();
   void loadTranslationValue();
 });
@@ -578,6 +617,27 @@ onBeforeUnmount(() => {
             interval. Set it from that subscription's edit dialog.
           </p>
           <p v-if="scheduleError" class="dialog-error">{{ scheduleError }}</p>
+        </section>
+
+        <section v-show="activeTab === 'behavior'" class="section">
+          <h3 class="section-title">Refresh notification</h3>
+          <label class="schedule-switch">
+            <input
+              type="checkbox"
+              :checked="refreshNotification"
+              :disabled="busy"
+              @change="setRefreshNotification"
+            />
+            <span>Notify when a refresh finishes</span>
+          </label>
+          <p class="schedule-hint">
+            Off by default: a finished run reports through the icon badge and
+            the in-app panel. Turning this on also asks for the system's
+            notification permission.
+          </p>
+          <p v-if="refreshNotificationError" class="dialog-error">
+            {{ refreshNotificationError }}
+          </p>
         </section>
 
         <section v-show="activeTab === 'behavior'" class="section">

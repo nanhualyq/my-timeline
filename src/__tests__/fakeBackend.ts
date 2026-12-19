@@ -60,6 +60,10 @@ export class FakeBackend {
   /** Whether the library updates on its own; the default matches `db.rs`. */
   refreshSettings: RefreshSettings = { enabled: false };
 
+  /** Whether a finished run reports with a system notification; the default
+   *  matches `db.rs` (off). */
+  refreshNotification = false;
+
   /** Per-feed refresh answers, by feed id. A feed without an entry is
    *  refreshed successfully with no new entries. Cleared by `resetRefreshes`. */
   refreshAnswers = new Map<number, Partial<FeedRefresh> | "throw">();
@@ -249,6 +253,11 @@ export class FakeBackend {
         )];
       case "load_refresh_settings":
         return { ...this.refreshSettings };
+      case "load_refresh_notification":
+        return this.refreshNotification;
+      case "save_refresh_notification":
+        this.refreshNotification = args.enabled === true;
+        return null;
       case "translate_batch": {
         if (this.translationError !== null) {
           throw new Error(this.translationError);

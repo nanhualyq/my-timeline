@@ -6,14 +6,14 @@ import {
 import { isAndroid } from "./platform";
 
 /**
- * The refresh summary's out-of-window channel.
+ * The refresh summary's out-of-window channel — and only when the reader has
+ * asked for it.
  *
- * The in-app panel is the report for a reader sitting in the window; a run
- * that finishes after they switched away opens it into a window nobody is
- * looking at, and it withdraws on its own. This module is what reaches them
- * instead — and what deliberately does nothing when it cannot: a refused
- * permission or a platform without a notification layer degrades to today's
- * behavior (the panel only), because the count is a courtesy, not the record.
+ * The refresh-notification setting (device-local, default off) gates this
+ * module: with it off, the in-app panel and the icon badge are the whole
+ * report and nothing here runs. The setting is the reader's trade between
+ * being informed and being interrupted, so this channel must never fire
+ * uninvited.
  *
  * What it says is the added-entry count and nothing else. Failures and skips
  * stay in the panel, which keeps them on screen until dismissed; a toast that
@@ -49,13 +49,16 @@ export async function notifyRefreshComplete(newEntries: number): Promise<void> {
 }
 
 /**
- * Ask for the permission once, at startup, while the reader is looking.
+ * Ask for the permission once, at the moment the setting is switched on,
+ * while the reader is looking.
  *
- * Asking later — at the first run that finishes unfocused — would put the
- * dialog in front of an application the reader has already left, where the
- * platform drops it. Android only: below Android 13 the permission is granted
- * at install and the plugin's own command resolves without prompting, and on
- * desktop there is no runtime permission to ask for at all.
+ * The Settings dialog calls this with its toggle: a prompt at startup would
+ * ask for a feature that is off by default, and asking at the first run that
+ * finishes unfocused would put the dialog in front of an application the
+ * reader has already left, where the platform drops it. Android only: below
+ * Android 13 the permission is granted at install and the plugin's own
+ * command resolves without prompting, and on desktop there is no runtime
+ * permission to ask for at all.
  */
 export async function requestNotificationPermission(): Promise<void> {
   if (!isAndroid()) return;

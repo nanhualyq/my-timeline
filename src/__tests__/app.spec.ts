@@ -53,6 +53,10 @@ const notify = vi.hoisted(() => ({
   requestNotificationPermission: vi.fn(async () => undefined),
 }));
 
+const badge = vi.hoisted(() => ({ setUnreadBadge: vi.fn() }));
+
+vi.mock("../lib/badge", () => badge);
+
 /** The emulator's user agent: a Chrome-based Android WebView. */
 const ANDROID_UA =
   "Mozilla/5.0 (Linux; Android 16; Medium_Phone_API_37.0) AppleWebKit/537.36 " +
@@ -72,6 +76,8 @@ async function mountApp(
     view?: "all" | "unread";
     /** The library updates on its own, so the schedule's tick is running. */
     refreshEnabled?: boolean;
+    /** The reader opted into the refresh-notification setting. */
+    refreshNotification?: boolean;
     /** A saved WebDAV connection, as the settings dialog would have left it. */
     sync?: {
       url?: string;
@@ -86,6 +92,9 @@ async function mountApp(
   backend = new FakeBackend(options);
   if (options.refreshEnabled) {
     backend.refreshSettings = { enabled: true };
+  }
+  if (options.refreshNotification) {
+    backend.refreshNotification = true;
   }
   if (options.sync) {
     backend.syncConfig = {
@@ -149,6 +158,7 @@ beforeEach(() => {
   dialog.confirm.mockResolvedValue(true);
   notify.notifyRefreshComplete.mockClear();
   notify.requestNotificationPermission.mockClear();
+  badge.setUnreadBadge.mockClear();
   // The sentinel sits below the fold: one `loadMore` is one batch.
   stubScrollGeometry(false);
 });
@@ -305,6 +315,15 @@ describe("selection and refresh", () => {
 });
 
 describe("the completion notification", () => {
+  it("does not ask for the notification permission at startup", async () => {
+    // The permission belongs with the toggle that needs it, in front of a
+    // reader who is here — not in front of an application just launched with
+    // the setting off.
+    await mountApp({ entries: 12, feeds: 1, view: "all" });
+
+    expect(notify.requestNotificationPermission).not.toHaveBeenCalled();
+  });
+
   it("does not notify when the run finishes with the reader focused", async () => {
     const wrapper = await mountApp({ entries: 12, feeds: 1, view: "all" });
     backend.defaultRefresh = { new_entries: 12 };
@@ -317,8 +336,26 @@ describe("the completion notification", () => {
     expect(notify.notifyRefreshComplete).not.toHaveBeenCalled();
   });
 
-  it("notifies with the added count when the reader is not focused", async () => {
+  it("stays silent with the default setting however far away the reader is", async () => {
+    // The specification's default: the badge and the panel are the report.
     const wrapper = await mountApp({ entries: 12, feeds: 1, view: "all" });
+    backend.defaultRefresh = { new_entries: 12 };
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+
+    list(wrapper).vm.$emit("refreshAll");
+    await flush();
+
+    expect(backend.countCalls("refresh_feed")).toBe(1);
+    expect(notify.notifyRefreshComplete).not.toHaveBeenCalled();
+  });
+
+  it("notifies with the added count when the setting is on and the reader is not focused", async () => {
+    const wrapper = await mountApp({
+      entries: 12,
+      feeds: 1,
+      view: "all",
+      refreshNotification: true,
+    });
     backend.defaultRefresh = { new_entries: 12 };
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
 
@@ -329,8 +366,29 @@ describe("the completion notification", () => {
     expect(notify.notifyRefreshComplete).toHaveBeenCalledWith(12);
   });
 
+  it("stays silent with the setting on when the reader is looking", async () => {
+    const wrapper = await mountApp({
+      entries: 12,
+      feeds: 1,
+      view: "all",
+      refreshNotification: true,
+    });
+    backend.defaultRefresh = { new_entries: 12 };
+    // jsdom's document reports itself focused: the reader is looking.
+
+    list(wrapper).vm.$emit("refreshAll");
+    await flush();
+
+    expect(notify.notifyRefreshComplete).not.toHaveBeenCalled();
+  });
+
   it("stays silent when the unfocused run added nothing", async () => {
-    const wrapper = await mountApp({ entries: 12, feeds: 1, view: "all" });
+    const wrapper = await mountApp({
+      entries: 12,
+      feeds: 1,
+      view: "all",
+      refreshNotification: true,
+    });
     backend.defaultRefresh = { new_entries: 0 };
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
 
@@ -344,7 +402,12 @@ describe("the completion notification", () => {
   it("notifies on Android in the background even though hasFocus stays true", async () => {
     // Measured on the emulator: pressing Home leaves `hasFocus()` true and
     // only flips the visibility, so a focus-only gate misses this case.
-    const wrapper = await mountApp({ entries: 12, feeds: 1, view: "all" });
+    const wrapper = await mountApp({
+      entries: 12,
+      feeds: 1,
+      view: "all",
+      refreshNotification: true,
+    });
     backend.defaultRefresh = { new_entries: 12 };
     vi.stubGlobal("navigator", { userAgent: ANDROID_UA });
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
@@ -361,7 +424,12 @@ describe("the completion notification", () => {
     // The other half of the same measurement: a freshly opened Android
     // activity is visible and unfocused until the first tap — the reader is
     // looking, so this must not notify either.
-    const wrapper = await mountApp({ entries: 12, feeds: 1, view: "all" });
+    const wrapper = await mountApp({
+      entries: 12,
+      feeds: 1,
+      view: "all",
+      refreshNotification: true,
+    });
     backend.defaultRefresh = { new_entries: 12 };
     vi.stubGlobal("navigator", { userAgent: ANDROID_UA });
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
@@ -371,6 +439,59 @@ describe("the completion notification", () => {
     await flush();
 
     expect(notify.notifyRefreshComplete).not.toHaveBeenCalled();
+  });
+});
+
+describe("the icon badge", () => {
+  it("shows the sidebar's unread figure at startup", async () => {
+    const wrapper = await mountApp({ entries: 6, feeds: 1 });
+    // Same source as the sidebar's "All entries" badge: 4 of 6 start unread.
+    expect(wrapper.findAll(".feed-item.global")[0].find(".unread-badge").text()).toBe("4");
+    expect(badge.setUnreadBadge).toHaveBeenLastCalledWith(4);
+  });
+
+  it("drops to a clear call once nothing is left unread", async () => {
+    const wrapper = await mountApp({ entries: 6, feeds: 1 });
+    expect(badge.setUnreadBadge).toHaveBeenLastCalledWith(4);
+
+    const trigger = wrapper
+      .findAll(".row-menu-trigger")
+      .find((b) => b.attributes("title") === "All entries actions");
+    if (!trigger) throw new Error("the All entries row has no menu");
+    await trigger.trigger("click");
+    clickMenuItemStartingWith("Mark all as read");
+    await flush();
+
+    // Zero is the clear call: no badge, however the platform clears it.
+    expect(badge.setUnreadBadge).toHaveBeenLastCalledWith(0);
+  });
+
+  it("follows a refresh run that adds entries", async () => {
+    const wrapper = await mountApp({ entries: 6, feeds: 1, view: "all" });
+    expect(badge.setUnreadBadge).toHaveBeenLastCalledWith(4);
+
+    // The run stores two more rows into feed 1, as the real backend would.
+    for (let i = 0; i < 2; i++) {
+      backend.entries.push({
+        id: 100 + i,
+        feed_id: 1,
+        title: `Fresh ${i}`,
+        link: null,
+        content_html: "<p>x</p>",
+        excerpt: "x",
+        image_url: null,
+        published_at: null,
+        sort_key: `2026-01-02T00:0${i}:00+00:00`,
+        is_read: false,
+        is_starred: false,
+      });
+    }
+    backend.defaultRefresh = { new_entries: 2 };
+
+    list(wrapper).vm.$emit("refreshAll");
+    await flush();
+
+    expect(badge.setUnreadBadge).toHaveBeenLastCalledWith(6);
   });
 });
 

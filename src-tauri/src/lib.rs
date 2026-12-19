@@ -270,6 +270,23 @@ fn save_retention(app: tauri::AppHandle, setting: db::RetentionSetting) -> Resul
     db::save_retention(&guard, setting)
 }
 
+/// Whether a finished refresh run reports itself with a system notification.
+/// Device-local like the retention window, and default off: the badge and the
+/// in-app panel are the report unless the reader opts in.
+#[tauri::command]
+fn load_refresh_notification(app: tauri::AppHandle) -> Result<bool, String> {
+    let conn = shared_conn(&app)?;
+    let guard = conn.lock().map_err(|e| e.to_string())?;
+    db::load_refresh_notification(&guard)
+}
+
+#[tauri::command]
+fn save_refresh_notification(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    let conn = shared_conn(&app)?;
+    let guard = conn.lock().map_err(|e| e.to_string())?;
+    db::save_refresh_notification(&guard, enabled)
+}
+
 /// How titles and excerpts are translated. Device-local like the refresh
 /// schedule: read from and written to this library only, and never carried
 /// into the sync document.
@@ -584,6 +601,8 @@ pub fn run() {
             save_refresh_settings,
             load_retention,
             save_retention,
+            load_refresh_notification,
+            save_refresh_notification,
             load_translation_settings,
             save_translation_settings,
             translate_batch,
@@ -660,6 +679,8 @@ mod tests {
             "save_refresh_settings",
             "load_retention",
             "save_retention",
+            "load_refresh_notification",
+            "save_refresh_notification",
             "load_translation_settings",
             "save_translation_settings",
             "translate_batch",

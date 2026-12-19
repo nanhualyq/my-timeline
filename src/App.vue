@@ -35,6 +35,7 @@ import {
   refreshFeed,
   starredFeedIds,
   loadRefreshSettings,
+  loadRefreshNotification,
   pruneNow,
   removeFeed,
   markReadMany,
@@ -76,8 +77,8 @@ import { installBackHandler } from "./lib/android-back";
 import { isAndroid } from "./lib/platform";
 import {
   notifyRefreshComplete,
-  requestNotificationPermission,
 } from "./lib/notify";
+import { setUnreadBadge } from "./lib/badge";
 import {
   share,
   sharePayload,
@@ -138,6 +139,17 @@ const counts = ref<EntryCounts>({
   starred_entries: 0,
   unread_entries: 0,
 });
+
+/** The icon badge mirrors the figure the sidebar's "All entries" badge
+ *  renders — same source, so the two can never disagree. Every path that
+ *  changes the count (initial load, refresh, read, mark-all-read, sync) goes
+ *  through this ref, which is what makes one watch enough; at zero the badge
+ *  clears itself. */
+watch(
+  () => counts.value.unread_entries,
+  (unread) => setUnreadBadge(unread),
+  { immediate: true },
+);
 const loadError = ref<string | null>(null);
 const editingFeed = ref<Feed | null>(null);
 /** The row whose long-press menu is open, and where it sits in the list. */
@@ -1410,6 +1422,12 @@ const refreshSettings = ref<RefreshSettings>({
   enabled: false,
 });
 
+/** Whether a finished run reports with a system notification. Device-local,
+ *  default off — the icon badge and the in-app panel are the report unless
+ *  the reader opts in from the Settings dialog, which also updates this ref
+ *  when it saves. */
+const refreshNotification = ref(false);
+
 /** The run in flight, as the panel needs it: a counter, the finished feeds, and
  *  the hosts being left alone. Null while nothing runs. */
 const refreshProgress = ref<RefreshProgress | null>(null);
@@ -1530,7 +1548,10 @@ const refreshRunner = createRefreshRunner({
     const looking =
       document.visibilityState === "visible" &&
       (isAndroid() || document.hasFocus());
-    if (!looking && summary.newEntries > 0) {
+    // The setting gates the channel: with it off (the default) a finished run
+    // reports through the badge and the panel only, however far away the
+    // reader is.
+    if (refreshNotification.value && !looking && summary.newEntries > 0) {
       void notifyRefreshComplete(summary.newEntries);
     }
   },
@@ -2206,9 +2227,15 @@ onMounted(() => {
       // The default (off) is the safe reading of an unreadable setting.
     });
   startTicking();
-  // The permission dialog belongs in front of a reader who is here, not at
-  // the first run that finishes after they left.
-  void requestNotificationPermission();
+  void loadRefreshNotification()
+    .then((saved) => {
+      // A bridge that does not answer with a boolean leaves the default (off)
+      // in place: quiet is the safe reading.
+      refreshNotification.value = saved === true;
+    })
+    .catch(() => {
+      refreshNotification.value = false;
+    });
   document.addEventListener("keydown", onKeydown);
   document.addEventListener("visibilitychange", onVisibilityChange);
   window.addEventListener("blur", flushOnLeave);
@@ -2337,6 +2364,7 @@ onBeforeUnmount(() => {
       @close="settingsOpen = false"
       @changed="reload"
       @schedule="onScheduleSaved"
+      @notification="refreshNotification = $event"
     />
     <KeyboardHelp v-if="helpOpen" @close="helpOpen = false" />
     <TouchMenu

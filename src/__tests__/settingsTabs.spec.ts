@@ -73,7 +73,7 @@ function shown(wrapper: Wrapper, title: string) {
 const TAB_SECTIONS: [string, string[]][] = [
   ["Feeds", ["Add feed", "New folder"]],
   ["Sync", ["Sync", "WebDAV sync"]],
-  ["Behavior", ["Refresh", "Retention"]],
+  ["Behavior", ["Refresh", "Refresh notification", "Retention"]],
   ["Sources", ["X timeline"]],
   ["Translation", ["Translation"]],
 ];
