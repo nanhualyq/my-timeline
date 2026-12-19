@@ -1,20 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  backoffFor,
   createRefreshRunner,
   DEFAULT_CONCURRENCY,
   dueAt,
   dueTargets,
   DUE_JITTER_MS,
   hostOf,
+  HOST_GAP_MS,
   interleaveByHost,
   isDue,
-  isRateLimited,
   jitterFor,
   jitterWindowMs,
   nextDueAt,
-  RATE_LIMIT_DELAYS_MS,
-  RATE_LIMIT_STATUSES,
   type RefreshProgress,
   type RefreshSummary,
   type RefreshTarget,
@@ -349,23 +346,44 @@ describe("concurrency", () => {
   });
 });
 
-describe("rate limiting", () => {
-  it("holds a host's remaining feeds instead of failing them", async () => {
+describe("a refusal", () => {
+  it("fails the feed on the first attempt, without waiting or retrying", async () => {
     let clock = 0;
-    let refusedOnce = false;
-    const finishedOrder: number[] = [];
+    let attempts = 0;
+    const slept: number[] = [];
     const { runner, done } = harness({
       now: () => clock,
       sleep: async (ms) => {
+        slept.push(ms);
         clock += ms;
       },
       refreshFeed: async (feedId) => {
-        if (feedId !== 2 && !refusedOnce) {
-          refusedOnce = true;
-          return refused(feedId);
-        }
-        finishedOrder.push(feedId);
-        return ok(feedId);
+        attempts += 1;
+        return refused(feedId);
+      },
+    });
+
+    runner.start([target(1, "https://one.example/1")]);
+    const summary = await done;
+
+    expect(attempts, "the run does not dispatch it again").toBe(1);
+    expect(slept, "the run does not wait on the host").toEqual([]);
+    expect(summary).toMatchObject({ total: 1, ok: 0, failed: 1 });
+    expect(summary.results[0].status).toBe(429);
+  });
+
+  it("does not hold the host's other feeds, which keep their spacing", async () => {
+    let clock = 0;
+    const slept: number[] = [];
+    const { runner, done } = harness({
+      now: () => clock,
+      sleep: async (ms) => {
+        slept.push(ms);
+        clock += ms;
+      },
+      refreshFeed: async (feedId) => {
+        clock += 5;
+        return feedId === 1 ? refused(1) : ok(feedId);
       },
     });
 
@@ -376,104 +394,28 @@ describe("rate limiting", () => {
     ]);
     const summary = await done;
 
-    // The other host finished while the refused host was waiting, and the
-    // refused feeds came back as successes rather than failures.
-    expect(finishedOrder).toEqual([2, 1, 3]);
-    expect(summary).toMatchObject({ total: 3, ok: 3, failed: 0 });
+    // The refused feed is one failure, its host's next feed still runs, and
+    // the gap between that host's two requests is the ordinary one.
+    expect(slept).toEqual([HOST_GAP_MS]);
+    expect(summary).toMatchObject({ total: 3, ok: 2, failed: 1 });
+    expect(summary.results.find((result) => result.feedId === 1)?.status).toBe(429);
   });
 
-  it("publishes the backoff while the host waits", async () => {
+  it("advances the count the panel reads on every attempt", async () => {
     let clock = 0;
-    let refusals = 0;
-    const progress: RefreshProgress[] = [];
-    let settle!: (summary: RefreshSummary) => void;
-    const done = new Promise<RefreshSummary>((resolve) => (settle = resolve));
-    const runner = createRefreshRunner({
-      refreshFeed: async (feedId) => {
-        // One refusal for this host, so the run then finishes and the test can
-        // read the backoff it published while waiting.
-        if (refusals === 0) {
-          refusals += 1;
-          return refused(feedId);
-        }
-        return ok(feedId);
-      },
+    const { runner, progress, done } = harness({
       now: () => clock,
       sleep: async (ms) => {
         clock += ms;
       },
-      onProgress: (p) => progress.push(p),
-      onDone: (s) => settle(s),
+      refreshFeed: async (feedId) => refused(feedId),
     });
 
     runner.start([target(1, "https://one.example/1"), target(2, "https://one.example/2")]);
-    await done;
-
-    const reported = progress.find((p) => p.backoffs.length > 0);
-    expect(reported).toBeDefined();
-    expect(reported?.backoffs[0]).toMatchObject({ host: "one.example", waiting: 2 });
-  });
-
-  it("retries the deferred feeds after the delay, and a success clears the error", async () => {
-    const answers = [refused(1), ok(1)];
-    let clock = 0;
-    const calls: number[] = [];
-    const { runner, done } = harness({
-      now: () => clock,
-      sleep: async (ms) => {
-        clock += ms;
-      },
-      refreshFeed: async (feedId) => {
-        calls.push(clock);
-        return answers.shift() ?? ok(feedId);
-      },
-    });
-
-    runner.start([target(1, "https://one.example/1")]);
     const summary = await done;
 
-    expect(calls).toHaveLength(2);
-    expect(calls[1] - calls[0]).toBeGreaterThanOrEqual(RATE_LIMIT_DELAYS_MS[0]);
-    expect(summary).toMatchObject({ ok: 1, failed: 0 });
-  });
-
-  it("waits longer after a second refusal", async () => {
-    const waits: number[] = [];
-    let clock = 0;
-    let refusals = 0;
-    let settle!: (summary: RefreshSummary) => void;
-    const done = new Promise<RefreshSummary>((resolve) => (settle = resolve));
-    const runner = createRefreshRunner({
-      refreshFeed: async (feedId) => {
-        refusals += 1;
-        return refusals <= 2 ? refused(feedId) : ok(feedId);
-      },
-      now: () => clock,
-      sleep: async (ms) => {
-        waits.push(ms);
-        clock += ms;
-      },
-      onDone: (s) => settle(s),
-    });
-
-    runner.start([target(1, "https://one.example/1")]);
-    await done;
-
-    // The wait runs a millisecond past the deadline, so the retry is not a
-    // hair too early for the clock that recorded the refusal.
-    const backoffWaits = waits.filter((ms) => ms >= RATE_LIMIT_DELAYS_MS[0]);
-    expect(backoffWaits).toEqual([
-      RATE_LIMIT_DELAYS_MS[0] + 1,
-      RATE_LIMIT_DELAYS_MS[1] + 1,
-    ]);
-  });
-
-  it("only treats refusals as rate limits", () => {
-    for (const status of RATE_LIMIT_STATUSES) expect(isRateLimited(status)).toBe(true);
-    expect(isRateLimited(404)).toBe(false);
-    expect(isRateLimited(null)).toBe(false);
-    expect(backoffFor(1)).toBe(RATE_LIMIT_DELAYS_MS[0]);
-    expect(backoffFor(9)).toBe(RATE_LIMIT_DELAYS_MS[RATE_LIMIT_DELAYS_MS.length - 1]);
+    expect(progress[progress.length - 1].done).toBe(2);
+    expect(summary).toMatchObject({ total: 2, ok: 0, failed: 2 });
   });
 });
 
@@ -629,8 +571,8 @@ describe("stopping", () => {
   });
 });
 
-describe("a host that keeps refusing", () => {
-  it("gives up after the configured retries and reports the feeds as failed", async () => {
+describe("a host that refuses every feed", () => {
+  it("fails them all on one attempt each, and ends the run", async () => {
     let clock = 0;
     let attempts = 0;
     const { runner, done } = harness({
@@ -644,11 +586,15 @@ describe("a host that keeps refusing", () => {
       },
     });
 
-    runner.start([target(1, "https://one.example/1")]);
+    runner.start([
+      target(1, "https://one.example/1"),
+      target(2, "https://one.example/2"),
+      target(3, "https://one.example/3"),
+    ]);
     const summary = await done;
 
-    expect(attempts).toBe(RATE_LIMIT_DELAYS_MS.length + 1);
-    expect(summary).toMatchObject({ total: 1, ok: 0, failed: 1 });
-    expect(summary.results[0].status).toBe(429);
+    expect(attempts, "one attempt per feed, no retries").toBe(3);
+    expect(summary).toMatchObject({ total: 3, ok: 0, failed: 3 });
+    expect(summary.results.every((result) => result.status === 429)).toBe(true);
   });
 });

@@ -28,7 +28,7 @@ function result(feedId: number, overrides: Partial<FeedResult> = {}): FeedResult
 }
 
 function progress(overrides: Partial<RefreshProgress> = {}): RefreshProgress {
-  return { total: 24, done: 7, results: [], backoffs: [], stopping: false, ...overrides };
+  return { total: 24, done: 7, results: [], stopping: false, ...overrides };
 }
 
 function summary(overrides: Partial<RefreshSummary> = {}): RefreshSummary {
@@ -90,21 +90,26 @@ describe("the refresh panel while a run is in flight", () => {
     expect(failed.text()).toContain("HTTP 500");
   });
 
-  it("says which host is refusing requests", () => {
+  it("reports a refused feed as a failure, with no waiting line", () => {
     const wrapper = mount(RefreshPanel, {
       props: {
         state: {
           phase: "running",
           progress: progress({
-            backoffs: [{ host: "one.example", waiting: 3, until: Date.now() + 60_000 }],
+            results: [
+              result(4, { ok: false, error: "HTTP 429 Too Many Requests", status: 429 }),
+            ],
           }),
         },
         titles: TITLES,
       },
     });
 
-    expect(wrapper.text()).toContain("one.example is refusing requests");
-    expect(wrapper.text()).toContain("3 feeds waiting");
+    const failed = wrapper.get(".panel-row.failed");
+    expect(failed.text()).toContain("The Verge");
+    expect(failed.text()).toContain("HTTP 429");
+    expect(wrapper.text(), "the run does not wait on a host").not.toContain("waiting");
+    expect(wrapper.find(".panel-backoff").exists()).toBe(false);
   });
 
   it("says a stop is under way and stops offering it", () => {

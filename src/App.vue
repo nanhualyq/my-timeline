@@ -1480,7 +1480,6 @@ const refreshRunner = createRefreshRunner({
       total,
       done: 0,
       results: [],
-      backoffs: [],
       stopping: false,
     };
     // A long run announces itself; a short one only reports its summary.

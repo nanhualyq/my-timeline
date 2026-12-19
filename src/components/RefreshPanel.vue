@@ -116,9 +116,6 @@ function barWidth(progress: RefreshProgress): number {
       >
         <span class="panel-bar-fill" :style="{ width: `${barWidth(running)}%` }"></span>
       </div>
-      <p v-for="host in running.backoffs" :key="host.host" class="panel-backoff">
-        {{ host.host }} is refusing requests · {{ plural(host.waiting, "feed", "feeds") }} waiting
-      </p>
       <ul class="panel-rows">
         <li
           v-for="result in runningRows(running)"
@@ -232,10 +229,6 @@ function barWidth(progress: RefreshProgress): number {
   height: 100%;
   background: #7fb0ff;
   transition: width 120ms linear;
-}
-.panel-backoff {
-  margin: 0.25rem 0;
-  color: #ffd479;
 }
 .panel-summary {
   margin: 0.35rem 0 0;

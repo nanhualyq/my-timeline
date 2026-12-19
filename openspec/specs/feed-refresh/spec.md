@@ -99,7 +99,7 @@ The folder row's menu SHALL offer a force refresh beside its ordinary refresh, a
 
 Force SHALL be reachable only from those menus: the list's refresh action, its keyboard shortcut, the pull gesture, the schedule's timer, and the automatic check SHALL NOT force-fetch and SHALL keep honouring the interval.
 
-A forced run SHALL remain subject to the same concurrency limit, per-host request pacing, host backoff, and per-run de-duplication as any other run, and its summary SHALL report no feeds skipped for their interval.
+A forced run SHALL remain subject to the same concurrency limit, per-host request pacing, and per-run de-duplication as any other run, and its summary SHALL report no feeds skipped for their interval.
 
 #### Scenario: Force refresh of a folder
 
@@ -188,24 +188,29 @@ A run SHALL fetch feeds from different hosts in parallel, bounded by a concurren
 - **WHEN** a run's targets are spread across several hosts
 - **THEN** several requests are in flight at the same time, up to the concurrency limit
 
-### Requirement: A host that refuses requests is backed off
+### Requirement: A refusal fails the feed immediately
 
-When a host answers a fetch with a rate-limit or temporary-unavailable status, the run SHALL hold that host's remaining feeds and retry them after a delay that grows with each refusal, while continuing with every other host. The affected feeds SHALL be reported as deferred for that host rather than as individually failed, and a retry that succeeds SHALL leave no error recorded on those feeds.
+When a host answers a fetch with a rate-limit or temporary-unavailable status, the run SHALL record that feed as failed on that attempt, carrying the status and the reason the response gave, exactly as it records any other error answer. The run SHALL NOT wait before continuing, SHALL NOT defer the host's other feeds, and SHALL NOT retry the refused feed of its own accord. The retry action on the run's summary SHALL be the way a refused feed is fetched again.
 
-#### Scenario: Rate limiting a host does not fail its feeds
+#### Scenario: A refused feed fails on the first attempt
 
-- **WHEN** a run fetches four feeds on one host and the first answers with a rate-limit status
-- **THEN** the remaining three are deferred rather than reported as failed, and the other hosts' feeds continue
+- **WHEN** a run fetches a feed whose host answers with a rate-limit status
+- **THEN** that feed is reported as failed with that status, the completed count includes it, and the run moves on without waiting
 
-#### Scenario: The deferred feeds are retried
+#### Scenario: A refusal does not hold the host's other feeds
 
-- **WHEN** the delay for a backed-off host has passed and the run is still in flight
-- **THEN** that host's deferred feeds are fetched and a success clears any recorded error
+- **WHEN** a run's targets are mostly on one host whose first feed answers with a temporary-unavailable status
+- **THEN** that host's remaining feeds are still fetched in the same run, one at a time with the usual gap between requests, rather than deferred
 
-#### Scenario: A second refusal waits longer
+#### Scenario: The panel says what failed, not that a host is waiting
 
-- **WHEN** the retried request is refused again
-- **THEN** the next retry waits longer than the previous one did
+- **WHEN** a feed is refused while a run is reporting progress
+- **THEN** the panel lists that feed with the reason it failed, and shows no line saying the host is refusing requests or that feeds are waiting
+
+#### Scenario: The reader retries the refused feed
+
+- **WHEN** a run finishes with a refused feed among its failures and the reader activates the retry action
+- **THEN** that feed is fetched again
 
 ### Requirement: A run reports its progress while it is in flight
 

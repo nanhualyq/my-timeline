@@ -31,17 +31,6 @@ export const TOUCH_CONCURRENCY = 3;
 /** Spacing between two requests to the same host, in milliseconds. */
 export const HOST_GAP_MS = 300;
 
-/**
- * How long a rate-limited host is left alone, by how many times it has refused
- * during this run. The last value is the ceiling, and its length is also the
- * number of retries a host gets: a host that keeps refusing must not be able
- * to hold a run open forever.
- */
-export const RATE_LIMIT_DELAYS_MS = [60_000, 300_000];
-
-/** Statuses that mean "not now", as opposed to "this feed is broken". */
-export const RATE_LIMIT_STATUSES: readonly number[] = [429, 503];
-
 /** Up to a minute of per-feed spread on top of the interval. */
 export const DUE_JITTER_MS = 60_000;
 
@@ -79,22 +68,12 @@ export interface FeedResult {
   status: number | null;
 }
 
-/** A host the run is leaving alone for a while. */
-export interface HostBackoff {
-  host: string;
-  /** How many feeds are waiting behind this delay. */
-  waiting: number;
-  /** When the delay ends, in epoch milliseconds. */
-  until: number;
-}
-
 export interface RefreshProgress {
-  /** Feeds this run covers, retries included once. */
+  /** Feeds this run covers. */
   total: number;
   /** Feeds finished so far. */
   done: number;
   results: FeedResult[];
-  backoffs: HostBackoff[];
   /** The reader stopped the run: nothing more is dispatched, and whatever is
    *  already in flight is still on its way back. */
   stopping: boolean;
@@ -201,17 +180,6 @@ export function nextDueAt(targets: RefreshTarget[], now: number): number | null 
   return soonest;
 }
 
-/** Whether a feed's result means its host should be left alone for a while. */
-export function isRateLimited(status: number | null): boolean {
-  return status !== null && RATE_LIMIT_STATUSES.includes(status);
-}
-
-/** The delay after `refusals` refusals from one host. */
-export function backoffFor(refusals: number): number {
-  const index = Math.min(Math.max(refusals, 1), RATE_LIMIT_DELAYS_MS.length) - 1;
-  return RATE_LIMIT_DELAYS_MS[index];
-}
-
 /**
  * Round-robin the host groups into one queue, so consecutive dispatches come
  * from different hosts wherever the run has more than one.
@@ -248,7 +216,6 @@ class Run {
   /** Remaining work per host, in the order the feeds were queued. */
   private readonly queues = new Map<string, RefreshTarget[]>();
   private readonly busyHosts = new Set<string>();
-  private readonly backoffs = new Map<string, { refusals: number; until: number }>();
   /** When this host's last request finished, for the inter-request gap. */
   private readonly lastRequestAt = new Map<string, number>();
   private readonly results: FeedResult[] = [];
@@ -328,15 +295,6 @@ class Run {
         const target = queue?.shift();
         if (target === undefined) break;
 
-        const backoff = this.backoffs.get(host);
-        if (backoff && backoff.until > this.now()) {
-          // Hold this host's whole queue, not just this feed, and let every
-          // other host carry on in the meantime.
-          queue?.unshift(target);
-          await this.sleep(backoff.until - this.now() + 1);
-          if (this.stopped) break;
-          continue;
-        }
         // The gap is measured from the end of this host's previous request, so
         // a chain that started after a pause still spaces its requests.
         const last = this.lastRequestAt.get(host);
@@ -348,36 +306,17 @@ class Run {
         this.lastRequestAt.set(host, this.now());
 
         // A result that landed is kept even when the reader stopped meanwhile:
-        // the feed was fetched, so its entries are in the library.
-        if (result.ok) {
-          this.backoffs.delete(host);
-          this.record(result);
-        } else if (isRateLimited(result.status) && this.canRetry(host)) {
-          // The refusal belongs to the host, not to this feed: hold the whole
-          // queue and try again once the delay has passed.
-          const refusals = (this.backoffs.get(host)?.refusals ?? 0) + 1;
-          const delay = backoffFor(refusals);
-          this.backoffs.set(host, { refusals, until: this.now() + delay });
-          queue?.unshift(target);
-          this.report();
-          break;
-        } else {
-          // Either a broken feed, or a host that has refused as many times as
-          // the run is willing to wait for.
-          this.backoffs.delete(host);
-          this.record(result);
-        }
+        // the feed was fetched, so its entries are in the library. A refusal is
+        // this feed's failure like any other answer — the run records it and
+        // moves on, and the summary's retry action is how the reader asks for
+        // it again.
+        this.record(result);
       }
     } finally {
       this.busyHosts.delete(host);
       if ((this.queues.get(host)?.length ?? 0) === 0) this.queues.delete(host);
       this.pump();
     }
-  }
-
-  /** Whether this host still has retries left in this run. */
-  private canRetry(host: string): boolean {
-    return (this.backoffs.get(host)?.refusals ?? 0) < RATE_LIMIT_DELAYS_MS.length;
   }
 
   private async fetchOne(target: RefreshTarget): Promise<FeedResult> {
@@ -413,22 +352,9 @@ class Run {
       total: this.covered.size,
       done: this.results.length,
       results: [...this.results],
-      backoffs: this.currentBackoffs(),
       stopping: this.stopped,
     };
     this.deps.onProgress?.(progress);
-  }
-
-  private currentBackoffs(): HostBackoff[] {
-    const waiting = new Map<string, number>();
-    for (const [host, queue] of this.queues) waiting.set(host, queue.length);
-    return [...this.backoffs.entries()]
-      .filter(([host, entry]) => entry.until > this.now() && (waiting.get(host) ?? 0) > 0)
-      .map(([host, entry]) => ({
-        host,
-        waiting: waiting.get(host) ?? 0,
-        until: entry.until,
-      }));
   }
 
   private finish() {
