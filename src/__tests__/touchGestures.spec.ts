@@ -402,6 +402,56 @@ describe("long-press menu", () => {
 
     expect(wrapper.findComponent(TouchMenu).exists()).toBe(false);
   });
+
+  // The cover is decorative, so a press that lands on it belongs to the row —
+  // and on Android Chromium treats an image under the finger as its own
+  // long-press target. See this change's design.md for the measurement.
+  it("opens from a press that lands on the row's cover", async () => {
+    const wrapper = await mountApp();
+    const cover = wrapper.findAll(".entry")[2].get(".entry-cover");
+
+    vi.useFakeTimers();
+    press(cover.element, "pointerdown", 300, 300);
+    vi.advanceTimersByTime(600);
+    vi.useRealTimers();
+    await nextTick();
+
+    expect(wrapper.findComponent(TouchMenu).exists()).toBe(true);
+    expect(wrapper.emitted("select")).toBeUndefined();
+  });
+
+  it("does not open when the press on the cover moves first", async () => {
+    const wrapper = await mountApp();
+    const cover = wrapper.findAll(".entry")[2].get(".entry-cover");
+
+    vi.useFakeTimers();
+    press(cover.element, "pointerdown", 300, 300);
+    vi.advanceTimersByTime(300);
+    // Past the movement slop, so the timer is cleared the way a scroll clears it.
+    press(window, "pointermove", 300, 340);
+    vi.advanceTimersByTime(600);
+    vi.useRealTimers();
+    await nextTick();
+
+    expect(wrapper.findComponent(TouchMenu).exists()).toBe(false);
+  });
+
+  it("suppresses the browser's own menu over a row on a touch layout", async () => {
+    const wrapper = await mountApp();
+    const event = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 300,
+      clientY: 300,
+    });
+    wrapper.findAll(".entry")[2].element.dispatchEvent(event);
+    await nextTick();
+
+    // The row's own menu is the only menu a row offers here, so the browser's
+    // default is suppressed rather than left running alongside it.
+    expect(event.defaultPrevented).toBe(true);
+    expect(wrapper.findComponent(TouchMenu).exists()).toBe(false);
+  });
 });
 
 describe("reading pane", () => {

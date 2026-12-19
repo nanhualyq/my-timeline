@@ -242,10 +242,15 @@ function setRowMenu(entryId: number, instance: unknown) {
  * pointed. Only where a pointer can hover — a finger reaches it by long press.
  */
 function onRowContextMenu(event: MouseEvent, entry: EntryListItem) {
-  if (props.touch) return;
-  // The browser's own menu is not this application's: replacing it on a row is
-  // the whole point of binding here.
+  // The browser's own menu is never this application's: on a touch layout the
+  // row's long-press menu is the only menu a row offers, so the default is
+  // suppressed rather than left to the browser. Measured on Android: the
+  // WebView fires `contextmenu` on any long press, over an image included —
+  // letting it through is what gives the browser its chance to take the touch
+  // away from the row's timer (see this change's design.md).
   event.preventDefault();
+  if (props.touch) return;
+  // Where a pointer can hover, the menu opens where the reader pointed.
   rowMenus.get(entry.id)?.openAt(event.clientX, event.clientY);
 }
 
@@ -1067,6 +1072,13 @@ function plural(count: number, one: string, many: string): string {
   object-fit: cover;
   border-radius: 4px;
   background: #f0f0f0;
+  /* Decorative, so it is not a target either: a press that lands here belongs
+     to the row, and — measured on Android — Chromium treats an image under the
+     finger as its own long-press gesture, firing `contextmenu` and
+     `pointercancel` around the moment the row's own long-press timer elapses.
+     Removing the image from the hit test removes that race; `@error` and lazy
+     loading do not depend on hit testing. See this change's design.md. */
+  pointer-events: none;
 }
 .entry-body {
   display: flex;
