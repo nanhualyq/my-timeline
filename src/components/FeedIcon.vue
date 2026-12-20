@@ -86,6 +86,7 @@ const avatarFontSize = computed(() => `${Math.round((props.size ?? 16) * 0.55)}p
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  vertical-align: middle;
 }
 
 .feed-icon-img {

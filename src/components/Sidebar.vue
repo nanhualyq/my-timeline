@@ -286,16 +286,18 @@ const items = computed<SidebarItem[]>(() => {
             class="feed-item"
             @click="emit('select', { kind: 'feed', id: item.feed.id })"
           >
-            <FeedIcon
-              :icon-url="item.feed.icon_url"
-              :site-url="item.feed.site_url"
-              :title="item.feed.title"
-              :feed-url="item.feed.url"
-              :size="14"
-              @error="() => {}"
-            />
-            <span class="feed-title" :title="item.feed.url">
-              {{ item.feed.title }}
+            <span class="feed-main">
+              <FeedIcon
+                :icon-url="item.feed.icon_url"
+                :site-url="item.feed.site_url"
+                :title="item.feed.title"
+                :feed-url="item.feed.url"
+                :size="14"
+                @error="() => {}"
+              />
+              <span class="feed-title" :title="item.feed.url">
+                {{ item.feed.title }}
+              </span>
             </span>
             <span v-if="item.feed.unread_count > 0" class="unread-badge">
               {{ item.feed.unread_count }}
@@ -440,6 +442,13 @@ const items = computed<SidebarItem[]>(() => {
 }
 .feed-item.global .feed-title {
   font-weight: 600;
+}
+.feed-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
 }
 .feed-title {
   overflow: hidden;
