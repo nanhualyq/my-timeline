@@ -610,6 +610,20 @@ const feedTitles = computed<Record<number, string>>(() => {
   return titles;
 });
 
+/** Feed icon data by id, so list rows can show their feed's icon. */
+const feedInfo = computed<Record<number, { icon_url: string | null; site_url: string | null; title: string; url: string }>>(() => {
+  const info: Record<number, { icon_url: string | null; site_url: string | null; title: string; url: string }> = {};
+  for (const feed of feeds.value) {
+    info[feed.id] = {
+      icon_url: feed.icon_url,
+      site_url: feed.site_url,
+      title: feed.title,
+      url: feed.url,
+    };
+  }
+  return info;
+});
+
 /** The label is omitted where the sidebar already shows the same feed. */
 const showEntryFeedLabel = computed(() => selection.value.kind !== "feed");
 
@@ -2306,6 +2320,7 @@ onBeforeUnmount(() => {
       :has-more="hasMore"
       :loading-more="loadingMore"
       :feed-titles="feedTitles"
+      :feed-info="feedInfo"
       :show-feed-label="showEntryFeedLabel"
       :batch-actions-available="batchActionsAvailable"
       :narrow="narrow"

@@ -47,6 +47,7 @@ function render(overrides: Partial<Record<string, unknown>> = {}): VueWrapper {
       hasMore: true,
       loadingMore: false,
       feedTitles: { 1: "Feed One" },
+      feedInfo: { 1: { icon_url: null, site_url: null, title: "Feed One", url: "https://feed.one/feed" } },
       showFeedLabel: true,
       batchActionsAvailable: true,
       narrow: false,

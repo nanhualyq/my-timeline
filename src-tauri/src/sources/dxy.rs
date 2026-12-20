@@ -263,6 +263,7 @@ fn feed(articles: &[Article]) -> ParsedFeed {
     ParsedFeed {
         title: TITLE.to_string(),
         site_url: Some(LIST.to_string()),
+        icon_url: None,
         entries: articles.iter().map(entry).collect(),
     }
 }

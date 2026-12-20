@@ -401,6 +401,7 @@ fn feed(collection: &str, minimum: Option<f64>, subjects: &[Subject]) -> ParsedF
     ParsedFeed {
         title: channel_title(collection, minimum),
         site_url: Some(SITE.to_string()),
+        icon_url: None,
         entries,
     }
 }

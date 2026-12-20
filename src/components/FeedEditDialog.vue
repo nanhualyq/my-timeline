@@ -2,6 +2,7 @@
 import { onBeforeUnmount, onMounted, ref, watch, computed } from "vue";
 import {
   moveFeedToFolder,
+  setFeedIcon,
   setFeedTitle,
   setFeedInterval,
   type Feed,
@@ -29,6 +30,7 @@ const emit = defineEmits<{
 
 const folderId = ref("");
 const title = ref("");
+const iconUrl = ref("");
 const intervalValue = ref("1");
 const intervalUnit = ref<IntervalUnit>("hour");
 const error = ref<string | null>(null);
@@ -40,6 +42,7 @@ watch(
   (feed) => {
     folderId.value = feed.folder_id === null ? "" : String(feed.folder_id);
     title.value = feed.title;
+    iconUrl.value = feed.icon_url ?? "";
     const shown = fromMinutes(feed.min_interval_minutes);
     intervalValue.value = String(shown.value);
     intervalUnit.value = shown.unit;
@@ -90,6 +93,10 @@ async function save() {
     if (minutes !== props.feed.min_interval_minutes) {
       await setFeedInterval(props.feed.id, minutes);
     }
+    const newIconUrl = iconUrl.value.trim();
+    if (newIconUrl !== (props.feed.icon_url ?? "")) {
+      await setFeedIcon(props.feed.id, newIconUrl === "" ? null : newIconUrl);
+    }
     emit("saved");
   } catch (e) {
     error.value = String(e);
@@ -130,6 +137,15 @@ onBeforeUnmount(() => {
             v-model="title"
             type="text"
             placeholder="Custom title (empty = feed's own)"
+          />
+        </label>
+
+        <label class="field">
+          <span class="field-label">Icon URL</span>
+          <input
+            v-model="iconUrl"
+            type="text"
+            placeholder="Icon image URL (empty = automatic discovery)"
           />
         </label>
 

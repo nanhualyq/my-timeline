@@ -387,6 +387,7 @@ fn feed(news: &[Item], photos: &[Item]) -> ParsedFeed {
     ParsedFeed {
         title: TITLE.to_string(),
         site_url: Some(SITE.to_string()),
+        icon_url: None,
         entries: entries(news, photos),
     }
 }
@@ -661,6 +662,7 @@ fn feed_for_author(slug: &str, author: &Author, posts: &[Post]) -> ParsedFeed {
     ParsedFeed {
         title: format!("{name}的财新博客"),
         site_url: Some(author_page(slug)),
+        icon_url: None,
         entries: blog_entries(posts),
     }
 }

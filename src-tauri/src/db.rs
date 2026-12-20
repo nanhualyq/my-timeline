@@ -70,6 +70,10 @@ const COLUMN_MIGRATIONS: &[&str] = &[
     // different from "one hour" once documents start carrying the value.
     "ALTER TABLE feeds ADD COLUMN min_interval_minutes INTEGER NOT NULL DEFAULT 60",
     "ALTER TABLE feeds ADD COLUMN min_interval_ctr INTEGER NOT NULL DEFAULT 0",
+    // The feed's icon URL, discovered automatically at first fetch and never
+    // overwritten once set; `icon_ctr` marks it user-owned (see set_feed_icon).
+    "ALTER TABLE feeds ADD COLUMN icon_url TEXT",
+    "ALTER TABLE feeds ADD COLUMN icon_ctr INTEGER NOT NULL DEFAULT 0",
     // Translation of the title and the excerpt, with the source text each was
     // translated from. NULL in the _zh columns means "no translation
     // available" — not yet attempted, not needed (the source is Chinese), or
@@ -1426,6 +1430,8 @@ pub struct FeedDto {
     pub folder_id: Option<i64>,
     /// The shortest gap allowed between two fetches of this feed.
     pub min_interval_minutes: i64,
+    /// Discovered icon URL, or the user-set override. NULL means none known.
+    pub icon_url: Option<String>,
     pub unread_count: i64,
 }
 
@@ -1484,6 +1490,7 @@ pub fn insert_or_update_feed(
     url: &str,
     title: &str,
     site_url: Option<&str>,
+    icon_url: Option<&str>,
 ) -> Result<i64, rusqlite::Error> {
     // Only a genuinely new row takes a counter: the conflict path must not
     // inflate the sequence on every refresh.
@@ -1491,10 +1498,13 @@ pub fn insert_or_update_feed(
         Some(_) => 0,
         None => next_counter(conn)?,
     };
+    // The discovered icon is written only into an empty slot: a user-set
+    // icon (icon_ctr > 0) or an already-discovered one is never displaced.
     conn.execute(
-        "INSERT INTO feeds (url, title, site_url, sync_ctr) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT(url) DO UPDATE SET title = ?2, site_url = COALESCE(?3, site_url)",
-        params![url, title, site_url, sync_ctr],
+        "INSERT INTO feeds (url, title, site_url, sync_ctr, icon_url, icon_ctr) VALUES (?1, ?2, ?3, ?4, ?5, 0)
+         ON CONFLICT(url) DO UPDATE SET title = ?2, site_url = COALESCE(?3, site_url),
+          icon_url = CASE WHEN icon_url IS NULL AND icon_ctr = 0 THEN ?5 ELSE icon_url END",
+        params![url, title, site_url, sync_ctr, icon_url],
     )?;
     conn.query_row("SELECT id FROM feeds WHERE url = ?1", params![url], |r| {
         r.get(0)
@@ -1678,7 +1688,7 @@ pub fn list_feeds(conn: &Connection) -> Result<Vec<FeedDto>, rusqlite::Error> {
     let mut stmt = conn.prepare(
         "SELECT f.id, f.url, COALESCE(f.custom_title, f.title), f.site_url, f.last_fetched_at, f.last_error, f.folder_id,
                 (SELECT COUNT(*) FROM entries e WHERE e.feed_id = f.id AND e.is_read = 0),
-                f.min_interval_minutes
+                f.min_interval_minutes, f.icon_url
          FROM feeds f ORDER BY COALESCE(f.custom_title, f.title) COLLATE NOCASE",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -1691,6 +1701,7 @@ pub fn list_feeds(conn: &Connection) -> Result<Vec<FeedDto>, rusqlite::Error> {
             last_error: r.get(5)?,
             folder_id: r.get(6)?,
             min_interval_minutes: r.get(8)?,
+            icon_url: r.get(9)?,
             unread_count: r.get(7)?,
         })
     })?;
@@ -2191,7 +2202,7 @@ pub fn get_feed(conn: &Connection, feed_id: i64) -> Result<Option<FeedDto>, rusq
     conn.query_row(
         "SELECT f.id, f.url, COALESCE(f.custom_title, f.title), f.site_url, f.last_fetched_at, f.last_error, f.folder_id,
                 (SELECT COUNT(*) FROM entries e WHERE e.feed_id = f.id AND e.is_read = 0),
-                f.min_interval_minutes
+                f.min_interval_minutes, f.icon_url
          FROM feeds f WHERE f.id = ?1",
         params![feed_id],
         |r| {
@@ -2204,6 +2215,7 @@ pub fn get_feed(conn: &Connection, feed_id: i64) -> Result<Option<FeedDto>, rusq
                 last_error: r.get(5)?,
                 folder_id: r.get(6)?,
                 min_interval_minutes: r.get(8)?,
+                icon_url: r.get(9)?,
                 unread_count: r.get(7)?,
             })
         },
@@ -2248,6 +2260,22 @@ pub fn set_feed_title(conn: &Connection, feed_id: i64, title: Option<&str>) -> R
         .execute(
             "UPDATE feeds SET custom_title = ?1, custom_title_ctr = ?3 WHERE id = ?2",
             params![custom, feed_id, ctr],
+        )
+        .map_err(|e| e.to_string())?;
+    if n == 0 {
+        return Err(format!("feed {feed_id} not found"));
+    }
+    Ok(())
+}
+
+/// Set or clear a feed's icon URL. Raises the shared counter so the user's
+/// choice travels in the sync document and outranks automatic discovery.
+pub fn set_feed_icon(conn: &Connection, feed_id: i64, icon_url: Option<&str>) -> Result<(), String> {
+    let ctr = next_counter(conn).map_err(|e| e.to_string())?;
+    let n = conn
+        .execute(
+            "UPDATE feeds SET icon_url = ?1, icon_ctr = ?3 WHERE id = ?2",
+            params![icon_url, feed_id, ctr],
         )
         .map_err(|e| e.to_string())?;
     if n == 0 {
@@ -2447,7 +2475,7 @@ mod tests {
     /// A feed row with a URL/title derived from `slug`, for tests that only
     /// need a valid foreign key.
     fn insert_feed(conn: &Connection, slug: &str) -> i64 {
-        insert_or_update_feed(conn, &format!("https://{slug}.example/feed"), slug, None).unwrap()
+        insert_or_update_feed(conn, &format!("https://{slug}.example/feed"), slug, None, None).unwrap()
     }
 
     #[test]
@@ -2581,7 +2609,7 @@ mod tests {
     fn a_refetch_preserves_a_translation_and_exposes_the_source_change() {
         let conn = open_memory().unwrap();
         let feed =
-            insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+            insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         upsert_entry(
             &conn,
             feed,
@@ -2649,7 +2677,7 @@ mod tests {
     fn a_translation_pair_is_stored_and_cleared_together() {
         let conn = open_memory().unwrap();
         let feed =
-            insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+            insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         insert_entry(&conn, feed, "g1", "Title", None, "<p>x</p>", None).unwrap();
         let id: i64 = conn
             .query_row(
@@ -2686,7 +2714,7 @@ mod tests {
     fn translation_candidates_select_by_state_not_by_events() {
         let conn = open_memory().unwrap();
         let feed =
-            insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+            insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         // Insertion order is the tie-break within one created_at second, so
         // candidates come back highest-id first: g5, g4, g1.
         insert_entry(&conn, feed, "g1", "One", None, "<p>1</p>", None).unwrap();
@@ -2749,7 +2777,7 @@ mod tests {
     fn translation_candidates_follow_the_list_order_not_the_arrival_order() {
         let conn = open_memory().unwrap();
         let feed =
-            insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+            insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         insert_entry(
             &conn,
             feed,
@@ -2796,7 +2824,7 @@ mod tests {
     fn translated_display_follows_the_switch_without_destroying_the_store() {
         let conn = open_memory().unwrap();
         let feed =
-            insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+            insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         insert_entry(&conn, feed, "g1", "Hello", None, "<p>x</p>", None).unwrap();
         let id: i64 = conn
             .query_row(
@@ -3153,7 +3181,7 @@ mod tests {
         rename_folder(&conn, tech.id, "Technology").unwrap();
         assert!(rename_folder(&conn, 999, "X").is_err(), "unknown folder rejected");
 
-        let feed = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let feed = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         move_feed_to_folder(&conn, feed, Some(tech.id)).unwrap();
         let a = get_feed(&conn, feed).unwrap().unwrap();
         assert_eq!(a.folder_id, Some(tech.id));
@@ -3202,9 +3230,9 @@ mod tests {
     fn list_folders_aggregates_unread_and_excludes_uncategorized() {
         let conn = open_memory().unwrap();
         let tech = create_folder(&conn, "Tech").unwrap();
-        let a = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
-        let b = insert_or_update_feed(&conn, "https://b.example/feed", "B", None).unwrap();
-        let c = insert_or_update_feed(&conn, "https://c.example/feed", "C", None).unwrap();
+        let a = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
+        let b = insert_or_update_feed(&conn, "https://b.example/feed", "B", None, None).unwrap();
+        let c = insert_or_update_feed(&conn, "https://c.example/feed", "C", None, None).unwrap();
         move_feed_to_folder(&conn, a, Some(tech.id)).unwrap();
         move_feed_to_folder(&conn, b, Some(tech.id)).unwrap();
 
@@ -3285,7 +3313,7 @@ mod tests {
     #[test]
     fn upsert_does_not_duplicate_entries_with_same_guid() {
         let conn = open_memory().unwrap();
-        let feed_id = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let feed_id = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
 
         insert_entry(&conn, feed_id, "g1", "Title v1", Some("https://a/1"), "<p>one</p>", Some("2026-01-01T00:00:00Z")).unwrap();
         insert_entry(&conn, feed_id, "g1", "Title v2", Some("https://a/1"), "<p>two</p>", Some("2026-01-02T00:00:00Z")).unwrap();
@@ -3303,7 +3331,7 @@ mod tests {
     #[test]
     fn refetching_an_entry_preserves_its_arrival_time() {
         let conn = open_memory().unwrap();
-        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
 
         insert_entry(&conn, f, "g1", "v1", None, "<p>one</p>", Some("2026-01-01T00:00:00Z")).unwrap();
         let initial: String = conn
@@ -3328,8 +3356,8 @@ mod tests {
     #[test]
     fn same_guid_in_different_feeds_is_allowed() {
         let conn = open_memory().unwrap();
-        let a = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
-        let b = insert_or_update_feed(&conn, "https://b.example/feed", "B", None).unwrap();
+        let a = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
+        let b = insert_or_update_feed(&conn, "https://b.example/feed", "B", None, None).unwrap();
         insert_entry(&conn, a, "g1", "T", None, "<p>x</p>", None).unwrap();
         insert_entry(&conn, b, "g1", "T", None, "<p>x</p>", None).unwrap();
         let count: i64 = conn
@@ -3341,8 +3369,8 @@ mod tests {
     #[test]
     fn delete_feed_removes_its_entries_only() {
         let conn = open_memory().unwrap();
-        let a = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
-        let b = insert_or_update_feed(&conn, "https://b.example/feed", "B", None).unwrap();
+        let a = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
+        let b = insert_or_update_feed(&conn, "https://b.example/feed", "B", None, None).unwrap();
         insert_entry(&conn, a, "g1", "T", None, "<p>x</p>", None).unwrap();
         insert_entry(&conn, b, "g2", "T", None, "<p>x</p>", None).unwrap();
 
@@ -3361,7 +3389,7 @@ mod tests {
     #[test]
     fn list_entries_filters_and_orders_newest_first() {
         let conn = open_memory().unwrap();
-        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         insert_entry(&conn, f, "g1", "Old", None, "<p>x</p>", Some("2026-01-01T00:00:00Z")).unwrap();
         insert_entry(&conn, f, "g2", "New", None, "<p>x</p>", Some("2026-02-01T00:00:00Z")).unwrap();
         insert_entry(&conn, f, "g3", "Mid", None, "<p>x</p>", Some("2026-01-15T00:00:00Z")).unwrap();
@@ -3385,9 +3413,9 @@ mod tests {
     fn list_entries_scopes_combine_with_views() {
         let conn = open_memory().unwrap();
         let tech = create_folder(&conn, "Tech").unwrap();
-        let a = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
-        let b = insert_or_update_feed(&conn, "https://b.example/feed", "B", None).unwrap();
-        let c = insert_or_update_feed(&conn, "https://c.example/feed", "C", None).unwrap();
+        let a = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
+        let b = insert_or_update_feed(&conn, "https://b.example/feed", "B", None, None).unwrap();
+        let c = insert_or_update_feed(&conn, "https://c.example/feed", "C", None, None).unwrap();
         move_feed_to_folder(&conn, a, Some(tech.id)).unwrap();
         move_feed_to_folder(&conn, b, Some(tech.id)).unwrap();
         // c stays uncategorized.
@@ -3464,7 +3492,7 @@ mod tests {
     #[test]
     fn a_window_reload_starts_at_its_own_first_row() {
         let conn = open_memory().unwrap();
-        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         for i in 1..=5 {
             insert_entry(
                 &conn,
@@ -3520,7 +3548,7 @@ mod tests {
     #[test]
     fn undated_entries_order_by_arrival_and_stay_reachable() {
         let conn = open_memory().unwrap();
-        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         insert_entry(&conn, f, "g1", "Dated 2019", None, "<p>x</p>", Some("2019-05-01T00:00:00+00:00")).unwrap();
         insert_entry(&conn, f, "g2", "Undated", None, "<p>x</p>", None).unwrap();
         // Deterministic arrival time, newer than the dated entry's publication.
@@ -3549,7 +3577,7 @@ mod tests {
     #[test]
     fn consecutive_pages_cover_every_entry_exactly_once() {
         let conn = open_memory().unwrap();
-        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         for i in 0..120 {
             let published = format!("2026-01-01T{:02}:{:02}:00+00:00", i / 60, i % 60);
             insert_entry(&conn, f, &format!("g{i}"), &format!("E{i}"), None, "<p>x</p>", Some(&published)).unwrap();
@@ -3580,7 +3608,7 @@ mod tests {
     #[test]
     fn limit_plus_one_signals_whether_another_page_exists() {
         let conn = open_memory().unwrap();
-        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         for i in 0..50 {
             let published = format!("2026-01-01T{:02}:{:02}:00+00:00", i / 60, i % 60);
             insert_entry(&conn, f, &format!("g{i}"), &format!("E{i}"), None, "<p>x</p>", Some(&published)).unwrap();
@@ -3606,9 +3634,9 @@ mod tests {
     fn count_entries_matches_each_filtered_view_and_scope() {
         let conn = open_memory().unwrap();
         let tech = create_folder(&conn, "Tech").unwrap();
-        let a = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
-        let b = insert_or_update_feed(&conn, "https://b.example/feed", "B", None).unwrap();
-        let c = insert_or_update_feed(&conn, "https://c.example/feed", "C", None).unwrap();
+        let a = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
+        let b = insert_or_update_feed(&conn, "https://b.example/feed", "B", None, None).unwrap();
+        let c = insert_or_update_feed(&conn, "https://c.example/feed", "C", None, None).unwrap();
         move_feed_to_folder(&conn, a, Some(tech.id)).unwrap();
         move_feed_to_folder(&conn, b, Some(tech.id)).unwrap();
         insert_entry(&conn, a, "g1", "E1", None, "<p>x</p>", Some("2026-01-01T00:00:00+00:00")).unwrap();
@@ -3648,7 +3676,7 @@ mod tests {
     #[test]
     fn get_entry_returns_content_for_stored_rows_and_none_for_unknown_ids() {
         let conn = open_memory().unwrap();
-        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         insert_entry(&conn, f, "g1", "T", Some("https://a/1"), "<p>body</p>", Some("2026-01-01T00:00:00+00:00")).unwrap();
         insert_entry(&conn, f, "g2", "Bare", Some("https://a/2"), "<p>body</p>", None).unwrap();
         // Only the first of the two carries a cover, so the pair shows both
@@ -3681,7 +3709,7 @@ mod tests {
     #[test]
     fn set_starred_is_independent_of_read_state_and_persists() {
         let conn = open_memory().unwrap();
-        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         insert_entry(&conn, f, "g1", "T", None, "<p>x</p>", None).unwrap();
 
         set_read(&conn, 1, true).unwrap();
@@ -3708,7 +3736,7 @@ mod tests {
             "zero-entry case"
         );
 
-        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         insert_entry(&conn, f, "g1", "T", None, "<p>x</p>", None).unwrap();
         insert_entry(&conn, f, "g2", "T", None, "<p>x</p>", None).unwrap();
         insert_entry(&conn, f, "g3", "T", None, "<p>x</p>", None).unwrap();
@@ -3756,8 +3784,8 @@ mod tests {
     #[test]
     fn unread_counts_are_per_feed() {
         let conn = open_memory().unwrap();
-        let a = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
-        let b = insert_or_update_feed(&conn, "https://b.example/feed", "B", None).unwrap();
+        let a = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
+        let b = insert_or_update_feed(&conn, "https://b.example/feed", "B", None, None).unwrap();
         insert_entry(&conn, a, "g1", "T", None, "<p>x</p>", None).unwrap();
         insert_entry(&conn, a, "g2", "T", None, "<p>x</p>", None).unwrap();
         insert_entry(&conn, b, "g3", "T", None, "<p>x</p>", None).unwrap();
@@ -3776,7 +3804,7 @@ mod tests {
     #[test]
     fn fetch_result_records_error_and_clears_it() {
         let conn = open_memory().unwrap();
-        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
 
         set_feed_fetch_result(&conn, f, "2026-01-01T00:00:00Z", Some("timeout")).unwrap();
         let feed = get_feed(&conn, f).unwrap().unwrap();
@@ -3791,7 +3819,7 @@ mod tests {
     #[test]
     fn custom_title_overrides_display_without_touching_site_title() {
         let conn = open_memory().unwrap();
-        let id = insert_or_update_feed(&conn, "https://a.example/feed", "Site Title", None).unwrap();
+        let id = insert_or_update_feed(&conn, "https://a.example/feed", "Site Title", None, None).unwrap();
 
         set_feed_title(&conn, id, Some("  My Title  ")).unwrap();
         let feed = get_feed(&conn, id).unwrap().unwrap();
@@ -3802,7 +3830,7 @@ mod tests {
         assert_eq!(site, "Site Title", "feed-provided title untouched");
 
         // A later fetch updates the site title but the display keeps the custom one.
-        insert_or_update_feed(&conn, "https://a.example/feed", "Site Title v2", None).unwrap();
+        insert_or_update_feed(&conn, "https://a.example/feed", "Site Title v2", None, None).unwrap();
         let feed = get_feed(&conn, id).unwrap().unwrap();
         assert_eq!(feed.title, "My Title", "custom title survives a refresh");
         let listed = list_feeds(&conn).unwrap();
@@ -3989,7 +4017,7 @@ mod tests {
     #[test]
     fn the_age_rule_counts_arrival_when_the_date_says_nothing() {
         let conn = open_memory().unwrap();
-        let feed = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let feed = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         let now = Utc::now();
         let recent = now.to_rfc3339();
         let old = (now - chrono::Duration::days(400)).to_rfc3339();
@@ -4035,7 +4063,7 @@ mod tests {
     /// too new to go, and more over-age rows than one batch holds.
     fn library_with_cleanup_candidates(conn: &Connection) -> (usize, &'static str) {
         save_retention(conn, RetentionSetting::Days90).unwrap();
-        let feed = insert_or_update_feed(conn, "https://a.example/feed", "A", None).unwrap();
+        let feed = insert_or_update_feed(conn, "https://a.example/feed", "A", None, None).unwrap();
         let old = (Utc::now() - chrono::Duration::days(400)).to_rfc3339();
         let recent = Utc::now().to_rfc3339();
         let mut over_age = 0usize;
@@ -4122,7 +4150,7 @@ mod tests {
     fn the_floor_and_the_cleanup_give_the_same_verdict() {
         let conn = open_memory().unwrap();
         save_retention(&conn, RetentionSetting::Days365).unwrap();
-        let feed = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let feed = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         let old = (Utc::now() - chrono::Duration::days(400)).to_rfc3339();
         let recent = Utc::now().to_rfc3339();
 
@@ -4169,7 +4197,7 @@ mod tests {
     fn a_narrowed_window_applies_to_the_next_batch_without_a_restart() {
         let conn = open_memory().unwrap();
         save_retention(&conn, RetentionSetting::Days365).unwrap();
-        let feed = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let feed = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         let over_year = (Utc::now() - chrono::Duration::days(400)).to_rfc3339();
         let over_quarter = (Utc::now() - chrono::Duration::days(200)).to_rfc3339();
         for (guid, published) in [("year", &over_year), ("quarter", &over_quarter)] {
@@ -4219,8 +4247,8 @@ mod tests {
     #[test]
     fn count_feed_entries_counts_one_feed_only() {
         let conn = open_memory().unwrap();
-        let a = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
-        let b = insert_or_update_feed(&conn, "https://b.example/feed", "B", None).unwrap();
+        let a = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
+        let b = insert_or_update_feed(&conn, "https://b.example/feed", "B", None, None).unwrap();
         for i in 1..=3 {
             insert_entry(&conn, a, &format!("g{i}"), "T", None, "<p>x</p>", None).unwrap();
         }
@@ -4233,8 +4261,8 @@ mod tests {
     #[test]
     fn starred_feed_ids_lists_each_feed_once() {
         let conn = open_memory().unwrap();
-        let a = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
-        let b = insert_or_update_feed(&conn, "https://b.example/feed", "B", None).unwrap();
+        let a = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
+        let b = insert_or_update_feed(&conn, "https://b.example/feed", "B", None, None).unwrap();
         insert_entry(&conn, a, "g1", "T", None, "<p>x</p>", None).unwrap();
         insert_entry(&conn, a, "g2", "T", None, "<p>x</p>", None).unwrap();
         insert_entry(&conn, b, "g1", "T", None, "<p>x</p>", None).unwrap();
@@ -4264,7 +4292,7 @@ mod tests {
     #[test]
     fn mark_read_many_marks_only_the_listed_ids_and_counts_real_changes() {
         let conn = open_memory().unwrap();
-        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         for i in 1..=4 {
             insert_entry(&conn, f, &format!("g{i}"), "T", None, "<p>x</p>", None).unwrap();
         }
@@ -4289,7 +4317,7 @@ mod tests {
     #[test]
     fn mark_read_many_covers_batches_larger_than_one_chunk() {
         let conn = open_memory().unwrap();
-        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         let total = READ_BATCH_CHUNK + 200;
         for i in 0..total {
             insert_entry(&conn, f, &format!("g{i}"), "T", None, "<p>x</p>", None).unwrap();
@@ -4308,9 +4336,9 @@ mod tests {
     fn mark_scope_read_matches_the_unread_view_of_each_scope() {
         let conn = open_memory().unwrap();
         let tech = create_folder(&conn, "Tech").unwrap();
-        let a = insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
-        let b = insert_or_update_feed(&conn, "https://b.example/feed", "B", None).unwrap();
-        let c = insert_or_update_feed(&conn, "https://c.example/feed", "C", None).unwrap();
+        let a = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
+        let b = insert_or_update_feed(&conn, "https://b.example/feed", "B", None, None).unwrap();
+        let c = insert_or_update_feed(&conn, "https://c.example/feed", "C", None, None).unwrap();
         move_feed_to_folder(&conn, a, Some(tech.id)).unwrap();
         move_feed_to_folder(&conn, b, Some(tech.id)).unwrap();
         insert_entry(&conn, a, "g1", "E1", None, "<p>x</p>", Some("2026-01-01T00:00:00+00:00")).unwrap();

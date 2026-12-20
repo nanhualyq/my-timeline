@@ -29,6 +29,8 @@ export interface Feed {
   /** The shortest gap allowed between two fetches of this feed, in minutes.
    *  Shared state: it travels in the sync document. */
   min_interval_minutes: number;
+  /** Discovered icon URL, or the user-set override. Null means none known. */
+  icon_url: string | null;
   unread_count: number;
 }
 
@@ -375,6 +377,16 @@ export function setFeedTitle(
   title: string | null,
 ): Promise<void> {
   return shared(invoke("set_feed_title", { feedId, title }));
+}
+
+/** Set or clear a feed's icon URL. A `null` value clears it (letter avatar
+ * shows instead). Shared state: travels in the sync document like a custom
+ * title. */
+export function setFeedIcon(
+  feedId: number,
+  iconUrl: string | null,
+): Promise<void> {
+  return shared(invoke("set_feed_icon", { feedId, iconUrl: iconUrl }));
 }
 
 /** Set the shortest gap allowed between two fetches of a feed, in minutes.

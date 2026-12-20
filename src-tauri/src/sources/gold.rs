@@ -200,6 +200,7 @@ fn feed(usd: Option<&Quote>, cny: Option<&Quote>) -> ParsedFeed {
     ParsedFeed {
         title: TITLE.to_string(),
         site_url: Some(USD_QUOTE.to_string()),
+        icon_url: None,
         entries: vec![entry(usd, cny)],
     }
 }
@@ -637,6 +638,7 @@ mod tests {
             &conn,
             "timeline://gold-price/new",
             "金价 - 现货黄金",
+            None,
             None,
         )
         .unwrap();

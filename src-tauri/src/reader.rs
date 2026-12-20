@@ -366,9 +366,9 @@ mod tests {
         let conn = shared();
         let (unknown_id, good_id) = {
             let guard = conn.lock().unwrap();
-            let unknown = db::insert_or_update_feed(&guard, "timeline://newer/news", "Newer", None)
+            let unknown = db::insert_or_update_feed(&guard, "timeline://newer/news", "Newer", None, None)
                 .unwrap();
-            let good = db::insert_or_update_feed(&guard, &format!("{base}/feed.xml"), "Feed A", None)
+            let good = db::insert_or_update_feed(&guard, &format!("{base}/feed.xml"), "Feed A", None, None)
                 .unwrap();
             (unknown, good)
         };
@@ -410,7 +410,7 @@ mod tests {
         let conn = shared();
         let good_id = {
             let guard = conn.lock().unwrap();
-            db::insert_or_update_feed(&guard, &format!("{base}/good.xml"), "Good", None).unwrap()
+            db::insert_or_update_feed(&guard, &format!("{base}/good.xml"), "Good", None, None).unwrap()
         };
 
         let first = refresh_feed(conn.clone(), good_id).await.unwrap();
@@ -435,12 +435,12 @@ mod tests {
         let conn = shared();
         let good_id = {
             let guard = conn.lock().unwrap();
-            db::insert_or_update_feed(&guard, &format!("{base}/good.xml"), "Good", None).unwrap()
+            db::insert_or_update_feed(&guard, &format!("{base}/good.xml"), "Good", None, None).unwrap()
         };
         let other_id = {
             let guard = conn.lock().unwrap();
             let id =
-                db::insert_or_update_feed(&guard, "http://127.0.0.1:9/other.xml", "Other", None)
+                db::insert_or_update_feed(&guard, "http://127.0.0.1:9/other.xml", "Other", None, None)
                     .unwrap();
             db::set_feed_fetch_result(&guard, id, "2026-01-01T00:00:00Z", Some("old error"))
                 .unwrap();
@@ -467,7 +467,7 @@ mod tests {
         // An unroutable port fails fast with no response at all.
         let bad_id = {
             let guard = conn.lock().unwrap();
-            db::insert_or_update_feed(&guard, "http://127.0.0.1:9/bad.xml", "Bad", None).unwrap()
+            db::insert_or_update_feed(&guard, "http://127.0.0.1:9/bad.xml", "Bad", None, None).unwrap()
         };
 
         let outcome = refresh_feed(conn.clone(), bad_id).await.unwrap();
@@ -494,7 +494,7 @@ mod tests {
         let conn = shared();
         let id = {
             let guard = conn.lock().unwrap();
-            db::insert_or_update_feed(&guard, &format!("{base}/limited.xml"), "Limited", None)
+            db::insert_or_update_feed(&guard, &format!("{base}/limited.xml"), "Limited", None, None)
                 .unwrap()
         };
 

@@ -249,6 +249,7 @@ fn feed(cards: Vec<Card>) -> ParsedFeed {
     ParsedFeed {
         title: TITLE.to_string(),
         site_url: Some(SITE.to_string()),
+        icon_url: None,
         entries: cards.iter().filter_map(entry).collect(),
     }
 }
@@ -459,6 +460,7 @@ fn payload_feed(articles: &[PayloadArticle]) -> ParsedFeed {
     ParsedFeed {
         title: TITLE.to_string(),
         site_url: Some(SITE.to_string()),
+        icon_url: None,
         entries: articles.iter().filter_map(payload_entry).collect(),
     }
 }

@@ -428,6 +428,7 @@ fn feed_from(answer: &Value) -> Result<ParsedFeed, FetchError> {
     Ok(ParsedFeed {
         title: TITLE.to_string(),
         site_url: Some(SITE_URL.to_string()),
+        icon_url: None,
         entries,
     })
 }

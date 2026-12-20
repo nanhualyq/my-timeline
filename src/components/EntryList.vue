@@ -34,6 +34,8 @@ const props = defineProps<{
   loadingMore: boolean;
   /** Display titles by feed id (custom title applied server-side). */
   feedTitles: Record<number, string>;
+  /** Feed icon data by id, so rows can show their feed's icon. */
+  feedInfo: Record<number, { icon_url: string | null; site_url: string | null; title: string; url: string }>;
   /** False in a single feed's view, where the label repeats the sidebar. */
   showFeedLabel: boolean;
   /** True when the current list is a triage queue (a feed, a folder, or the
@@ -663,7 +665,17 @@ function plural(count: number, one: string, many: string): string {
               <span class="entry-title">{{ entry.title_zh ?? entry.title }}</span>
               <span v-if="entry.excerpt_zh ?? entry.excerpt" class="entry-excerpt">{{ entry.excerpt_zh ?? entry.excerpt }}</span>
               <span class="entry-meta">
-                <span v-if="feedLabel(entry)" class="entry-feed">{{ feedLabel(entry) }}</span>
+                <span v-if="feedLabel(entry)" class="entry-feed">
+                  <FeedIcon
+                    :icon-url="feedInfo[entry.feed_id]?.icon_url ?? null"
+                    :site-url="feedInfo[entry.feed_id]?.site_url ?? null"
+                    :title="feedInfo[entry.feed_id]?.title ?? ''"
+                    :feed-url="feedInfo[entry.feed_id]?.url ?? ''"
+                    :size="12"
+                    @error="() => {}"
+                  />
+                  {{ feedLabel(entry) }}
+                </span>
                 <span class="entry-date" :title="fullTime(entry)">{{ fmtTime(entry) }}</span>
                 <span v-if="showsStarMark(entry)" class="entry-star-mark">
                   <span class="entry-star-glyph" aria-hidden="true">&#9733;</span>

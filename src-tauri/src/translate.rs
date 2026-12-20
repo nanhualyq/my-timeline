@@ -519,7 +519,7 @@ mod tests {
         let conn = Arc::new(Mutex::new(open_memory().unwrap()));
         let feed = {
             let guard = conn.lock().unwrap();
-            insert_or_update_feed(&guard, "https://a.example/feed", "A", None).unwrap()
+            insert_or_update_feed(&guard, "https://a.example/feed", "A", None, None).unwrap()
         };
         (conn, feed)
     }

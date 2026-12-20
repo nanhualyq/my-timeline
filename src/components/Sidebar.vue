@@ -8,6 +8,7 @@ import {
   type Folder,
   type Selection,
 } from "../api";import RowMenu from "./RowMenu.vue";
+import FeedIcon from "./FeedIcon.vue";
 import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 
 const props = defineProps<{
@@ -285,6 +286,14 @@ const items = computed<SidebarItem[]>(() => {
             class="feed-item"
             @click="emit('select', { kind: 'feed', id: item.feed.id })"
           >
+            <FeedIcon
+              :icon-url="item.feed.icon_url"
+              :site-url="item.feed.site_url"
+              :title="item.feed.title"
+              :feed-url="item.feed.url"
+              :size="14"
+              @error="() => {}"
+            />
             <span class="feed-title" :title="item.feed.url">
               {{ item.feed.title }}
             </span>

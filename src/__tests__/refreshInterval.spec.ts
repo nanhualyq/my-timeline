@@ -428,6 +428,7 @@ describe("the feed edit dialog's interval", () => {
       last_error: null,
       folder_id: null,
       min_interval_minutes: 60,
+      icon_url: null,
       unread_count: 0,
       ...overrides,
     };

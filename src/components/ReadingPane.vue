@@ -62,6 +62,7 @@ import {
   watch,
 } from "vue";
 import type { Entry, Feed } from "../api";
+import FeedIcon from "./FeedIcon.vue";
 import {
   useHorizontalDrag,
   COMMIT_NAVIGATION,
@@ -551,7 +552,17 @@ defineExpose({ scrollByScreens, scrollToTop, articleText, focusGalleryImage });
             <template v-else>{{ entry.title }}</template>
           </h2>
           <p class="pane-sub">
-            <span v-if="feed">{{ feed.title }}</span>
+            <span v-if="feed">
+              <FeedIcon
+                :icon-url="feed.icon_url"
+                :site-url="feed.site_url"
+                :title="feed.title"
+                :feed-url="feed.url"
+                :size="12"
+                @error="() => {}"
+              />
+              {{ feed.title }}
+            </span>
             <span v-if="entry.published_at">
               · {{ new Date(entry.published_at).toLocaleString() }}
             </span>

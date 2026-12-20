@@ -53,6 +53,8 @@ pub struct StoredFeed {
 pub struct ParsedFeed {
     pub title: String,
     pub site_url: Option<String>,
+    /// Discovered icon URL (absolute), when the feed declares one.
+    pub icon_url: Option<String>,
     pub entries: Vec<ParsedEntry>,
 }
 
@@ -334,6 +336,13 @@ where
         .filter(|t| !t.trim().is_empty())
         .unwrap_or_else(|| "Untitled feed".to_string());
     let site_url = feed.links.first().map(|l| l.href.clone());
+    let icon_url = feed
+        .icon
+        .or(feed.logo)
+        .and_then(|image| {
+            let bases: Vec<&str> = site_url.as_deref().into_iter().collect();
+            rowdetail::resolve_url(&image.uri, bases.as_slice())
+        });
 
     let entries = feed
         .entries
@@ -383,6 +392,7 @@ where
     Ok(ParsedFeed {
         title,
         site_url,
+        icon_url,
         entries,
     })
 }
@@ -404,7 +414,7 @@ pub fn parse_feed(bytes: &[u8]) -> Result<ParsedFeed, String> {
 /// entries is exact.
 pub fn store_feed(conn: &Connection, url: &str, parsed: &ParsedFeed) -> Result<StoredFeed, String> {
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    let feed_id = db::insert_or_update_feed(&tx, url, &parsed.title, parsed.site_url.as_deref())
+    let feed_id = db::insert_or_update_feed(&tx, url, &parsed.title, parsed.site_url.as_deref(), parsed.icon_url.as_deref())
         .map_err(|e| e.to_string())?;
     let before = db::count_feed_entries(&tx, feed_id).map_err(|e| e.to_string())?;
     let window = db::load_retention(&tx)?.window_days();
@@ -954,7 +964,7 @@ mod tests {
         let url = crate::sources::fixture::URL;
         let feed_id = {
             let guard = conn.lock().unwrap();
-            db::insert_or_update_feed(&guard, url, "Fixture Source", None).unwrap()
+            db::insert_or_update_feed(&guard, url, "Fixture Source", None, None).unwrap()
         };
 
         let added = fetch_and_store(&conn, feed_id, url).await.unwrap();
@@ -973,7 +983,7 @@ mod tests {
         let url = crate::sources::fixture::BROKEN_URL;
         let feed_id = {
             let guard = conn.lock().unwrap();
-            db::insert_or_update_feed(&guard, url, "Fixture Source", None).unwrap()
+            db::insert_or_update_feed(&guard, url, "Fixture Source", None, None).unwrap()
         };
 
         let error = fetch_and_store(&conn, feed_id, url).await.unwrap_err();
@@ -1174,7 +1184,7 @@ mod tests {
         let conn = open_memory().unwrap();
         db::save_retention(&conn, db::RetentionSetting::Days90).unwrap();
         let feed =
-            db::insert_or_update_feed(&conn, "https://fixture.example/rss", "R", None).unwrap();
+            db::insert_or_update_feed(&conn, "https://fixture.example/rss", "R", None, None).unwrap();
         // Stored before this build existed — no floor stood in its way then.
         conn.execute(
             "INSERT INTO entries (feed_id, guid, title, content_html, published_at, created_at)

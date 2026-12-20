@@ -390,6 +390,20 @@ fn set_feed_title(
     db::set_feed_title(&guard, feed_id, title.as_deref())
 }
 
+/// Set or clear a feed's icon URL. A `null` value clears it (letter avatar
+/// shows instead); the counter is raised so the user's choice outranks
+/// automatic discovery and syncs like `custom_title`.
+#[tauri::command]
+fn set_feed_icon(
+    app: tauri::AppHandle,
+    feed_id: i64,
+    icon_url: Option<String>,
+) -> Result<(), String> {
+    let conn = shared_conn(&app)?;
+    let guard = conn.lock().map_err(|e| e.to_string())?;
+    db::set_feed_icon(&guard, feed_id, icon_url.as_deref())
+}
+
 /// Set how often a subscription may be fetched. Shared state like a custom
 /// title, so it raises the counter the sync document orders edits by.
 #[tauri::command]
@@ -581,6 +595,7 @@ pub fn run() {
             move_feed_to_folder,
             set_feed_title,
             set_feed_interval,
+            set_feed_icon,
             set_read,
             mark_read_many,
             mark_scope_read,

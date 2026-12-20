@@ -54,6 +54,12 @@ pub struct FeedRecord {
     pub min_interval_minutes: Option<i64>,
     #[serde(default)]
     pub min_interval_ctr: i64,
+    /// The feed's icon URL. Shared only when set by the user (icon_ctr > 0);
+    /// automatic discoveries stay local and are re-derived on each installation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_url: Option<String>,
+    #[serde(default)]
+    pub icon_ctr: i64,
     pub sync_ctr: i64,
 }
 
@@ -316,7 +322,8 @@ pub fn project(conn: &Connection) -> Result<Document, String> {
         let mut stmt = conn
             .prepare(
                 "SELECT f.url, f.custom_title, f.custom_title_ctr, fo.uuid, f.folder_ctr, f.sync_ctr,
-                        f.min_interval_minutes, f.min_interval_ctr
+                        f.min_interval_minutes, f.min_interval_ctr,
+                        f.icon_url, f.icon_ctr
                  FROM feeds f LEFT JOIN folders fo ON fo.id = f.folder_id
                  ORDER BY f.url",
             )
@@ -332,6 +339,8 @@ pub fn project(conn: &Connection) -> Result<Document, String> {
                     sync_ctr: r.get(5)?,
                     min_interval_minutes: r.get(6)?,
                     min_interval_ctr: r.get(7)?,
+                    icon_url: r.get(8)?,
+                    icon_ctr: r.get(9)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -531,11 +540,27 @@ fn apply(conn: &Connection, document: &Document) -> Result<ImportSummary, String
                 .map_err(|e| e.to_string())?,
             None => None,
         };
-        let existing: Option<(i64, Option<String>, i64, i64, i64)> = tx
+        let existing: Option<(
+            i64,
+            Option<String>,
+            i64,
+            i64,
+            i64,
+            Option<String>,
+            i64,
+        )> = tx
             .query_row(
-                "SELECT id, custom_title, custom_title_ctr, folder_ctr, min_interval_ctr FROM feeds WHERE url = ?1",
+                "SELECT id, custom_title, custom_title_ctr, folder_ctr, min_interval_ctr, icon_url, icon_ctr FROM feeds WHERE url = ?1",
                 params![feed.url],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                )),
             )
             .optional()
             .map_err(|e| e.to_string())?;
@@ -553,8 +578,8 @@ fn apply(conn: &Connection, document: &Document) -> Result<ImportSummary, String
                 tx.execute(
                     "INSERT INTO feeds
                        (url, title, custom_title, custom_title_ctr, folder_id, folder_ctr, sync_ctr,
-                        min_interval_minutes, min_interval_ctr)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                        min_interval_minutes, min_interval_ctr, icon_url, icon_ctr)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                     params![
                         feed.url,
                         title,
@@ -564,13 +589,15 @@ fn apply(conn: &Connection, document: &Document) -> Result<ImportSummary, String
                         feed.folder_ctr,
                         feed.sync_ctr,
                         interval,
-                        feed.min_interval_ctr
+                        feed.min_interval_ctr,
+                        feed.icon_url,
+                        feed.icon_ctr
                     ],
                 )
                 .map_err(|e| e.to_string())?;
                 summary.feeds_added += 1;
             }
-            Some((id, _custom_title, title_ctr, folder_ctr, interval_ctr)) => {
+            Some((id, _custom_title, title_ctr, folder_ctr, interval_ctr, _existing_icon_url, existing_icon_ctr)) => {
                 let mut changed = false;
                 if feed.title_ctr > title_ctr {
                     tx.execute(
@@ -592,6 +619,16 @@ fn apply(conn: &Connection, document: &Document) -> Result<ImportSummary, String
                     tx.execute(
                         "UPDATE feeds SET min_interval_minutes = ?1, min_interval_ctr = ?2 WHERE id = ?3",
                         params![interval, feed.min_interval_ctr, id],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    changed = true;
+                }
+                // A user-set icon outranks automatic discovery; a NULL with a
+                // higher counter clears it. Mirroring custom_title's rule.
+                if feed.icon_ctr > existing_icon_ctr {
+                    tx.execute(
+                        "UPDATE feeds SET icon_url = ?1, icon_ctr = ?2 WHERE id = ?3",
+                        params![feed.icon_url, feed.icon_ctr, id],
                     )
                     .map_err(|e| e.to_string())?;
                     changed = true;
@@ -1134,7 +1171,7 @@ mod tests {
     fn seeded_library() -> Connection {
         let conn = db::open_memory().unwrap();
         let folder = db::create_folder(&conn, "Tech").unwrap();
-        let feed = db::insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let feed = db::insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         db::move_feed_to_folder(&conn, feed, Some(folder.id)).unwrap();
         db::upsert_entry(
             &conn,
@@ -1171,7 +1208,7 @@ mod tests {
     #[test]
     fn a_removal_is_not_undone_by_a_stale_document() {
         let conn = db::open_memory().unwrap();
-        let feed = db::insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let feed = db::insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         let stale = export(&conn).unwrap().text;
         db::delete_feed(&conn, feed).unwrap();
         let current = export(&conn).unwrap().text;
@@ -1189,9 +1226,9 @@ mod tests {
     #[test]
     fn a_feed_added_again_after_its_removal_survives_the_merge() {
         let conn = db::open_memory().unwrap();
-        let first = db::insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let first = db::insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         db::delete_feed(&conn, first).unwrap();
-        db::insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        db::insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         let current = export(&conn).unwrap().text;
 
         // A document written between the removal and the re-add.
@@ -1329,6 +1366,8 @@ mod tests {
                     None
                 },
                 min_interval_ctr: rng.below(4) as i64,
+                icon_url: None,
+                icon_ctr: 0,
                 sync_ctr: rng.below(3) as i64,
             })
             .collect();
@@ -1398,7 +1437,7 @@ mod tests {
     #[test]
     fn a_conflict_is_decided_by_the_recorded_order() {
         let conn = db::open_memory().unwrap();
-        let feed = db::insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let feed = db::insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         db::set_feed_title(&conn, feed, Some("Old name")).unwrap();
         let earlier = parse(&export(&conn).unwrap().text);
 
@@ -1413,7 +1452,7 @@ mod tests {
     #[test]
     fn clearing_a_field_can_win_over_a_set_value() {
         let conn = db::open_memory().unwrap();
-        let feed = db::insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let feed = db::insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         db::set_feed_title(&conn, feed, Some("Mine")).unwrap();
         let with_title = parse(&export(&conn).unwrap().text);
 
@@ -1425,6 +1464,64 @@ mod tests {
             merged.feeds[0].custom_title, None,
             "clearing is an edit, not an absence"
         );
+    }
+
+    #[test]
+    fn user_set_icon_url_is_shared_in_sync_document() {
+        let conn = db::open_memory().unwrap();
+        let feed = db::insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
+        db::set_feed_icon(&conn, feed, Some("https://a.example/icon.png")).unwrap();
+
+        let document = parse(&export(&conn).unwrap().text);
+        assert_eq!(
+            document.feeds[0].icon_url.as_deref(),
+            Some("https://a.example/icon.png"),
+            "exported document carries the user-set icon URL"
+        );
+        assert!(document.feeds[0].icon_ctr > 0, "user-set icon carries a counter");
+
+        // Import into a fresh installation: the icon lands and is user-owned.
+        let other = db::open_memory().unwrap();
+        let summary = apply(&other, &document).unwrap();
+        assert_eq!(summary.feeds_added, 1);
+
+        let imported = db::list_feeds(&other).unwrap();
+        assert_eq!(imported[0].icon_url.as_deref(), Some("https://a.example/icon.png"));
+    }
+
+    #[test]
+    fn automatically_discovered_icon_is_not_exported() {
+        let conn = db::open_memory().unwrap();
+        let feed = db::insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
+        // icon_url is NULL, icon_ctr is 0: nothing to export for the icon.
+        let document = parse(&export(&conn).unwrap().text);
+        assert_eq!(
+            document.feeds[0].icon_url, None,
+            "auto-discovered (null) icon is not exported"
+        );
+        assert_eq!(document.feeds[0].icon_ctr, 0);
+    }
+
+    #[test]
+    fn clearing_icon_url_syncs_as_null() {
+        let conn = db::open_memory().unwrap();
+        let feed = db::insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
+        db::set_feed_icon(&conn, feed, Some("https://a.example/icon.png")).unwrap();
+        db::set_feed_icon(&conn, feed, None).unwrap();
+
+        let document = parse(&export(&conn).unwrap().text);
+        assert_eq!(document.feeds[0].icon_url, None, "cleared icon is exported as NULL");
+        assert!(document.feeds[0].icon_ctr > 0, "clearing carries a counter");
+
+        // Import into an installation that had the icon set: the clear wins.
+        let other = db::open_memory().unwrap();
+        let other_feed = db::insert_or_update_feed(&other, "https://a.example/feed", "A", None, None).unwrap();
+        db::set_feed_icon(&other, other_feed, Some("https://a.example/old.png")).unwrap();
+        let summary = apply(&other, &document).unwrap();
+        assert_eq!(summary.feeds_changed, 1);
+
+        let imported = db::list_feeds(&other).unwrap();
+        assert_eq!(imported[0].icon_url, None, "imported clear removes the icon");
     }
 
     #[test]
@@ -1507,7 +1604,7 @@ mod tests {
 
         // The same feed and entry, fetched independently and not yet starred.
         let target = db::open_memory().unwrap();
-        let feed = db::insert_or_update_feed(&target, "https://a.example/feed", "A", None).unwrap();
+        let feed = db::insert_or_update_feed(&target, "https://a.example/feed", "A", None, None).unwrap();
         db::upsert_entry(
             &target,
             feed,
@@ -1543,7 +1640,7 @@ mod tests {
     #[test]
     fn the_interval_travels_but_the_last_fetch_does_not() {
         let conn = db::open_memory().unwrap();
-        let feed = db::insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let feed = db::insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         db::set_feed_interval(&conn, feed, 1440).unwrap();
         db::set_feed_fetch_result(&conn, feed, "2026-03-04T05:06:07+00:00", None).unwrap();
 
@@ -1572,7 +1669,7 @@ mod tests {
     #[test]
     fn an_imported_interval_applies_only_when_it_is_newer() {
         let conn = db::open_memory().unwrap();
-        let feed = db::insert_or_update_feed(&conn, "https://a.example/feed", "A", None).unwrap();
+        let feed = db::insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         db::set_feed_interval(&conn, feed, 1440).unwrap();
         let mine = db::current_counter(&conn).unwrap();
 
@@ -1657,6 +1754,8 @@ mod tests {
                 folder_ctr: 0,
                 min_interval_minutes: None,
                 min_interval_ctr: 0,
+                icon_url: None,
+                icon_ctr: 0,
                 sync_ctr: 1,
             }],
             marks: vec![MarkRecord {
@@ -1697,6 +1796,7 @@ mod tests {
         let parsed = crate::fetch::ParsedFeed {
             title: "A".into(),
             site_url: None,
+            icon_url: None,
             entries: vec![crate::fetch::ParsedEntry {
                 guid: "g1".into(),
                 title: "Headline".into(),
@@ -1734,7 +1834,7 @@ mod tests {
         let b = db::open_memory().unwrap();
         let url = "https://a.example/feed";
 
-        let feed_a = db::insert_or_update_feed(&a, url, "A", None).unwrap();
+        let feed_a = db::insert_or_update_feed(&a, url, "A", None, None).unwrap();
         db::create_folder(&a, "Tech").unwrap();
         db::upsert_entry(
             &a,
@@ -1753,7 +1853,7 @@ mod tests {
         db::set_read(&a, entry_a, true).unwrap();
 
         // B has its own copy of the same feed and entry.
-        let feed_b = db::insert_or_update_feed(&b, url, "A", None).unwrap();
+        let feed_b = db::insert_or_update_feed(&b, url, "A", None, None).unwrap();
         db::upsert_entry(
             &b,
             feed_b,
@@ -1836,7 +1936,7 @@ mod tests {
     fn a_removal_on_one_installation_reaches_the_other() {
         let a = db::open_memory().unwrap();
         let b = db::open_memory().unwrap();
-        let feed = db::insert_or_update_feed(&a, "https://a.example/feed", "A", None).unwrap();
+        let feed = db::insert_or_update_feed(&a, "https://a.example/feed", "A", None, None).unwrap();
         import(&b, &export(&a).unwrap().text).unwrap();
         assert_eq!(db::list_feeds(&b).unwrap().len(), 1);
 
@@ -1865,7 +1965,7 @@ mod tests {
             .iter()
             .enumerate()
         {
-            let feed = db::insert_or_update_feed(&conn, url, "F", None).unwrap();
+            let feed = db::insert_or_update_feed(&conn, url, "F", None, None).unwrap();
             db::upsert_entry(
                 &conn,
                 feed,
@@ -1924,7 +2024,7 @@ mod tests {
     fn document_from(urls: &[&str]) -> String {
         let other = db::open_memory().unwrap();
         for url in urls {
-            db::insert_or_update_feed(&other, url, "F", None).unwrap();
+            db::insert_or_update_feed(&other, url, "F", None, None).unwrap();
         }
         export(&other).unwrap().text
     }
@@ -2119,7 +2219,7 @@ mod tests {
 
         // The other installation knows this entry and has starred it.
         let other = db::open_memory().unwrap();
-        let other_feed = db::insert_or_update_feed(&other, url, "A", None).unwrap();
+        let other_feed = db::insert_or_update_feed(&other, url, "A", None, None).unwrap();
         db::upsert_entry(
             &other,
             other_feed,
@@ -2139,7 +2239,7 @@ mod tests {
         // This installation has the entry, but not the star.
         {
             let guard = conn.lock().unwrap();
-            let feed = db::insert_or_update_feed(&guard, url, "A", None).unwrap();
+            let feed = db::insert_or_update_feed(&guard, url, "A", None, None).unwrap();
             db::upsert_entry(
                 &guard,
                 feed,
@@ -2191,7 +2291,7 @@ mod tests {
         // on every attempt, so the rejections keep coming.
         {
             let guard = conn.lock().unwrap();
-            db::insert_or_update_feed(&guard, "https://c.example/feed", "C", None).unwrap();
+            db::insert_or_update_feed(&guard, "https://c.example/feed", "C", None, None).unwrap();
         }
         configure(&conn, &stub);
 
@@ -2222,7 +2322,7 @@ mod tests {
 
         {
             let guard = conn.lock().unwrap();
-            db::insert_or_update_feed(&guard, "https://d.example/feed", "D", None).unwrap();
+            db::insert_or_update_feed(&guard, "https://d.example/feed", "D", None, None).unwrap();
         }
         let synced = engine.sync(&conn).await.unwrap();
 
@@ -2253,7 +2353,7 @@ mod tests {
 
         {
             let guard = conn.lock().unwrap();
-            db::insert_or_update_feed(&guard, "https://e.example/feed", "E", None).unwrap();
+            db::insert_or_update_feed(&guard, "https://e.example/feed", "E", None, None).unwrap();
         }
         assert!(is_pending(&conn), "the subscription arrived after the upload");
 
@@ -2327,7 +2427,7 @@ mod tests {
 
         {
             let guard = conn.lock().unwrap();
-            db::insert_or_update_feed(&guard, "https://e.example/feed", "E", None).unwrap();
+            db::insert_or_update_feed(&guard, "https://e.example/feed", "E", None, None).unwrap();
         }
         stub.force_status(500);
         let failed = engine.sync(&conn).await.unwrap();
@@ -2403,7 +2503,7 @@ mod tests {
         stub.interfere_on_next_put(&document_from(&["https://b.example/feed"]));
         {
             let guard = conn.lock().unwrap();
-            db::insert_or_update_feed(&guard, "https://c.example/feed", "C", None).unwrap();
+            db::insert_or_update_feed(&guard, "https://c.example/feed", "C", None, None).unwrap();
         }
 
         let status = engine.sync(&conn).await.unwrap();
@@ -2432,7 +2532,7 @@ mod tests {
         stub.always_conflict();
         {
             let guard = conn.lock().unwrap();
-            db::insert_or_update_feed(&guard, "https://c.example/feed", "C", None).unwrap();
+            db::insert_or_update_feed(&guard, "https://c.example/feed", "C", None, None).unwrap();
         }
 
         let status = engine.sync(&conn).await.unwrap();
@@ -2516,12 +2616,12 @@ mod tests {
         // B subscribes to something the other side has never heard of.
         {
             let guard = b.lock().unwrap();
-            db::insert_or_update_feed(&guard, "https://b-only.example/feed", "B", None).unwrap();
+            db::insert_or_update_feed(&guard, "https://b-only.example/feed", "B", None, None).unwrap();
         }
         // A stars something.
         {
             let guard = a.lock().unwrap();
-            db::insert_or_update_feed(&guard, "https://shared.example/feed", "S", None).unwrap();
+            db::insert_or_update_feed(&guard, "https://shared.example/feed", "S", None, None).unwrap();
             let feed = db::feed_id_by_url(&guard, "https://shared.example/feed")
                 .unwrap()
                 .unwrap();
@@ -2545,7 +2645,7 @@ mod tests {
         // B fetches the shared feed itself, as it would on its own refresh.
         {
             let guard = b.lock().unwrap();
-            let feed = db::insert_or_update_feed(&guard, "https://shared.example/feed", "S", None)
+            let feed = db::insert_or_update_feed(&guard, "https://shared.example/feed", "S", None, None)
                 .unwrap();
             db::upsert_entry(
                 &guard,
@@ -2635,7 +2735,7 @@ mod tests {
     fn a_read_only_mark_carries_no_headline() {
         let conn = db::open_memory().unwrap();
         let url = "https://a.example/feed";
-        let feed = db::insert_or_update_feed(&conn, url, "A", None).unwrap();
+        let feed = db::insert_or_update_feed(&conn, url, "A", None, None).unwrap();
         db::upsert_entry(
             &conn,
             feed,
@@ -2674,6 +2774,8 @@ mod tests {
                 folder_ctr: 0,
                 min_interval_minutes: None,
                 min_interval_ctr: 0,
+                icon_url: None,
+                icon_ctr: 0,
                 sync_ctr: 1,
             }],
             marks: vec![MarkRecord {
@@ -2741,7 +2843,7 @@ mod tests {
         assert_eq!(entries, 0, "no placeholder without a feed");
 
         // When the feed and entry arrive later, the star is applied to it.
-        let feed = db::insert_or_update_feed(&conn, "https://elsewhere.example/feed", "E", None)
+        let feed = db::insert_or_update_feed(&conn, "https://elsewhere.example/feed", "E", None, None)
             .unwrap();
         db::upsert_entry(
             &conn,

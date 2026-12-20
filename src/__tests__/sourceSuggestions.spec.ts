@@ -114,6 +114,7 @@ describe("the offer the reader gets before typing", () => {
           last_fetched_at: null,
           last_error: null,
           min_interval_minutes: 60,
+          icon_url: null,
         };
       }
       return null;
