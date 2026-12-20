@@ -11,6 +11,7 @@ import {
 import type { MenuItem } from "../lib/menu";
 import RowMenu from "./RowMenu.vue";
 import SyncControl from "./SyncControl.vue";
+import FeedIcon from "./FeedIcon.vue";
 
 const props = defineProps<{
   entries: EntryListItem[];
@@ -665,17 +666,17 @@ function plural(count: number, one: string, many: string): string {
               <span class="entry-title">{{ entry.title_zh ?? entry.title }}</span>
               <span v-if="entry.excerpt_zh ?? entry.excerpt" class="entry-excerpt">{{ entry.excerpt_zh ?? entry.excerpt }}</span>
               <span class="entry-meta">
-                <span v-if="feedLabel(entry)" class="entry-feed">
-                  <FeedIcon
-                    :icon-url="feedInfo[entry.feed_id]?.icon_url ?? null"
-                    :site-url="feedInfo[entry.feed_id]?.site_url ?? null"
-                    :title="feedInfo[entry.feed_id]?.title ?? ''"
-                    :feed-url="feedInfo[entry.feed_id]?.url ?? ''"
-                    :size="12"
-                    @error="() => {}"
-                  />
-                  {{ feedLabel(entry) }}
-                </span>
+                <FeedIcon
+                  v-if="feedLabel(entry)"
+                  :icon-url="feedInfo[entry.feed_id]?.icon_url ?? null"
+                  :site-url="feedInfo[entry.feed_id]?.site_url ?? null"
+                  :title="feedInfo[entry.feed_id]?.title ?? ''"
+                  :feed-url="feedInfo[entry.feed_id]?.url ?? ''"
+                  :size="12"
+                  @error="() => {}"
+                  class="entry-feed-icon"
+                />
+                <span v-if="feedLabel(entry)" class="entry-feed">{{ feedLabel(entry) }}</span>
                 <span class="entry-date" :title="fullTime(entry)">{{ fmtTime(entry) }}</span>
                 <span v-if="showsStarMark(entry)" class="entry-star-mark">
                   <span class="entry-star-glyph" aria-hidden="true">&#9733;</span>
