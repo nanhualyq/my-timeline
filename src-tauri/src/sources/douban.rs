@@ -373,6 +373,8 @@ fn entry(subject: &Subject) -> ParsedEntry {
         published_at: None,
         declared_cover: cover_of(subject).map(str::to_string),
         bases: &[],
+        author: None,
+        author_avatar_url: None,
     })
 }
 

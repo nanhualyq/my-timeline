@@ -74,6 +74,10 @@ pub struct ParsedEntry {
     /// not worded as such — while a source that reads no feed carries none and
     /// behaves exactly as before the field existed.
     pub categories: Vec<String>,
+    /// The entry's author display name, when its source declared one.
+    pub author: Option<String>,
+    /// An absolute avatar URL for the entry's author, when known.
+    pub author_avatar_url: Option<String>,
 }
 
 /// Render an error and everything it was caused by, outermost first.
@@ -241,6 +245,13 @@ pub struct EntryParts<'a> {
     pub declared_cover: Option<String>,
     /// Where relative references in the body resolve against, most specific first.
     pub bases: &'a [&'a str],
+    /// The entry's author display name, when the ingestion path knows one.
+    /// Empty is treated as absent.
+    pub author: Option<&'a str>,
+    /// An absolute avatar URL for the entry's author, when known. Empty is
+    /// treated as absent. Feeds have no standard avatar field, so this is
+    /// normally only set by custom sources that read one.
+    pub author_avatar_url: Option<&'a str>,
 }
 
 /// Apply the shared ingest rules to one entry.
@@ -281,6 +292,16 @@ pub fn finish_entry(parts: EntryParts<'_>) -> ParsedEntry {
         excerpt,
         image_url,
         published_at: parts.published_at,
+        author: parts
+            .author
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        author_avatar_url: parts
+            .author_avatar_url
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
         // Categories are publisher metadata rather than an ingest rule, so
         // `parse_feed` — the one path that reads a feed's own markup — fills
         // them in; every other source constructs an entry with none.
@@ -307,6 +328,39 @@ fn media_description(entry: &feed_rs::model::Entry) -> &str {
         .map(|text| text.content.as_str())
         .find(|text| !text.trim().is_empty())
         .unwrap_or("")
+}
+
+/// Turn a feed-rs `Person` into a usable author display name.
+///
+/// feed-rs reads RSS 2.0's `<author>` as `Person { name: "author", email: <value> }`
+/// — the literal value in `name` is a placeholder, so a bare email is never an
+/// author name. RSS 2.0 values are often `editor@example.com (Jane Doe)`, where
+/// the parenthesised part is the person's name; that is what survives here.
+fn person_to_author(person: &feed_rs::model::Person) -> Option<String> {
+    // RSS 2.0 specifies `<author>` as an email address, but feeds in practice
+    // write `editor@example.com (Jane Doe)` or even a plain name there.
+    // feed-rs puts the raw value in `email` and a placeholder in `name`.
+    if let Some(email) = &person.email {
+        if let Some(start) = email.find('(') {
+            if let Some(end) = email[start..].find(')') {
+                let name = email[start + 1..start + end].trim();
+                if !name.is_empty() {
+                    return Some(name.to_string());
+                }
+            }
+        }
+        // No parenthesised name. A value without `@` is a plain name, not an
+        // email — take it as the author. A bare email carries no usable name.
+        if !email.contains('@') {
+            return Some(email.trim().to_string());
+        }
+        return None;
+    }
+    let name = person.name.trim();
+    if name.is_empty() || name == "author" || name == "unknown" {
+        return None;
+    }
+    Some(name.to_string())
 }
 
 /// Parse feed bytes with feed-rs, apply a rewrite to each entry's content and summary,
@@ -374,7 +428,12 @@ where
                 published_at: e.published.or(e.updated).map(|dt| dt.to_rfc3339()),
                 declared_cover: rowdetail::declared_cover(&e, site_url.as_deref()),
                 bases: &bases,
+                author: None,
+                author_avatar_url: None,
             });
+            // The entry's own author, when the feed declares one. A feed-level
+            // author is deliberately not applied to its entries.
+            entry.author = e.authors.iter().find_map(person_to_author);
             // The taxonomy the publisher files the item under, as feed-rs read
             // it (`<category>` terms, CDATA included). Empty terms carry no
             // grouping, so they are dropped rather than matched against.
@@ -436,6 +495,8 @@ pub fn store_feed(conn: &Connection, url: &str, parsed: &ParsedFeed) -> Result<S
             &e.excerpt,
             e.image_url.as_deref(),
             e.published_at.as_deref(),
+            e.author.as_deref(),
+            e.author_avatar_url.as_deref(),
         )
         .map_err(|e| e.to_string())?;
     }
@@ -766,6 +827,8 @@ mod tests {
             published_at: None,
             declared_cover: None,
             bases: &bases,
+            author: None,
+            author_avatar_url: None,
         });
 
         assert_eq!(entry.title, "(no title)");
@@ -791,6 +854,8 @@ mod tests {
             published_at: None,
             declared_cover: Some("https://img.example/declared.jpg".into()),
             bases: &bases,
+            author: None,
+            author_avatar_url: None,
         });
         assert_eq!(
             entry.image_url.as_deref(),
@@ -1032,6 +1097,8 @@ mod tests {
             image_url: None,
             published_at: None,
             categories: Vec::new(),
+            author: None,
+            author_avatar_url: None,
         });
         let stored = store_feed(&conn, "https://fixture.example/rss", &grown).unwrap();
 
@@ -1270,4 +1337,83 @@ mod tests {
         assert_eq!(third.excerpt, "Clean summary");
         assert!(third.content_html.contains("Clean"), "body: {}", third.content_html);
     }
+
+    /// A feed entry's author comes from its own author metadata — Atom name,
+    /// Dublin Core creator, or a parenthesised name inside an RSS 2.0 author —
+    /// never from a bare email, and never from a feed-level author.
+    #[test]
+    fn feed_entry_author_is_extracted_from_entry_metadata() {
+        const FIXTURE: &str = r#"<?xml version="1.0"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Atom feed</title>
+  <entry>
+    <title>Atom entry</title>
+    <id>atom-1</id>
+    <author><name>Atom Author</name></author>
+  </entry>
+  <entry>
+    <title>No author entry</title>
+    <id>atom-2</id>
+  </entry>
+</feed>"#;
+
+        let parsed = parse_feed(FIXTURE.as_bytes()).unwrap();
+        assert_eq!(parsed.entries[0].author.as_deref(), Some("Atom Author"));
+        assert_eq!(parsed.entries[0].author_avatar_url, None);
+        assert_eq!(parsed.entries[1].author, None);
+    }
+
+    #[test]
+    fn feed_author_from_rss2_parses_parenthesised_name_and_discards_bare_email() {
+        const FIXTURE: &str = r#"<?xml version="1.0"?>
+<rss version="2.0">
+  <channel>
+    <title>RSS feed</title>
+    <item>
+      <title>RSS entry</title>
+      <link>https://a.example/1</link>
+      <guid isPermaLink="false">rss-1</guid>
+      <author>editor@example.com (Jane Doe)</author>
+    </item>
+    <item>
+      <title>Bare email entry</title>
+      <link>https://a.example/2</link>
+      <guid isPermaLink="false">rss-2</guid>
+      <author>bare@example.com</author>
+    </item>
+    <item>
+      <title>Plain name entry</title>
+      <link>https://a.example/3</link>
+      <guid isPermaLink="false">rss-3</guid>
+      <author>Plain Name</author>
+    </item>
+  </channel>
+</rss>"#;
+
+        let parsed = parse_feed(FIXTURE.as_bytes()).unwrap();
+        assert_eq!(parsed.entries[0].author.as_deref(), Some("Jane Doe"));
+        assert_eq!(parsed.entries[1].author, None);
+        assert_eq!(parsed.entries[2].author.as_deref(), Some("Plain Name"));
+        for entry in &parsed.entries {
+            assert_eq!(entry.author_avatar_url, None, "feeds supply no avatar");
+        }
+    }
+
+    #[test]
+    fn feed_level_author_is_not_copied_to_entries() {
+        const FIXTURE: &str = r#"<?xml version="1.0"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Feed with feed-level author</title>
+  <author><name>Feed Editor</name></author>
+  <entry>
+    <title>Entry without own author</title>
+    <id>atom-1</id>
+  </entry>
+</feed>"#;
+
+        let parsed = parse_feed(FIXTURE.as_bytes()).unwrap();
+        assert_eq!(parsed.entries[0].author, None);
+        assert_eq!(parsed.entries[0].author_avatar_url, None);
+    }
+
 }

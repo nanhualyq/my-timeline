@@ -552,6 +552,21 @@ defineExpose({ scrollByScreens, scrollToTop, articleText, focusGalleryImage });
             <template v-else>{{ entry.title }}</template>
           </h2>
           <p class="pane-sub">
+            <!-- The author leads the meta line, ahead of the feed title:
+                 avatar then name when an avatar is stored, the name alone
+                 otherwise. No avatar means no slot is reserved. -->
+            <img
+              v-if="entry.author && entry.author_avatar_url"
+              class="entry-author-avatar"
+              :src="entry.author_avatar_url"
+              alt=""
+              loading="lazy"
+              referrerpolicy="no-referrer"
+              @error="() => {}"
+              :title="entry.author"
+            />
+            <span v-if="entry.author" class="entry-author">{{ entry.author }}</span>
+            <span v-if="entry.author && (feed || entry.published_at)" class="entry-meta-sep">· </span>
             <span v-if="feed">
               <FeedIcon
                 :icon-url="feed.icon_url"
@@ -563,8 +578,9 @@ defineExpose({ scrollByScreens, scrollToTop, articleText, focusGalleryImage });
               />
               {{ feed.title }}
             </span>
+            <span v-if="feed && entry.published_at"> · </span>
             <span v-if="entry.published_at">
-              · {{ new Date(entry.published_at).toLocaleString() }}
+              {{ new Date(entry.published_at).toLocaleString() }}
             </span>
           </p>
         </div>
@@ -878,6 +894,17 @@ defineExpose({ scrollByScreens, scrollToTop, articleText, focusGalleryImage });
   margin: 0;
   color: #777;
   font-size: 0.85rem;
+}
+.entry-author-avatar {
+  width: 1rem;
+  height: 1rem;
+  border-radius: 50%;
+  object-fit: cover;
+  vertical-align: middle;
+  margin-right: 0.25rem;
+}
+.entry-author {
+  margin-right: 0.25rem;
 }
 .pane-actions {
   display: flex;

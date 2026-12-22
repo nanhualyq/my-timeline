@@ -2,7 +2,7 @@ import { mount } from "@vue/test-utils";
 import { describe, expect, it } from "vitest";
 import { nextTick } from "vue";
 import ReadingPane from "../components/ReadingPane.vue";
-import type { Entry } from "../api";
+import type { Entry, Feed } from "../api";
 
 /**
  * Media a feed embeds has to be usable the moment it is rendered: a `<video>`
@@ -10,7 +10,11 @@ import type { Entry } from "../api";
  * that preloads its whole file would download a publisher's trailer because the
  * entry was merely opened.
  */
-function entryWith(content_html: string, id = 1): Entry {
+function entryWith(
+  content_html: string,
+  id = 1,
+  overrides: Partial<Entry> = {},
+): Entry {
   return {
     id,
     feed_id: 1,
@@ -22,6 +26,25 @@ function entryWith(content_html: string, id = 1): Entry {
     published_at: null,
     is_read: true,
     is_starred: false,
+    author: null,
+    author_avatar_url: null,
+    ...overrides,
+  };
+}
+
+function feedWith(overrides: Partial<Feed> = {}): Feed {
+  return {
+    id: 1,
+    url: "https://feed.one/feed",
+    title: "Feed One",
+    site_url: null,
+    last_fetched_at: null,
+    last_error: null,
+    folder_id: null,
+    min_interval_minutes: 60,
+    icon_url: null,
+    unread_count: 0,
+    ...overrides,
   };
 }
 
@@ -79,6 +102,61 @@ describe("article media", () => {
 
     expect(wrapper.findAll("video, audio")).toHaveLength(0);
     expect(wrapper.find("img").attributes("src")).toBe("https://img.example/a.jpg");
+    wrapper.unmount();
+  });
+
+  it("shows the reading pane author ahead of the feed and time", () => {
+    const wrapper = mount(ReadingPane, {
+      props: {
+        entry: entryWith("<p>Body</p>", 1, {
+          author: "Alice",
+          author_avatar_url: "https://img.example/avatar.jpg",
+        }),
+        feed: feedWith(),
+      },
+    });
+
+    const sub = wrapper.get(".pane-sub");
+    expect(sub.text()).toContain("Alice");
+    expect(sub.text()).toContain("Feed One");
+    const avatar = sub.find(".entry-author-avatar");
+    expect(avatar.exists()).toBe(true);
+    expect(avatar.attributes("src")).toBe("https://img.example/avatar.jpg");
+    // Author leads the line: avatar and name come before the feed.
+    const author = sub.find(".entry-author");
+    expect(author.element.previousElementSibling).toBe(avatar.element);
+    expect(author.element.nextElementSibling?.textContent).toBe("· ");
+    expect(sub.text()).toContain("Feed One");
+    wrapper.unmount();
+  });
+
+  it("shows the author name alone when there is no avatar", () => {
+    const wrapper = mount(ReadingPane, {
+      props: {
+        entry: entryWith("<p>Body</p>", 1, { author: "Bob" }),
+        feed: feedWith(),
+      },
+    });
+
+    const sub = wrapper.get(".pane-sub");
+    expect(sub.text()).toContain("Bob");
+    expect(sub.find(".entry-author-avatar").exists()).toBe(false);
+    expect(sub.find(".entry-author").text()).toBe("Bob");
+    wrapper.unmount();
+  });
+
+  it("shows no author when the entry has none", () => {
+    const wrapper = mount(ReadingPane, {
+      props: {
+        entry: entryWith("<p>Body</p>", 1),
+        feed: feedWith(),
+      },
+    });
+
+    const sub = wrapper.get(".pane-sub");
+    expect(sub.find(".entry-author").exists()).toBe(false);
+    expect(sub.find(".entry-author-avatar").exists()).toBe(false);
+    expect(sub.text()).toContain("Feed One");
     wrapper.unmount();
   });
 });

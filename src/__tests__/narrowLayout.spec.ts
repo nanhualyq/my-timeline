@@ -583,6 +583,8 @@ describe("reading screen header slot", () => {
     published_at: null,
     is_read: true,
     is_starred: false,
+    author: null,
+    author_avatar_url: null,
     excerpt: "Excerpt",
   };
 

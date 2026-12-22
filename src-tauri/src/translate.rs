@@ -526,7 +526,7 @@ mod tests {
 
     fn add_entry(conn: &SharedConn, feed: i64, guid: &str, title: &str, excerpt: &str) -> i64 {
         let guard = conn.lock().unwrap();
-        upsert_entry(&guard, feed, guid, title, None, "<p>x</p>", excerpt, None, None).unwrap();
+        upsert_entry(&guard, feed, guid, title, None, "<p>x</p>", excerpt, None, None, None, None).unwrap();
         guard
             .query_row(
                 "SELECT id FROM entries WHERE feed_id = ?1 AND guid = ?2",
@@ -668,6 +668,8 @@ mod tests {
                     &format!("Excerpt {i}"),
                     None,
                     Some(published.as_str()),
+                    None,
+                    None,
                 )
                 .unwrap();
             }
@@ -780,6 +782,8 @@ mod tests {
                 None,
                 "<p>x</p>",
                 "Some excerpt",
+                None,
+                None,
                 None,
                 None,
             )
@@ -895,6 +899,8 @@ mod tests {
                 None,
                 "<p>x</p>",
                 "Original excerpt",
+                None,
+                None,
                 None,
                 None,
             )
@@ -1031,6 +1037,8 @@ mod tests {
                 None,
                 "<p>x</p>",
                 "中文摘要",
+                None,
+                None,
                 None,
                 None,
             )

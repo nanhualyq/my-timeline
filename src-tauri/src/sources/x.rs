@@ -495,27 +495,46 @@ fn entry_from(item: &Value) -> Option<ParsedEntry> {
     };
 
     let user = user_of(tweet)?;
-    let author = screen_name(&user)?;
+    let handle = screen_name(&user)?;
     let id = tweet_id(tweet)?;
-    let link = format!("https://x.com/{author}/status/{id}");
+    let link = format!("https://x.com/{handle}/status/{id}");
 
     let text = tweet_text(tweet);
     let title = truncate(&text, 80);
     let body = body_html(tweet, retweeter.as_deref(), warning.as_deref());
 
+    let author_name = {
+        let name = display_name(user);
+        if !name.is_empty() {
+            name
+        } else {
+            format!("@{handle}")
+        }
+    };
+    let avatar_url = user
+        .pointer("/avatar/image_url")
+        .or_else(|| user.pointer("/legacy/profile_image_url_https"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .filter(|s| !s.is_empty());
+
     Some(fetch::finish_entry(EntryParts {
         guid: &link,
         title: Some(&title),
         link: Some(&link),
-        // The list's snippet is the author line, not the opening of the text:
-        // the body begins with pictures and the author row, so an excerpt taken
-        // from it would name the author instead of saying what was written.
-        summary_html: &author_line(user),
+        // The snippet is the opening of the tweet's own text, so it matches
+        // the title; the body still opens with pictures and the retweeter line
+        // for the reading pane.
+        summary_html: &text,
         body_html: &body,
         fallback_html: "",
         published_at: published_at(tweet),
-        declared_cover: None,
+        // Cover rule: the tweet's own picture when it has one, otherwise the
+        // author's avatar.
+        declared_cover: first_picture(tweet).or(avatar_url.clone()),
         bases: &[SITE_URL],
+        author: Some(&author_name),
+        author_avatar_url: avatar_url.as_deref(),
     }))
 }
 
@@ -549,15 +568,6 @@ fn display_name(user: &Value) -> String {
 }
 
 /// The author as the list shows it: who, then the handle that names them.
-fn author_line(user: &Value) -> String {
-    let name = display_name(user);
-    match screen_name(user) {
-        Some(handle) if !name.is_empty() => format!("{name} @{handle}"),
-        Some(handle) => format!("@{handle}"),
-        None => name,
-    }
-}
-
 /// The tweet's own text: an article's title, else a long-form note, else the
 /// text with anything past the display range cut off — the same three-step read
 /// the route this was migrated from made, in the same order.
@@ -662,9 +672,6 @@ fn body_html(tweet: &Value, retweeter: Option<&str>, warning: Option<&str>) -> S
         html.push_str(&format!("<p>{}</p>", escape(warning)));
     }
     html.push_str(&pictures(tweet, None));
-    if let Some(user) = user_of(tweet) {
-        html.push_str(&author_row(user));
-    }
     if let Some(article) = article(tweet) {
         if !article.title.is_empty() {
             html.push_str(&format!("<p><strong>{}</strong></p>", escape(&article.title)));
@@ -736,6 +743,25 @@ fn pictures(tweet: &Value, width: Option<u32>) -> String {
     html
 }
 
+/// The tweet's first picture, when it has one: the article cover, else the
+/// first photo or video poster URL X attaches to the tweet. Used for the
+/// entry's cover, which falls back to the author's avatar when there is none.
+fn first_picture(tweet: &Value) -> Option<String> {
+    if let Some(article) = article(tweet) {
+        if !article.cover.is_empty() {
+            return Some(article.cover.clone());
+        }
+    }
+    tweet
+        .pointer("/legacy/extended_entities/media")
+        .or_else(|| tweet.pointer("/legacy/entities/media"))
+        .and_then(Value::as_array)?
+        .iter()
+        .find_map(|media| media.get("media_url_https").and_then(Value::as_str))
+        .filter(|src| !src.is_empty())
+        .map(str::to_string)
+}
+
 /// The highest-bitrate mp4 of a video, which is the one worth opening.
 fn best_mp4(media: &Value) -> Option<String> {
     let variants = media.pointer("/video_info/variants")?.as_array()?;
@@ -749,33 +775,6 @@ fn best_mp4(media: &Value) -> Option<String> {
         })
         .max_by_key(|(bitrate, _)| *bitrate)
         .map(|(_, url)| url)
-}
-
-/// The author row: avatar, name, handle. It sits after the pictures so that a
-/// tweet with a picture is covered by the picture, and is the first image —
-/// and therefore the cover — when there is none.
-fn author_row(user: &Value) -> String {
-    let avatar = user
-        .pointer("/avatar/image_url")
-        .or_else(|| user.pointer("/legacy/profile_image_url_https"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let name = display_name(user);
-    let handle = screen_name(user).unwrap_or_default();
-
-    let mut html = String::from("<table><tr>");
-    if !avatar.is_empty() {
-        html.push_str(&format!(
-            "<td valign=\"top\"><img src=\"{}\" width=\"48\" height=\"48\" alt=\"\" /></td>",
-            escape(avatar)
-        ));
-    }
-    html.push_str(&format!(
-        "<td style=\"padding-left:10px\"><strong>{}</strong><br/><span style=\"color:#666\">@{}</span></td></tr></table>",
-        escape(&name),
-        escape(&handle)
-    ));
-    html
 }
 
 /// The tweet's quote slot in the body: the quoted post when the answer hands
@@ -1320,18 +1319,25 @@ mod tests {
     }
 
     #[test]
-    fn the_snippet_is_the_author_line() {
+    fn the_snippet_is_the_tweet_text() {
         let feed = feed();
         for entry in &feed.entries {
+            // The snippet is the opening of the tweet's own text now, not the
+            // author line, so it shares its text with the title.
+            // Whitespace-insensitive: title is the first eighty characters,
+            // the snippet is the text cut at a word boundary, so one is a
+            // prefix of the other once spaces and newlines are ignored.
+            let norm = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+            // Title is the first eighty characters plus an ellipsis; the
+            // snippet is the same text cut at a word boundary, so one is a
+            // prefix of the other once whitespace and the ellipsis go.
+            let title_text = entry.title.trim_end_matches('…');
             assert!(
-                entry.excerpt.contains('@'),
-                "the author line is what a reader scans for: {:?}",
-                entry.excerpt
-            );
-            assert!(
-                !entry.excerpt.starts_with(&entry.title),
-                "the snippet must not repeat the title: {:?}",
-                entry.excerpt
+                norm(title_text).starts_with(&norm(&entry.excerpt))
+                    || norm(&entry.excerpt).starts_with(&norm(title_text)),
+                "snippet and title are both drawn from the tweet text: {:?} vs {:?}",
+                entry.excerpt,
+                entry.title
             );
         }
     }
@@ -1368,14 +1374,13 @@ mod tests {
                     .is_some_and(|url| url.contains("profile_images"))
             })
             .expect("the capture holds a text-only tweet");
-        // And the avatar is what the body opens with when nothing else is
-        // there to open with: it is the first image, so it is the cover.
-        let first_image = plain.content_html.find("<img").expect("an avatar");
-        let name_at = plain
-            .content_html
-            .find("<strong>")
-            .expect("the author row follows it");
-        assert!(first_image < name_at, "picture before the author row");
+        // The cover is the author's avatar even though the body carries no
+        // image of its own.
+        assert!(
+            plain.content_html.find("<table").is_none(),
+            "no author row in the body: {}",
+            plain.title
+        );
     }
 
     #[test]
@@ -1431,19 +1436,13 @@ mod tests {
     }
 
     #[test]
-    fn the_body_puts_the_picture_before_the_author() {
+    fn the_body_carries_no_author_row() {
         let feed = feed();
         for entry in &feed.entries {
-            // An entry with neither picture nor avatar has no cover at all,
-            // which the specification allows; it has no order to check either.
-            let (Some(picture), Some(name)) = (
-                entry.content_html.find("<img"),
-                entry.content_html.find("<strong>"),
-            ) else {
-                continue;
-            };
+            // The author row is no longer embedded in the body: the author is
+            // a field of the entry and shown by the list and the pane instead.
             assert!(
-                picture < name,
+                !entry.content_html.contains("<table"),
                 "the first image decides the cover, so it comes first: {}",
                 entry.title
             );
@@ -1473,8 +1472,8 @@ mod tests {
         let images: Vec<&str> = body.split("<img").skip(1).collect();
         assert_eq!(
             images.len(),
-            3,
-            "the quoting tweet's picture, its avatar, the quoted one: {body}"
+            2,
+            "the quoting tweet's picture and the quoted one, no avatar in the body: {body}"
         );
         assert!(
             !images[0].contains("width="),
@@ -1482,13 +1481,13 @@ mod tests {
             images[0]
         );
         assert!(
-            images[2].contains(&format!("width=\"{QUOTED_MEDIA_WIDTH}\"")),
+            images[1].contains(&format!("width=\"{QUOTED_MEDIA_WIDTH}\"")),
             "the quoted picture is drawn narrower: {}",
-            images[2]
+            images[1]
         );
         assert!(
             body.find("<strong>").unwrap() < body.rfind("<img").unwrap(),
-            "the quoted picture comes after the author row: {body}"
+            "the quoted picture comes after its author line: {body}"
         );
     }
 

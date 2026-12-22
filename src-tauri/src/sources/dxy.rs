@@ -256,6 +256,8 @@ fn entry(article: &Article) -> ParsedEntry {
         published_at: None,
         declared_cover: cover_of(article).map(str::to_string),
         bases: &[],
+        author: None,
+        author_avatar_url: None,
     })
 }
 

@@ -392,13 +392,27 @@ onBeforeUnmount(() => {
  *  structure (and therefore the row height) identical to a coverless entry. */
 const brokenCovers = reactive(new Set<number>());
 
+/** Author avatars that failed to load, by entry id. A missing avatar is not
+ *  replaced with a placeholder: the name simply starts where the meta line
+ *  starts, so no slot is reserved and the row height stays uniform. */
+const brokenAvatars = reactive(new Set<number>());
+
 function markCoverBroken(entryId: number) {
   brokenCovers.add(entryId);
+}
+
+function markAvatarBroken(entryId: number) {
+  brokenAvatars.add(entryId);
 }
 
 function coverFor(entry: EntryListItem): string | null {
   if (!entry.image_url || brokenCovers.has(entry.id)) return null;
   return entry.image_url;
+}
+
+function authorAvatarFor(entry: EntryListItem): string | null {
+  if (!entry.author_avatar_url || brokenAvatars.has(entry.id)) return null;
+  return entry.author_avatar_url;
 }
 
 function feedLabel(entry: EntryListItem): string {
@@ -666,6 +680,27 @@ function plural(count: number, one: string, many: string): string {
               <span class="entry-title">{{ entry.title_zh ?? entry.title }}</span>
               <span v-if="entry.excerpt_zh ?? entry.excerpt" class="entry-excerpt">{{ entry.excerpt_zh ?? entry.excerpt }}</span>
               <span class="entry-meta">
+                <!-- The author leads the row's meta line: avatar then name,
+                     ahead of the feed label. A missing author or avatar is not
+                     replaced with a placeholder — nothing is rendered and no
+                     slot is reserved, so row height and the touch/pointer
+                     control layout are unchanged. -->
+                <img
+                  v-if="entry.author && authorAvatarFor(entry)"
+                  class="entry-author-avatar"
+                  :src="authorAvatarFor(entry) ?? ''"
+                  alt=""
+                  loading="lazy"
+                  referrerpolicy="no-referrer"
+                  @error="markAvatarBroken(entry.id)"
+                  :title="entry.author"
+                />
+                <span
+                  v-if="entry.author"
+                  class="entry-author"
+                  :title="entry.author"
+                >{{ entry.author }}</span>
+                <span v-if="entry.author" class="entry-meta-sep">· </span>
                 <FeedIcon
                   v-if="feedLabel(entry)"
                   :icon-url="feedInfo[entry.feed_id]?.icon_url ?? null"
@@ -1139,6 +1174,22 @@ function plural(count: number, one: string, many: string): string {
   line-height: 1.2;
   color: #888;
   min-width: 0;
+  flex-shrink: 0;
+}
+.entry-author-avatar {
+  width: 1rem;
+  height: 1rem;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+.entry-author {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.entry-meta-sep {
   flex-shrink: 0;
 }
 .entry-feed {

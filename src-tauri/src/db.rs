@@ -87,6 +87,13 @@ const COLUMN_MIGRATIONS: &[&str] = &[
     "ALTER TABLE entries ADD COLUMN excerpt_zh TEXT",
     "ALTER TABLE entries ADD COLUMN zh_src_title TEXT",
     "ALTER TABLE entries ADD COLUMN zh_src_excerpt TEXT",
+    // Entry attribution: the entry's author name and, when the ingestion path
+    // knows one, an absolute avatar URL. NULL means "stored before this column
+    // existed" or "the source declared no author"; there is no backfill —
+    // rows written before this column keep NULL until their feed is fetched
+    // again.
+    "ALTER TABLE entries ADD COLUMN author TEXT",
+    "ALTER TABLE entries ADD COLUMN author_avatar_url TEXT",
 ];
 
 /// The interval a subscription is given when nobody has chosen one.
@@ -1466,6 +1473,13 @@ pub struct EntryDto {
     /// pane can lead with it when the body carries no media of its own: the
     /// row may be replaced by a refresh while the entry stays open.
     pub image_url: Option<String>,
+    /// The entry's author name, when its source declared one. NULL means no
+    /// author was recorded; this column is NOT backfilled for older rows.
+    pub author: Option<String>,
+    /// An absolute avatar URL for the entry's author, when known; NULL
+    /// otherwise. Feeds have no standard avatar field, so this is normally
+    /// only set by custom sources that read one (for example X).
+    pub author_avatar_url: Option<String>,
     pub published_at: Option<String>,
     pub is_read: bool,
     pub is_starred: bool,
@@ -1526,18 +1540,22 @@ pub fn upsert_entry(
     excerpt: &str,
     image_url: Option<&str>,
     published_at: Option<&str>,
+    author: Option<&str>,
+    author_avatar_url: Option<&str>,
 ) -> Result<(), rusqlite::Error> {
     conn.execute(
         "INSERT INTO entries
-           (feed_id, guid, title, link, content_html, excerpt, image_url, published_at, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, datetime('now'))
+           (feed_id, guid, title, link, content_html, excerpt, image_url, published_at, author, author_avatar_url, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, datetime('now'))
          ON CONFLICT(feed_id, guid) DO UPDATE SET
            title = excluded.title,
            link = excluded.link,
            content_html = excluded.content_html,
            excerpt = excluded.excerpt,
            image_url = excluded.image_url,
-           published_at = COALESCE(excluded.published_at, entries.published_at)",
+           published_at = COALESCE(excluded.published_at, entries.published_at),
+           author = excluded.author,
+           author_avatar_url = excluded.author_avatar_url",
         params![
             feed_id,
             guid,
@@ -1546,7 +1564,9 @@ pub fn upsert_entry(
             content_html,
             excerpt,
             image_url,
-            published_at
+            published_at,
+            author,
+            author_avatar_url
         ],
     )?;
     Ok(())
@@ -1744,6 +1764,10 @@ pub struct EntryListItemDto {
     pub excerpt_zh: Option<String>,
     /// Absolute cover image URL, when one was derived at ingest.
     pub image_url: Option<String>,
+    /// The entry's author name, when its source declared one.
+    pub author: Option<String>,
+    /// An absolute avatar URL for the entry's author, when known.
+    pub author_avatar_url: Option<String>,
     pub published_at: Option<String>,
     pub sort_key: String,
     pub is_read: bool,
@@ -1921,7 +1945,8 @@ fn list_rows(
     params.push(Box::new(limit.max(0) + 1));
     let sql = format!(
         "SELECT id, feed_id, title, link, published_at, {key} AS sort_key, is_read, is_starred,
-                COALESCE(excerpt, ''), image_url, title_zh, excerpt_zh
+                COALESCE(excerpt, ''), image_url, title_zh, excerpt_zh,
+                author, author_avatar_url
          FROM entries {where}
          ORDER BY {key} DESC, id DESC
          LIMIT ?",
@@ -1960,6 +1985,8 @@ fn map_list_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<EntryListItemDto> {
         excerpt: r.get(8)?,
         excerpt_zh: r.get(11)?,
         image_url: r.get(9)?,
+        author: r.get(12)?,
+        author_avatar_url: r.get(13)?,
     })
 }
 
@@ -1983,7 +2010,8 @@ pub fn get_entry(
     let show_zh = translation_enabled(conn)?;
     conn.query_row(
         "SELECT id, feed_id, title, link, content_html, image_url, published_at,
-                is_read, is_starred, title_zh, excerpt_zh, COALESCE(excerpt, '')
+                is_read, is_starred, title_zh, excerpt_zh, COALESCE(excerpt, ''),
+                author, author_avatar_url
          FROM entries WHERE id = ?1",
         params![entry_id],
         map_entry,
@@ -2014,6 +2042,8 @@ fn map_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<EntryDto> {
         excerpt: r.get(11)?,
         image_url: r.get(5)?,
         published_at: r.get(6)?,
+        author: r.get(12)?,
+        author_avatar_url: r.get(13)?,
         is_read: is_read != 0,
         is_starred: is_starred != 0,
     })
@@ -2469,6 +2499,8 @@ mod tests {
             "",
             None,
             published_at,
+            None,
+            None,
         )
     }
 
@@ -2620,6 +2652,8 @@ mod tests {
             "summary",
             None,
             Some("2026-01-01T00:00:00Z"),
+            None,
+            None,
         )
         .unwrap();
         // A translation as the write helper stores it: pair plus fingerprint.
@@ -2649,6 +2683,8 @@ mod tests {
             "summary",
             None,
             Some("2026-01-01T00:00:00Z"),
+            None,
+            None,
         )
         .unwrap();
 
@@ -2934,6 +2970,8 @@ mod tests {
             "one",
             None,
             Some("2026-01-01T00:00:00Z"),
+            None,
+            None,
         )
         .unwrap();
         // A later fetch supplies an image where there was none.
@@ -2947,6 +2985,8 @@ mod tests {
             "two",
             Some("https://img.example/cover.jpg"),
             Some("2026-01-02T00:00:00Z"),
+            None,
+            None,
         )
         .unwrap();
 
@@ -2973,6 +3013,8 @@ mod tests {
             "secret body",
             Some("https://img.example/c.jpg"),
             Some("2026-01-01T00:00:00Z"),
+            None,
+            None,
         )
         .unwrap();
 
@@ -4855,6 +4897,8 @@ mod tests {
             "real",
             None,
             Some(&precise),
+            None,
+            None,
         )
         .unwrap();
 

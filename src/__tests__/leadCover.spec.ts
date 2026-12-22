@@ -19,6 +19,8 @@ function entryWith(fields: Partial<Entry> = {}): Entry {
     published_at: null,
     is_read: true,
     is_starred: false,
+    author: null,
+    author_avatar_url: null,
     excerpt: "Excerpt",
     ...fields,
   };

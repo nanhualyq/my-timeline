@@ -1061,16 +1061,20 @@ of it SHALL be one stored entry rather than two rows carrying the same text.
 ### Requirement: An X entry's row shows its text, its author, and a picture
 
 An entry's title SHALL be the tweet's text, truncated to eighty characters, so
-that the list shows what was written. Its list snippet SHALL be the author line
-— the display name and the handle — rather than the beginning of the text, so
-that the reader can tell whose tweet a row is without opening it.
+that the list shows what was written. Its list snippet SHALL be the opening of
+the tweet's own text rather than the author line, so that a row says what was
+written while the author is carried by the entry's own author field. The entry's
+author SHALL be stored as the entry's author name — the author's display name, or
+the handle alone when the author carries no display name — together with the
+author's avatar URL as the entry's author avatar, rather than as an author row
+inside the body.
 
 The entry's body SHALL present the item's pictures and video posters first, then
-the author row, then the text, then the quoted tweet. That order is what makes
-the entry's cover well defined: the first image in the body is the tweet's own
-picture when it has one, and the author's avatar when it does not, so a row has
-a thumbnail whether or not the tweet carried a picture. An entry SHALL carry a
-cover whenever its tweet has a picture or its author has an avatar.
+the text, then the quoted tweet, and SHALL NOT carry an author row of its own.
+The entry's cover SHALL be the tweet's own picture when it has one and the
+author's avatar when it does not, so a row has a thumbnail whether or not the
+tweet carried a picture. An entry SHALL carry a cover whenever its tweet has a
+picture or its author has an avatar.
 
 A quoted tweet SHALL appear after the text, attributed to its own author, with
 its own text and its own pictures and video posters. What the quoted tweet
@@ -1093,8 +1097,22 @@ answer carries that address, so that a quote is never silently absent.
 #### Scenario: The list shows the text and the author
 
 - **WHEN** the reader scans the list holding collected tweets
-- **THEN** each row shows the tweet's text as its title and the author line as
-  its snippet
+- **THEN** each row shows the tweet's text as its title, the opening of the text as its snippet, and the tweet's author as the entry's author
+
+#### Scenario: The author and avatar are entry fields
+
+- **WHEN** a collected tweet's author carries a display name and an avatar
+- **THEN** the stored entry carries that display name as its author and the avatar URL as its author avatar
+
+#### Scenario: A tweet whose author has no display name
+
+- **WHEN** a collected tweet's author carries a handle but no display name
+- **THEN** the stored entry's author is the handle
+
+#### Scenario: The body carries no author row
+
+- **WHEN** a collected tweet is opened in the reading pane
+- **THEN** its body begins with its pictures or its text, carries no author row of its own, and the author is shown by the pane's meta line instead
 
 #### Scenario: A tweet with a picture is covered by that picture
 
