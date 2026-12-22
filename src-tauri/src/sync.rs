@@ -1183,6 +1183,8 @@ mod tests {
             "body text",
             None,
             Some(&stamp_days_ago(0)),
+            None,
+            None,
         )
         .unwrap();
         let id = entry_id(&conn, "g1");
@@ -1615,6 +1617,8 @@ mod tests {
             "body text",
             None,
             Some(&stamp_days_ago(0)),
+            None,
+            None,
         )
         .unwrap();
 
@@ -1806,6 +1810,8 @@ mod tests {
                 image_url: None,
                 published_at: Some(stamp_days_ago(0)),
                 categories: Vec::new(),
+                author: None,
+                author_avatar_url: None,
             }],
         };
         crate::fetch::store_feed(&conn, url, &parsed).unwrap();
@@ -1846,6 +1852,8 @@ mod tests {
             "x",
             None,
             Some(&stamp_days_ago(0)),
+            None,
+            None,
         )
         .unwrap();
         let entry_a = entry_id(&a, "g1");
@@ -1864,6 +1872,8 @@ mod tests {
             "x",
             None,
             Some(&stamp_days_ago(0)),
+            None,
+            None,
         )
         .unwrap();
 
@@ -1976,6 +1986,8 @@ mod tests {
                 "x",
                 None,
                 Some(&stamp_days_ago(0)),
+                None,
+                None,
             )
             .unwrap();
             let id = entry_id(&conn, &format!("g{i}"));
@@ -2230,6 +2242,8 @@ mod tests {
             "x",
             None,
             Some(&stamp_days_ago(0)),
+            None,
+            None,
         )
         .unwrap();
         db::set_starred(&other, entry_id(&other, "g1"), true).unwrap();
@@ -2250,6 +2264,8 @@ mod tests {
                 "x",
                 None,
                 Some(&stamp_days_ago(0)),
+                None,
+                None,
             )
             .unwrap();
         }
@@ -2635,6 +2651,8 @@ mod tests {
                 "x",
                 None,
                 Some(&stamp_days_ago(0)),
+                None,
+                None,
             )
             .unwrap();
             let id = entry_id(&guard, "g-shared");
@@ -2657,6 +2675,8 @@ mod tests {
                 "x",
                 None,
                 Some(&stamp_days_ago(0)),
+                None,
+                None,
             )
             .unwrap();
         }
@@ -2746,6 +2766,8 @@ mod tests {
             "body text",
             None,
             Some(&stamp_days_ago(0)),
+            None,
+            None,
         )
         .unwrap();
         let id = entry_id(&conn, "g1");
@@ -2855,6 +2877,8 @@ mod tests {
             "x",
             None,
             Some(&stamp_days_ago(0)),
+            None,
+            None,
         )
         .unwrap();
         assert_eq!(db::apply_marks_to_entries(&conn, None).unwrap(), 1);

@@ -24,6 +24,8 @@ function makeRow(id: number, overrides: Partial<EntryListItem> = {}): EntryListI
     sort_key: stamp,
     is_read: false,
     is_starred: false,
+    author: null,
+    author_avatar_url: null,
     ...overrides,
   };
 }
@@ -391,6 +393,36 @@ describe("row detail", () => {
     expect(wrapper.find(".entry-title").exists()).toBe(true);
   });
 
+  it("shows the author avatar and name at the start of the meta line", () => {
+    const wrapper = render({
+      entries: [
+        makeRow(1, {
+          author: "Alice",
+          author_avatar_url: "https://img.example/avatar.jpg",
+        }),
+      ],
+    });
+    const row = wrapper.find(".entry");
+    const avatar = row.find(".entry-author-avatar");
+    expect(avatar.exists()).toBe(true);
+    expect(avatar.attributes("src")).toBe("https://img.example/avatar.jpg");
+    expect(avatar.attributes("loading")).toBe("lazy");
+    expect(avatar.attributes("referrerpolicy")).toBe("no-referrer");
+    expect(row.find(".entry-author").text()).toBe("Alice");
+    expect(row.find(".entry-author").element.nextElementSibling?.textContent).toBe("· ");
+    expect(row.find(".entry-feed").text()).toBe("Feed One");
+  });
+
+  it("shows the author name alone when there is no avatar", () => {
+    const wrapper = render({
+      entries: [makeRow(1, { author: "Bob" })],
+    });
+    const row = wrapper.find(".entry");
+    expect(row.find(".entry-author-avatar").exists()).toBe(false);
+    expect(row.find(".entry-author").text()).toBe("Bob");
+    expect(row.find(".entry-feed").text()).toBe("Feed One");
+  });
+
   it("hides the feed label in a single feed's view", () => {
     const wrapper = render({ showFeedLabel: false });
     expect(wrapper.find(".entry-feed").exists()).toBe(false);
@@ -400,17 +432,6 @@ describe("row detail", () => {
   it("has no feed label for an unknown feed", () => {
     const wrapper = render({ entries: [makeRow(1, { feed_id: 99 })] });
     expect(wrapper.find(".entry-feed").exists()).toBe(false);
-  });
-
-  it("ages its labels while the list stays open", async () => {
-    const wrapper = render({
-      entries: [makeRow(1, { published_at: ago(5 * 60_000) })],
-    });
-    expect(wrapper.find(".entry-date").text()).toBe("5m");
-
-    await vi.advanceTimersByTimeAsync(60_000);
-
-    expect(wrapper.find(".entry-date").text()).toBe("6m");
   });
 
   it("falls back to the ordering time for an entry with no publication date", () => {

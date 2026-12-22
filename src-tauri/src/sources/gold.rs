@@ -193,6 +193,8 @@ fn entry(usd: Option<&Quote>, cny: Option<&Quote>) -> ParsedEntry {
         published_at: Some(stamp),
         declared_cover: None,
         bases: &[],
+        author: None,
+        author_avatar_url: None,
     })
 }
 

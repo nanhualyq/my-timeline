@@ -362,6 +362,8 @@ fn entry(item: &Item) -> Option<ParsedEntry> {
         published_at: item.time.as_deref().and_then(published_at),
         declared_cover: cover.map(str::to_string),
         bases: &[],
+        author: None,
+        author_avatar_url: None,
     }))
 }
 
@@ -626,6 +628,8 @@ fn post_entry(post: &Post) -> Option<ParsedEntry> {
         published_at: post.publish_time.and_then(published_at_millis),
         declared_cover: cover.map(str::to_string),
         bases: &[],
+        author: None,
+        author_avatar_url: None,
     }))
 }
 

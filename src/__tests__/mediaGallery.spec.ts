@@ -23,6 +23,8 @@ function entryWith(content_html: string, image_url: string | null = null): Entry
     published_at: null,
     is_read: true,
     is_starred: false,
+    author: null,
+    author_avatar_url: null,
     excerpt: "Excerpt",
   };
 }

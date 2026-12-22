@@ -272,6 +272,8 @@ fn entry(card: &Card) -> Option<ParsedEntry> {
         published_at: published,
         declared_cover: card.image.clone(),
         bases: &[],
+        author: None,
+        author_avatar_url: None,
     }))
 }
 
@@ -499,6 +501,8 @@ fn payload_entry(article: &PayloadArticle) -> Option<ParsedEntry> {
         published_at: published,
         declared_cover: article.thumbnail.clone(),
         bases: &[],
+        author: None,
+        author_avatar_url: None,
     }))
 }
 

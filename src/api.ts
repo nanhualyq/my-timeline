@@ -59,6 +59,10 @@ export interface Entry {
   /** The same cover the row shows, so the reading pane can lead with it when the
    *  stored body carries no media of its own. */
   image_url: string | null;
+  /** The entry's author name, when its source declared one; null otherwise. */
+  author: string | null;
+  /** An absolute avatar URL for the entry's author, when known; null otherwise. */
+  author_avatar_url: string | null;
   published_at: string | null;
   is_read: boolean;
   is_starred: boolean;
@@ -83,6 +87,10 @@ export interface EntryListItem {
   excerpt_zh?: string | null;
   /** Absolute cover image URL, when the feed declared or contained one. */
   image_url: string | null;
+  /** The entry's author name, when its source declared one; null otherwise. */
+  author: string | null;
+  /** An absolute avatar URL for the entry's author, when known; null otherwise. */
+  author_avatar_url: string | null;
   published_at: string | null;
   /** Ordering position — publication time when known, arrival time otherwise.
    * Echoed back as the cursor for the next page. */
