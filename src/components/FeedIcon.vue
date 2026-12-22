@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 
 const props = defineProps<{
   /** Discovered or user-set icon URL. Null when none is known. */
@@ -32,6 +32,13 @@ const src = computed(() => {
     }
   }
   return null;
+});
+
+/** Never stick in the failure state: a new src means a new attempt, so an
+ *  old @error must not keep showing the letter avatar for a different feed.
+ */
+watch(src, () => {
+  loadError.value = false;
 });
 
 /** Letter avatar: first letter of the title, colour hashed from the feed URL. */
