@@ -1038,6 +1038,13 @@ defineExpose({ scrollByScreens, scrollToTop, articleText, focusGalleryImage });
      swipe. Text selection is unaffected by `touch-action`. */
   touch-action: pan-y;
 }
+/* Long URLs and other unspaced runs inside the stored body never exceed the
+   reading column: they break anywhere instead of pushing a horizontal
+   scrollbar. `anywhere` rather than `break-word`, because only it feeds the
+   intrinsic min-content width that squeezes wide tables back into the pane. */
+.content-html {
+  overflow-wrap: anywhere;
+}
 /* The article and the swipe's hint, wrapped so the hint covers the article and
    not the header or the bar. The scroll port itself is untouched: a translated
    scroller is a compositing and text-rendering hazard, so nothing moves the

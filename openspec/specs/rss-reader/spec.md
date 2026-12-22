@@ -351,6 +351,20 @@ The allowlist SHALL permit the media an entry may carry — `video`, `audio`, `s
 - **WHEN** an entry's video element declares `autoplay`
 - **THEN** the stored HTML carries the element without that attribute, so nothing starts playing or downloading on its own
 
+### Requirement: Entry body text wraps within the reading pane
+
+The reading pane SHALL render an entry's stored body so that a long link or any other unspaced run of characters never forces the article to scroll sideways: it SHALL break anywhere within the column instead of overflowing it, and the pane SHALL stay free of a horizontal scrollbar caused by the body text itself.
+
+#### Scenario: A long link inside an entry
+
+- **WHEN** an entry's stored HTML carries a link whose text has no break opportunities and is longer than the pane
+- **THEN** the link breaks to fit the pane's width and no horizontal scrollbar appears because of it
+
+#### Scenario: A long unspaced run inside an entry
+
+- **WHEN** an entry's stored HTML carries a word with no break opportunities that is longer than the pane
+- **THEN** it breaks to fit the pane's width and the rest of the article still scrolls vertically without horizontal movement
+
 ### Requirement: Entry media plays in the reading pane
 
 The reading pane SHALL render a `video` or `audio` element carried by an entry as a control the reader can start: every such element SHALL be shown with playback controls enabled, inline rather than full-screen on a touch device, and SHALL NOT begin playing or downloading the whole file before the reader asks for it. An embedded element wider than the pane SHALL be fitted to the pane's width rather than forcing the article to scroll sideways.
