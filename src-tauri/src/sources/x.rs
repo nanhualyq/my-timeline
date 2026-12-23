@@ -13,11 +13,10 @@
 //!   longer knows it sends the source to X's own JavaScript to find the current
 //!   one, once, and retries. When that finds nothing, the failure is the
 //!   hard-coded attempt's, status and all.
-//! * **Body order is a list-design decision.** The row's cover is the first
-//!   image in the body, so pictures come first and the author row — which holds
-//!   the avatar — comes after: a tweet with a picture is covered by the picture
-//!   and one without is covered by the avatar, and neither case leaves a row
-//!   without a thumbnail.
+//! * **Body order reads naturally now.** The entry's cover comes from the
+//!   tweet's own picture alone, so a text-only tweet has no cover; the body
+//!   presents the retweeter line, any content warning, the text, then the
+//!   pictures and quoted tweet.
 
 use super::{Collecting, Source};
 use crate::fetch::{self, EntryParts, FetchError, ParsedEntry, ParsedFeed};
@@ -529,9 +528,10 @@ fn entry_from(item: &Value) -> Option<ParsedEntry> {
         body_html: &body,
         fallback_html: "",
         published_at: published_at(tweet),
-        // Cover rule: the tweet's own picture when it has one, otherwise the
-        // author's avatar.
-        declared_cover: first_picture(tweet).or(avatar_url.clone()),
+        // Cover rule: the entry's cover is the tweet's own picture when it
+        // has one; a text-only tweet has no cover. The author's avatar is
+        // shown as the entry's author field, not as a cover.
+        declared_cover: first_picture(tweet),
         bases: &[SITE_URL],
         author: Some(&author_name),
         author_avatar_url: avatar_url.as_deref(),
@@ -671,7 +671,6 @@ fn body_html(tweet: &Value, retweeter: Option<&str>, warning: Option<&str>) -> S
     if let Some(warning) = warning {
         html.push_str(&format!("<p>{}</p>", escape(warning)));
     }
-    html.push_str(&pictures(tweet, None));
     if let Some(article) = article(tweet) {
         if !article.title.is_empty() {
             html.push_str(&format!("<p><strong>{}</strong></p>", escape(&article.title)));
@@ -682,12 +681,13 @@ fn body_html(tweet: &Value, retweeter: Option<&str>, warning: Option<&str>) -> S
     } else {
         html.push_str(&format!("<p>{}</p>", escape(&tweet_text(tweet))));
     }
+    html.push_str(&pictures(tweet, None));
     html.push_str(&quote_html(tweet));
     html
 }
 
-/// Every picture the tweet carries, first, so the first of them is the row's
-/// cover: the tweet's own picture when there is one.
+/// Every picture the tweet carries, drawn in body order after the text so the
+/// text reads first on the reading pane.
 ///
 /// `width` is the width to draw at: `None` leaves the picture at the body's
 /// full width, a number pins it there. The quoting tweet's own media is drawn
@@ -744,8 +744,8 @@ fn pictures(tweet: &Value, width: Option<u32>) -> String {
 }
 
 /// The tweet's first picture, when it has one: the article cover, else the
-/// first photo or video poster URL X attaches to the tweet. Used for the
-/// entry's cover, which falls back to the author's avatar when there is none.
+/// first photo or video poster URL X attaches to the tweet. Used as the
+/// entry's cover; a text-only tweet has none.
 fn first_picture(tweet: &Value) -> Option<String> {
     if let Some(article) = article(tweet) {
         if !article.cover.is_empty() {
@@ -1362,20 +1362,16 @@ mod tests {
     }
 
     #[test]
-    fn a_tweet_without_a_picture_is_covered_by_the_avatar() {
+    fn a_tweet_without_a_picture_has_no_cover() {
         let feed = feed();
         let plain = feed
             .entries
             .iter()
-            .find(|entry| {
-                entry
-                    .image_url
-                    .as_deref()
-                    .is_some_and(|url| url.contains("profile_images"))
-            })
+            .find(|entry| entry.image_url.is_none())
             .expect("the capture holds a text-only tweet");
-        // The cover is the author's avatar even though the body carries no
-        // image of its own.
+        // No picture means no cover — the author's avatar is a field, not a
+        // thumbnail.
+        assert!(plain.image_url.is_none());
         assert!(
             plain.content_html.find("<table").is_none(),
             "no author row in the body: {}",
@@ -1418,7 +1414,8 @@ mod tests {
             entry.content_html
         );
 
-        // Nothing of its own to cover with: the avatar, not what it quotes.
+        // Nothing of its own to cover with: no cover — the quoting tweet has
+        // no picture, only a quoted one.
         let mut bare = tweet("222", "author", "theirs only");
         let mut quoted = tweet("444", "quoted_author", "theirs");
         quoted["legacy"]["extended_entities"]["media"] = json!([
@@ -1428,24 +1425,30 @@ mod tests {
 
         let feed = feed_from(&answer_with(&[tweet_item("222", bare)])).unwrap();
         let entry = &feed.entries[0];
-        let cover = entry.image_url.as_deref().expect("the avatar stands in");
-        assert!(
-            cover.contains("profile_images"),
-            "the cover is the avatar, not the quoted picture: {cover}"
-        );
+        assert_eq!(entry.image_url.as_deref(), None, "no cover: {}", entry.title);
     }
 
     #[test]
-    fn the_body_carries_no_author_row() {
+    fn the_body_has_no_author_row_and_text_before_pictures() {
         let feed = feed();
         for entry in &feed.entries {
             // The author row is no longer embedded in the body: the author is
             // a field of the entry and shown by the list and the pane instead.
             assert!(
                 !entry.content_html.contains("<table"),
-                "the first image decides the cover, so it comes first: {}",
+                "no author row in the body: {}",
                 entry.title
             );
+            // Text precedes pictures in body order.
+            let body = &entry.content_html;
+            if let Some(img_pos) = body.find("<img") {
+                let text_before = &body[..img_pos];
+                assert!(
+                    text_before.contains("<p") || text_before.contains("<strong"),
+                    "text comes before pictures: {}",
+                    entry.title
+                );
+            }
         }
     }
 

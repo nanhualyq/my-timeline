@@ -126,6 +126,13 @@ pub fn cover_from_html(html: &str, bases: &[&str]) -> Option<String> {
     let selector = Selector::parse("img[src]").expect("static selector");
     document
         .select(&selector)
+        // Quoted content is drawn inside a <blockquote>: its pictures must not
+        // become the quoting entry's cover.
+        .filter(|img| {
+            !img.ancestors().any(|node| {
+                matches!(node.value(), Node::Element(el) if el.name.local.as_ref() == "blockquote")
+            })
+        })
         .find_map(|img| resolve_url(img.value().attr("src")?, bases))
 }
 
@@ -350,5 +357,24 @@ mod tests {
             </item>"#,
         );
         assert_eq!(declared_cover(&entry, Some("https://site.example/")), None);
+    }
+
+    #[test]
+    fn cover_from_html_skips_blockquote_images() {
+        // Quoted content is drawn inside a <blockquote>: its pictures must not
+        // become the quoting entry's cover.
+        let html = r#"<p>Quoting tweet text</p>
+<blockquote><img src="https://img.example/quoted.jpg" width="320" alt=""/></blockquote>
+<p><img src="https://img.example/own.jpg" alt=""/></p>"#;
+        assert_eq!(
+            cover_from_html(html, &[]).as_deref(),
+            Some("https://img.example/own.jpg"),
+            "the first non-blockquote image is the cover"
+        );
+
+        // Only quoted pictures: no cover.
+        let html = r#"<p>Quoting tweet text</p>
+<blockquote><img src="https://img.example/quoted.jpg" width="320" alt=""/></blockquote>"#;
+        assert_eq!(cover_from_html(html, &[]), None, "no cover from quoted-only images");
     }
 }
