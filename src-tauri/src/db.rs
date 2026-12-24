@@ -1042,6 +1042,28 @@ pub fn save_x_cookie(conn: &Connection, cookie: &str) -> Result<(), String> {
     meta_set(conn, X_COOKIE_KEY, cookie.trim()).map_err(|e| e.to_string())
 }
 
+/// The access key (访问密钥) the natfrp source collects with.
+///
+/// Device-local for exactly the reason the X cookie is: it lives in `app_meta`,
+/// which never leaves this database, so a sync document never carries it.
+const NATFRP_TOKEN_KEY: &str = "natfrp_token";
+
+/// The stored access key, or `None` when none is stored.
+///
+/// Clearing the field stores an empty value, which reads back as no key, so a
+/// cleared key fails the collection for want of one instead of being sent — the
+/// same rule as [`load_x_cookie`].
+pub fn load_natfrp_token(conn: &Connection) -> Result<Option<String>, String> {
+    let raw = meta_get(conn, NATFRP_TOKEN_KEY).map_err(|e| e.to_string())?;
+    Ok(raw
+        .map(|raw| raw.trim().to_string())
+        .filter(|raw| !raw.is_empty()))
+}
+
+pub fn save_natfrp_token(conn: &Connection, token: &str) -> Result<(), String> {
+    meta_set(conn, NATFRP_TOKEN_KEY, token.trim()).map_err(|e| e.to_string())
+}
+
 /// How long stored entries are kept. Device-local like the refresh schedule:
 /// it governs this installation's own rows and never enters the sync document
 /// (which carries no entries at all).
@@ -3997,6 +4019,42 @@ mod tests {
             load_x_cookie(&conn).unwrap(),
             None,
             "a cleared field must not be sent as a cookie"
+        );
+    }
+
+    #[test]
+    fn natfrp_token_is_none_when_nothing_was_saved() {
+        let conn = open_memory().unwrap();
+        assert_eq!(
+            load_natfrp_token(&conn).unwrap(),
+            None,
+            "a fresh library holds no access key"
+        );
+    }
+
+    #[test]
+    fn natfrp_token_round_trips_as_pasted() {
+        let conn = open_memory().unwrap();
+        let wanted = "wdnmdtoken666666";
+        save_natfrp_token(&conn, wanted).unwrap();
+
+        assert_eq!(load_natfrp_token(&conn).unwrap(), Some(wanted.to_string()));
+        // Saved again with the reader's own whitespace around it: one stored
+        // value, not a second one that differs only in padding.
+        save_natfrp_token(&conn, "  wdnmdtoken666666\n").unwrap();
+        assert_eq!(load_natfrp_token(&conn).unwrap(), Some(wanted.to_string()));
+    }
+
+    #[test]
+    fn a_cleared_natfrp_token_reads_as_none() {
+        let conn = open_memory().unwrap();
+        save_natfrp_token(&conn, "wdnmdtoken666666").unwrap();
+        save_natfrp_token(&conn, "   ").unwrap();
+
+        assert_eq!(
+            load_natfrp_token(&conn).unwrap(),
+            None,
+            "a cleared field must not be sent as a credential"
         );
     }
 

@@ -19,12 +19,14 @@ import {
   loadSyncConfig,
   loadTranslationSettings,
   loadXCookie,
+  loadNatfrpToken,
   saveRefreshSettings,
   saveRefreshNotification,
   saveRetention,
   saveSyncConfig,
   saveTranslationSettings,
   saveXCookie,
+  saveNatfrpToken,
   testSyncConnection,
 } from "../api";
 import type {
@@ -205,6 +207,44 @@ async function saveXCookieValue() {
     notice.value = cookie ? "Cookie stored" : "No cookie stored";
   } catch (e) {
     xCookieError.value = String(e);
+  }
+}
+
+// --- SakuraFrp -------------------------------------------------------------
+// The natfrp access key (访问密钥) is a secret the reader pastes: the field
+// holds it as a password and the section reports whether one is stored rather
+// than echoing it back. Device-local like the X cookie, so it never enters a
+// sync document.
+const natfrpToken = ref("");
+const natfrpTokenStored = ref(false);
+const natfrpTokenError = ref<string | null>(null);
+
+async function loadNatfrpTokenValue() {
+  try {
+    const stored = await loadNatfrpToken();
+    natfrpToken.value = typeof stored === "string" ? stored : "";
+    natfrpTokenStored.value = natfrpToken.value !== "";
+  } catch {
+    // A bridge that does not answer leaves the section showing no key, which
+    // is what the source would see too.
+    natfrpToken.value = "";
+    natfrpTokenStored.value = false;
+  }
+}
+
+async function saveNatfrpTokenValue() {
+  natfrpTokenError.value = null;
+  notice.value = null;
+  const token = natfrpToken.value.trim();
+  try {
+    await saveNatfrpToken(token);
+    // Read back rather than assumed: the stored value is what the source will
+    // collect with, and it is trimmed on the way in.
+    natfrpToken.value = token;
+    natfrpTokenStored.value = token !== "";
+    notice.value = token ? "Access key stored" : "No access key stored";
+  } catch (e) {
+    natfrpTokenError.value = String(e);
   }
 }
 
@@ -509,6 +549,7 @@ onMounted(() => {
       refreshNotification.value = false;
     });
   void loadXCookieValue();
+  void loadNatfrpTokenValue();
   void loadTranslationValue();
 });
 onBeforeUnmount(() => {
@@ -686,6 +727,34 @@ onBeforeUnmount(() => {
             {{ xCookieStored ? "A cookie is stored." : "No cookie is stored yet." }}
           </p>
           <p v-if="xCookieError" class="dialog-error">{{ xCookieError }}</p>
+        </section>
+
+        <section v-show="activeTab === 'sources'" class="section">
+          <h3 class="section-title">SakuraFrp</h3>
+          <form class="row" @submit.prevent="saveNatfrpTokenValue">
+            <input
+              v-model="natfrpToken"
+              type="password"
+              placeholder="Access key — 访问密钥"
+              autocomplete="off"
+              :disabled="busy"
+            />
+            <div class="row">
+              <button type="submit" :disabled="busy">Save</button>
+            </div>
+          </form>
+          <p class="schedule-hint">
+            timeline://natfrp/status collects with the access key stored here. It
+            is kept on this device and never travels with a sync document.
+            {{
+              natfrpTokenStored
+                ? "An access key is stored."
+                : "No access key is stored yet."
+            }}
+          </p>
+          <p v-if="natfrpTokenError" class="dialog-error">
+            {{ natfrpTokenError }}
+          </p>
         </section>
 
         <section v-show="activeTab === 'sync'" class="section">

@@ -37,6 +37,7 @@ pub mod dxy;
 pub mod fitgirl;
 pub mod gold;
 pub mod lianhezaobao;
+pub mod natfrp;
 pub mod x;
 
 /// The scheme a custom-source subscription's URL begins with.
@@ -81,6 +82,7 @@ static DXY: dxy::Dxy = dxy::Dxy;
 static FITGIRL: fitgirl::FitGirl = fitgirl::FitGirl;
 static GOLD: gold::Gold = gold::Gold;
 static LIANHEZAOBAO: lianhezaobao::Lianhezaobao = lianhezaobao::Lianhezaobao;
+static NATFRP: natfrp::Natfrp = natfrp::Natfrp;
 static X: x::X = x::X;
 
 // The tests need a subscription that exists without an upstream: every real
@@ -90,7 +92,7 @@ static X: x::X = x::X;
 #[cfg(test)]
 static FIXTURE: fixture::Fixture = fixture::Fixture;
 #[cfg(not(test))]
-static SOURCES: &[&dyn Source] = &[&BBC, &CAIXIN, &CDT, &DOUBAN, &DXY, &FITGIRL, &GOLD, &LIANHEZAOBAO, &X];
+static SOURCES: &[&dyn Source] = &[&BBC, &CAIXIN, &CDT, &DOUBAN, &DXY, &FITGIRL, &GOLD, &LIANHEZAOBAO, &NATFRP, &X];
 #[cfg(test)]
 static SOURCES: &[&dyn Source] = &[
     &BBC,
@@ -101,6 +103,7 @@ static SOURCES: &[&dyn Source] = &[
     &FITGIRL,
     &GOLD,
     &LIANHEZAOBAO,
+    &NATFRP,
     &X,
     &FIXTURE,
 ];
@@ -357,6 +360,23 @@ mod tests {
     }
 
     #[test]
+    fn a_natfrp_status_url_resolves_to_its_canonical_form() {
+        let resolved = resolve("timeline://natfrp/status").unwrap();
+        assert_eq!(resolved.source.name(), "natfrp");
+        assert_eq!(resolved.url, "timeline://natfrp/status");
+
+        let shouting = resolve("timeline://NATFRP/STATUS").unwrap();
+        assert_eq!(shouting.url, resolved.url);
+    }
+
+    #[test]
+    fn a_natfrp_status_with_continuation_is_refused() {
+        let message = rejection("timeline://natfrp/status/1");
+        assert!(message.contains("no path"), "{message}");
+        assert!(message.contains("status"), "{message}");
+    }
+
+    #[test]
     fn the_gold_price_offer_is_the_url_it_resolves_to() {
         let offers: Vec<_> = suggestions()
             .into_iter()
@@ -460,6 +480,7 @@ mod tests {
             "fitgirl",
             "gold-price",
             "lianhezaobao",
+            "natfrp",
             "x.com",
         ] {
             assert!(message.contains(name), "{message}");

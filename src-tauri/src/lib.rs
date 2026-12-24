@@ -352,6 +352,29 @@ fn save_x_cookie(app: tauri::AppHandle, cookie: String) -> Result<(), String> {
     Ok(())
 }
 
+/// The access key the natfrp source collects with, in the same shape and for
+/// the same reason as the X cookie above.
+#[tauri::command]
+fn load_natfrp_token(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let conn = shared_conn(&app)?;
+    let guard = conn.lock().map_err(|e| e.to_string())?;
+    db::load_natfrp_token(&guard)
+}
+
+#[tauri::command]
+fn save_natfrp_token(app: tauri::AppHandle, token: String) -> Result<(), String> {
+    let conn = shared_conn(&app)?;
+    let stored = {
+        let guard = conn.lock().map_err(|e| e.to_string())?;
+        db::save_natfrp_token(&guard, &token)?;
+        db::load_natfrp_token(&guard)?
+    };
+    // Same reasoning as `save_x_cookie`: this is the moment the running build
+    // learns the new key, so the next collection uses it without a restart.
+    sources::natfrp::set_token(stored);
+    Ok(())
+}
+
 /// One cleanup run for the refresh scheduler's tick. Batches, holding the
 /// shared connection only for each batch, so a first cleanup on an old
 /// library removes thousands of rows without the list, counts, and open
@@ -567,6 +590,7 @@ pub fn run() {
             // collector is handed only the subscription's URL, so the running
             // build takes its copy of the stored value from here.
             sources::x::set_cookie(db::load_x_cookie(&conn)?);
+            sources::natfrp::set_token(db::load_natfrp_token(&conn)?);
             app.manage(Arc::new(Mutex::new(conn)) as SharedConn);
             app.manage(translate::Flight::default());
             // One sync at a time, decided here rather than by the triggers.
@@ -623,6 +647,8 @@ pub fn run() {
             translate_batch,
             load_x_cookie,
             save_x_cookie,
+            load_natfrp_token,
+            save_natfrp_token,
             prune_now
         ])
         .run(context)
@@ -701,6 +727,8 @@ mod tests {
             "translate_batch",
             "load_x_cookie",
             "save_x_cookie",
+            "load_natfrp_token",
+            "save_natfrp_token",
             "prune_now",
             "load_sync_config",
             "save_sync_config",

@@ -1321,6 +1321,21 @@ mod tests {
         }
     }
 
+    /// The natfrp access key is device-local for the same reason as the X
+    /// cookie: another installation must not gain the ability to read the
+    /// reader's SakuraFrp account by syncing with this one.
+    #[test]
+    fn a_stored_natfrp_token_never_reaches_the_sync_document() {
+        let conn = seeded_library();
+        db::save_natfrp_token(&conn, "wdnmdtoken666666").unwrap();
+
+        let text = export(&conn).unwrap().text;
+
+        for secret in ["wdnmdtoken666666", "natfrp_token"] {
+            assert!(!text.contains(secret), "{secret} leaked into: {text}");
+        }
+    }
+
     // --- Merge properties ------------------------------------------------
 
     /// Small deterministic generator: the properties below need many document

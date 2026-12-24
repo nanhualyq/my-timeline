@@ -74,7 +74,7 @@ const TAB_SECTIONS: [string, string[]][] = [
   ["Feeds", ["Add feed", "New folder"]],
   ["Sync", ["Sync", "WebDAV sync"]],
   ["Behavior", ["Refresh", "Refresh notification", "Retention"]],
-  ["Sources", ["X timeline"]],
+  ["Sources", ["X timeline", "SakuraFrp"]],
   ["Translation", ["Translation"]],
 ];
 
