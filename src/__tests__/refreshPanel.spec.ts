@@ -136,21 +136,42 @@ describe("the refresh panel while a run is in flight", () => {
 });
 
 describe("the refresh panel when a run ends", () => {
-  it("summarizes feeds, added entries, and failures", () => {
+  it("summarizes added entries and failures, nothing else", () => {
     const wrapper = mount(RefreshPanel, {
       props: {
         state: {
           phase: "done",
-          summary: summary({ ok: 22, failed: 2 }),
+          summary: summary({ ok: 22, failed: 2, skipped: 4 }),
         },
         titles: TITLES,
       },
     });
 
-    const text = wrapper.text();
-    expect(text).toContain("24 feeds");
-    expect(text).toContain("12 new");
-    expect(text).toContain("2 failed");
+    const line = wrapper.get("[role='status']").text();
+    expect(line).toBe("12 new · 2 failed");
+    expect(line, "feed counts and skips are left out").not.toContain("24");
+    expect(line).not.toContain("skipped");
+  });
+
+  it("reports only the added entries when every feed fetched cleanly", () => {
+    const wrapper = mount(RefreshPanel, {
+      props: { state: { phase: "done", summary: summary() }, titles: TITLES },
+    });
+
+    const line = wrapper.get("[role='status']").text();
+    expect(line).toBe("12 new");
+    expect(line, "the feed count is left out of a clean summary").not.toContain("24");
+  });
+
+  it("says no new entries when a clean run added none", () => {
+    const wrapper = mount(RefreshPanel, {
+      props: {
+        state: { phase: "done", summary: summary({ newEntries: 0 }) },
+        titles: TITLES,
+      },
+    });
+
+    expect(wrapper.get("[role='status']").text()).toBe("No new entries");
   });
 
   it("says a run was stopped", () => {

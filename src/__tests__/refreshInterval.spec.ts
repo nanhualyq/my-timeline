@@ -301,7 +301,7 @@ describe("the timer", () => {
 });
 
 describe("a bulk refresh and the minimum interval", () => {
-  it("skips a feed inside its interval and says so", async () => {
+  it("skips a feed inside its interval and still reports the run", async () => {
     const justNow = new Date().toISOString();
     const wrapper = await mountApp({ lastFetchedAt: justNow, interval: 60 });
     const before = calls("refresh_feed").length;
@@ -312,12 +312,10 @@ describe("a bulk refresh and the minimum interval", () => {
     expect(calls("refresh_feed").length).toBe(before);
     const panel = wrapper.find(".refresh-panel");
     expect(panel.exists()).toBe(true);
-    expect(panel.text()).toContain("no feeds fetched");
-    expect(panel.text()).toContain("2 skipped");
-    expect(panel.text()).toContain("next feed in");
+    expect(panel.text()).toContain("No new entries");
   });
 
-  it("fetches the feeds that are due and reports the rest", async () => {
+  it("fetches the feeds that are due and leaves the rest out of the summary", async () => {
     const stale = new Date(Date.now() - 3 * 60 * 60_000).toISOString();
     const justNow = new Date().toISOString();
     // The library must be stored this way before the app reads it: the app
@@ -337,7 +335,7 @@ describe("a bulk refresh and the minimum interval", () => {
     const fetched = calls("refresh_feed").slice(before);
     expect(fetched).toHaveLength(1);
     expect(fetched[0].args).toEqual({ feedId: 1 });
-    expect(wrapper.find(".refresh-panel").text()).toContain("1 skipped");
+    expect(wrapper.find(".refresh-panel").text()).not.toContain("skipped");
   });
 
   it("gates a single feed's ordinary refresh from its row menu", async () => {
@@ -349,9 +347,7 @@ describe("a bulk refresh and the minimum interval", () => {
     await flush();
 
     expect(calls("refresh_feed").length).toBe(before);
-    const panel = wrapper.find(".refresh-panel");
-    expect(panel.exists()).toBe(true);
-    expect(panel.text()).toContain("1 skipped");
+    expect(wrapper.find(".refresh-panel").exists()).toBe(true);
   });
 
   it("fetches a single feed whose force refresh names it, interval or not", async () => {

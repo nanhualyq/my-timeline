@@ -238,19 +238,19 @@ A run SHALL report, as it proceeds, how many feeds it has finished out of how ma
 
 ### Requirement: A run ends with a summary the reader can act on
 
-When a run finishes the panel SHALL report how many feeds were fetched, how many entries were added, how many feeds failed, and how many feeds were skipped because their minimum interval had not passed. The summary SHALL name when the next skipped feed becomes due. That summary SHALL withdraw on its own when nothing failed, whether or not feeds were skipped, and SHALL remain, with a way to retry the failed feeds and a way to dismiss it, when a feed failed. A retry SHALL fetch only the failed feeds.
+When a run finishes the panel SHALL report how many entries were added, or that none were added, and — when a feed failed — how many feeds failed, with each failure listed. It SHALL report nothing else: feed counts and skipped feeds stay out of the summary. That summary SHALL withdraw on its own when nothing failed, whether or not feeds were skipped, and SHALL remain, with a way to retry the failed feeds and a way to dismiss it, when a feed failed. A retry SHALL fetch only the failed feeds.
 
-A bulk refresh in which every feed was skipped SHALL still be reported: the reader who asked for a refresh learns that nothing was fetched and why, rather than seeing nothing happen.
+A bulk refresh in which every feed was skipped SHALL still be reported: the reader who asked for a refresh sees the summary rather than nothing happening.
 
 #### Scenario: A clean run summarizes and withdraws
 
 - **WHEN** a run fetches every feed successfully
-- **THEN** the summary reports the feed count and the number of entries added, then withdraws without the reader dismissing it
+- **THEN** the summary reports the number of entries added and nothing else, then withdraws without the reader dismissing it
 
 #### Scenario: A run with failures stays
 
 - **WHEN** a run finishes with two failed feeds
-- **THEN** the summary stays, both failures are listed, and a retry action is offered
+- **THEN** the summary stays and reports the added entries and the two failed feeds, both failures are listed, and a retry action is offered
 
 #### Scenario: Retrying fetches only what failed
 
@@ -262,15 +262,15 @@ A bulk refresh in which every feed was skipped SHALL still be reported: the read
 - **WHEN** a run stores twelve entries that the library did not hold before
 - **THEN** the summary reports twelve added entries
 
-#### Scenario: Skipped feeds are counted
+#### Scenario: Skipped feeds stay out of the summary
 
 - **WHEN** a bulk refresh covers twelve feeds and eight of them are inside their minimum interval
-- **THEN** the summary reports four feeds fetched and eight skipped
+- **THEN** only the four due feeds are fetched, and the summary names neither the fetched nor the skipped count
 
 #### Scenario: A refresh with nothing due still reports
 
 - **WHEN** the reader activates the list's refresh action and every feed is inside its minimum interval
-- **THEN** the summary reports that no feed was fetched, how many were skipped, and when the next one becomes due
+- **THEN** the panel is shown reporting that no entries were added
 
 ### Requirement: A run finishing while the reader is not looking is reported with a system notification
 

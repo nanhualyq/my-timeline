@@ -84,17 +84,17 @@ The system SHALL let the user expand and collapse a folder with a toggle control
 
 ### Requirement: User can refresh a folder
 
-The system SHALL let the user refresh every feed assigned to a folder in one action, fetching those feeds with the same bounded concurrency and per-feed failure isolation as a full refresh. When the refresh completes, the system SHALL show a single summary of how many feeds refreshed successfully and how many failed.
+The system SHALL let the user refresh every feed assigned to a folder in one action, fetching those feeds with the same bounded concurrency and per-feed failure isolation as a full refresh. When the refresh completes, the system SHALL show a single summary that reports the entries added and, when a feed failed, how many failed.
 
 #### Scenario: Refreshing a folder successfully
 
 - **WHEN** the user triggers "Refresh folder" and all of the folder's feeds respond successfully
-- **THEN** each feed's entries and last-fetched timestamps are updated and the summary reports all feeds refreshed with no failures
+- **THEN** each feed's entries and last-fetched timestamps are updated and the summary reports the entries added with no failures
 
 #### Scenario: Partial failure during a folder refresh
 
 - **WHEN** a folder refresh completes and some of the folder's feeds failed
-- **THEN** the summary reports both the refreshed and failed counts, the failing feeds show their error indicators, and the successful feeds' entries are stored
+- **THEN** the summary reports the added entries and the failed count, the failing feeds show their error indicators, and the successful feeds' entries are stored
 
 ### Requirement: User can create and rename folders
 
