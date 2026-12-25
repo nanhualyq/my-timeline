@@ -96,7 +96,7 @@ The Settings dialog SHALL group its sections into five tabs — "Feeds" (add fee
 
 ### Requirement: Single settings entry point in the sidebar
 
-The system SHALL expose exactly one settings control in the sidebar, and activating it SHALL open the Settings dialog. The dialog SHALL be dismissible via the Escape key and via clicking the overlay, and opening or closing it SHALL NOT alter the current selection or any feed, folder, or entry data.
+The system SHALL expose exactly one settings control in the sidebar, and activating it SHALL open the Settings dialog. The dialog SHALL be dismissible via the Escape key and via clicking the overlay, and opening or closing it SHALL NOT alter the current selection or any feed, folder, or entry data. A click means a press that both starts and ends on the overlay: a text-selection drag that begins inside a field and is released on the overlay SHALL NOT dismiss the dialog or discard what was typed.
 
 #### Scenario: Opening settings from the sidebar
 

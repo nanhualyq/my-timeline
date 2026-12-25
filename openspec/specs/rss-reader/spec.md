@@ -126,6 +126,8 @@ The system SHALL provide an edit dialog for a feed, opened from that feed's menu
 
 The minimum-interval control SHALL take a whole number greater than zero and a unit chosen from a fixed set — minutes, hours, days, weeks, months, years — and SHALL open showing the value the feed currently carries. A subscription that has not been given one SHALL carry one hour. A minute SHALL be the shortest expressible interval, so one minute is accepted and anything shorter is refused. A month SHALL count as thirty days and a year as three hundred and sixty-five days. Saving the dialog with the interval unchanged SHALL leave it as it was, and the control SHALL NOT offer a value the application cannot represent.
 
+The dialog holds fields the reader fills in, so clicking the overlay SHALL NOT close it — in particular a text-selection drag that starts in a field and is released outside the dialog, which reports its click on the overlay, SHALL leave the dialog and its draft in place. Escape and the dialog's own Cancel control remain the ways to dismiss it.
+
 #### Scenario: Assigning a folder from the dialog
 
 - **WHEN** the user opens a feed's edit dialog, chooses a folder, and saves

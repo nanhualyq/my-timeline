@@ -194,8 +194,26 @@ describe("settings tabs", () => {
     await flush();
     expect(wrapper.emitted("close")).toHaveLength(1);
 
-    await wrapper.get(".dialog-overlay").trigger("click");
+    // A click is a press and a release on the overlay, both of them.
+    const overlay = wrapper.get(".dialog-overlay");
+    await overlay.trigger("mousedown");
+    await overlay.trigger("mouseup");
     await flush();
     expect(wrapper.emitted("close")).toHaveLength(2);
+  });
+
+  it("stays open when a drag-selection is released on the overlay", async () => {
+    const wrapper = mountDialog();
+    await flush();
+
+    // Press inside a field, release outside the dialog: the click the browser
+    // then reports targets the overlay, the common ancestor of both ends.
+    await wrapper.get("input").trigger("mousedown");
+    const overlay = wrapper.get(".dialog-overlay");
+    await overlay.trigger("mouseup");
+    await overlay.trigger("click");
+    await flush();
+
+    expect(wrapper.emitted("close")).toBeUndefined();
   });
 });

@@ -504,6 +504,26 @@ function onKey(event: KeyboardEvent) {
   if (event.key === "Escape") emit("close");
 }
 
+/**
+ * Whether the current press began on the overlay itself.
+ *
+ * A text-selection drag that starts in a field and is released outside the
+ * dialog reports its click on the overlay — the nearest common ancestor of
+ * press and release — and closing then would discard whatever the reader had
+ * typed. So a press counts only when it both starts and ends on the overlay:
+ * the deliberate click the dialog has always closed on.
+ */
+const pressedOverlay = ref(false);
+
+function onOverlayPress(event: MouseEvent) {
+  pressedOverlay.value = event.target === event.currentTarget;
+}
+
+function onOverlayRelease(event: MouseEvent) {
+  if (pressedOverlay.value && event.target === event.currentTarget) emit("close");
+  pressedOverlay.value = false;
+}
+
 // While the dialog is open the container must not act on keystrokes meant for
 // the fields inside it.
 const releaseKeyboard = blockKeyboard();
@@ -560,7 +580,11 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <div class="dialog-overlay" @click.self="emit('close')">
+    <div
+      class="dialog-overlay"
+      @mousedown="onOverlayPress"
+      @mouseup="onOverlayRelease"
+    >
       <div class="dialog" role="dialog" aria-modal="true" aria-label="Settings">
         <h2 class="dialog-title">Settings</h2>
 

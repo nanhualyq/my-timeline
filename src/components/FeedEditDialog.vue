@@ -122,7 +122,11 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <div class="dialog-overlay" @click.self="emit('close')">
+    <!-- No close on the overlay: this is a form, not a view. A text-selection
+         drag that starts in a field and ends outside the dialog reports its
+         click on the overlay, and closing then would throw the draft away.
+         Escape and Cancel are the ways out. -->
+    <div class="dialog-overlay">
       <div
         class="dialog"
         role="dialog"
