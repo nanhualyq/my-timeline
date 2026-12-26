@@ -70,6 +70,11 @@ function translateCalls() {
   return backend.calls.filter((c) => c.cmd === "translate_batch");
 }
 
+/** The ids one `translate_batch` call carried. */
+function sentIds(index: number): number[] {
+  return (translateCalls()[index].args.ids ?? []) as number[];
+}
+
 beforeEach(() => {
   FakeIntersectionObserver.reset();
   stubScrollGeometry(false);
@@ -90,6 +95,70 @@ describe("the translation cycle", () => {
     // One load, one cycle, no second pass: the common case costs nothing.
     expect(listCalls()).toHaveLength(1);
     expect(wrapper.findAll(".entry")).toHaveLength(4); // 6 seeded, 2 read: the unread filter is what is listed
+  });
+
+  it("asks about the rows the list has loaded, not the library", async () => {
+    await mountApp();
+
+    // 6 seeded, 2 read: the unread view loaded 5, 4, 2, 1 and nothing else.
+    // The queue is bounded to that window, so entries the reader cannot see —
+    // the read pair here, more elsewhere — are never asked about.
+    expect(sentIds(0)).toEqual([5, 4, 2, 1]);
+  });
+
+  it("asks nothing while no rows are loaded", async () => {
+    backend = new FakeBackend({ entries: 0, feeds: 1 });
+    harness.backend = backend;
+    syncState.value = { configured: false, pending: false, last: null };
+    FakeIntersectionObserver.reset();
+    vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
+    stubScrollGeometry(false);
+    mounted = mount(App);
+    await flush();
+
+    expect(translateCalls(), "no loaded rows, no list to translate for").toHaveLength(0);
+  });
+
+  it("includes the entry open in the reading pane in the id set", async () => {
+    const wrapper = await mountApp();
+
+    const open = list(wrapper).props("entries")[0];
+    list(wrapper).vm.$emit("select", open);
+    await flush();
+
+    // A reload runs the cycle again; the open entry rides along once, so the
+    // translation block above the article fills in too.
+    list(wrapper).vm.$emit("setView", "all");
+    await flush();
+    const ids = sentIds(translateCalls().length - 1);
+    expect(ids).toContain(open.id);
+    expect(ids.filter((id) => id === open.id)).toHaveLength(1);
+  });
+
+  it("offers a page appended by scrolling to the queue", async () => {
+    backend = new FakeBackend({ entries: 60, feeds: 1 });
+    // Every row unread, so the first page fills at 50 and the rest waits.
+    backend.entries.forEach((e) => {
+      e.is_read = false;
+    });
+    harness.backend = backend;
+    syncState.value = { configured: false, pending: false, last: null };
+    FakeIntersectionObserver.reset();
+    vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
+    stubScrollGeometry(false);
+    mounted = mount(App);
+    await flush();
+    expect(sentIds(0)).toHaveLength(50);
+
+    const before = translateCalls().length;
+    FakeIntersectionObserver.last().trigger(true);
+    await flush();
+
+    expect(
+      translateCalls().length,
+      "the appended page is new work for the queue, without a refresh",
+    ).toBe(before + 1);
+    expect(sentIds(translateCalls().length - 1)).toHaveLength(60);
   });
 
   it("shows what the batch wrote without reading the list again", async () => {

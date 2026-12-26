@@ -335,12 +335,14 @@ export interface BatchOutcome {
   pending: boolean;
 }
 
-/** Translate one batch of entries' titles and excerpts; resolves with the
- *  rows it changed and whether anything is still waiting. An empty result
- *  with `pending: false` is a finished queue, while a rejection is a
- *  configuration problem the caller is expected to show once. */
-export function translateBatch(): Promise<BatchOutcome> {
-  return invoke<BatchOutcome>("translate_batch");
+/** Translate one batch of the given entries' titles and excerpts; resolves with
+ *  the rows it changed and whether anything in that set is still waiting. `ids`
+ *  is what the list has loaded — plus the entry open in the reading pane — and
+ *  nothing outside it is ever sent. An empty result with `pending: false` is a
+ *  finished queue, while a rejection is a configuration problem the caller is
+ *  expected to show once. */
+export function translateBatch(ids: number[]): Promise<BatchOutcome> {
+  return invoke<BatchOutcome>("translate_batch", { ids });
 }
 
 /** The cookie the X source collects with, or `null` when none is stored. */

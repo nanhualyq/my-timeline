@@ -3,10 +3,13 @@
 //!
 //! Selection is a query over row state (`db::translation_candidates`), not an
 //! event: a repeated fetch leaves an already-translated row unchanged, so it
-//! costs nothing. Language eligibility is decided here because SQLite cannot
-//! count characters. What the batch writes is always a pair — title and
-//! excerpt — together with the source text it was translated from, so a
-//! publisher's later edit is visible as an inequality on the next selection.
+//! costs nothing. What may be sent is bounded by the rows the list has loaded —
+//! the caller passes their ids — so the queue translates what the reader can
+//! see and never drains the library behind them. Language eligibility is
+//! decided here because SQLite cannot count characters. What the batch writes is
+//! always a pair — title and excerpt — together with the source text it was
+//! translated from, so a publisher's later edit is visible as an inequality on
+//! the next selection.
 
 use crate::db::{self, TranslationCandidate};
 use crate::fetch::{self, FetchError};
@@ -153,6 +156,9 @@ impl BatchOutcome {
 /// `BATCH_SIZE`, in the list's own order — plus the rows it cleared without
 /// sending, and whether an eligible entry is left over.
 ///
+/// `ids` is the loaded list (plus the open entry); nothing outside it is ever
+/// selected, so `more` and every count derived from it describe that set alone.
+///
 /// A stale translation whose source has become Chinese is cleared here rather
 /// than sent: the text itself now says it needs no translation, and clearing
 /// keeps the eligibility predicate — which reads the text, not a flag — the
@@ -160,8 +166,9 @@ impl BatchOutcome {
 fn select(
     conn: &Connection,
     flight: &Flight,
+    ids: &[i64],
 ) -> Result<(Vec<TranslationCandidate>, Vec<WrittenTranslation>, bool), rusqlite::Error> {
-    let candidates = db::translation_candidates(conn)?;
+    let candidates = db::translation_candidates(conn, ids)?;
     let claimed = flight.lock();
     let mut selected = Vec::new();
     let mut cleared = Vec::new();
@@ -294,10 +301,15 @@ fn classify(error: FetchError) -> Result<(), String> {
     }
 }
 
-/// Translate one batch of entries' titles and excerpts.
+/// Translate one batch of the given entries' titles and excerpts.
 ///
-/// Returns the rows it changed and whether an eligible entry is still
-/// waiting: the caller shows the changes where they already are, and uses
+/// `ids` are the rows the list has loaded, plus the entry open in the reading
+/// pane — the whole universe of this call: an entry outside the set is never
+/// sent, however eligible it looks in the library. An empty set is the reader
+/// looking at nothing, and sends nothing.
+///
+/// Returns the rows it changed and whether an eligible entry *in that set* is
+/// still waiting: the caller shows the changes where they already are, and uses
 /// `pending` to tell a finished queue from a round that produced nothing.
 /// Every retryable failure comes back as `pending: true` — the entries stay
 /// candidates, so a later round picks them up. `Err` is configuration-class:
@@ -305,18 +317,19 @@ fn classify(error: FetchError) -> Result<(), String> {
 pub async fn translate_batch(
     conn: SharedConn,
     flight: &Flight,
+    ids: &[i64],
 ) -> Result<BatchOutcome, String> {
     let settings = {
         let guard = conn.lock().map_err(|e| e.to_string())?;
         db::load_translation_settings(&guard)?
     };
-    if !settings.enabled || settings.missing_field().is_some() {
+    if !settings.enabled || settings.missing_field().is_some() || ids.is_empty() {
         return Ok(BatchOutcome::nothing_pending());
     }
 
     let (selected, mut written, more) = {
         let guard = conn.lock().map_err(|e| e.to_string())?;
-        select(&guard, flight).map_err(|e| e.to_string())?
+        select(&guard, flight, ids).map_err(|e| e.to_string())?
     };
     if selected.is_empty() {
         // Nothing to send: every remaining candidate was Chinese (and has
@@ -561,6 +574,22 @@ mod tests {
             .unwrap()
     }
 
+    /// The ids a list would hold: every entry, newest id first. Most tests
+    /// care about the queue's rules, not about the window, and pass this;
+    /// the ones that care about the window pass their own ids.
+    fn loaded_ids(conn: &SharedConn) -> Vec<i64> {
+        let guard = conn.lock().unwrap();
+        let mut stmt = guard
+            .prepare("SELECT id FROM entries ORDER BY id DESC")
+            .unwrap();
+        let ids: Vec<i64> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        ids
+    }
+
     /// Let the server thread accept and answer before asserting.
     fn settle(count: &AtomicUsize, want: usize) {
         for _ in 0..100 {
@@ -598,7 +627,7 @@ mod tests {
         let (base, count, bodies) = provider(vec![(200, chat_ok(&[(id, "你好世界", "一些摘录")]))]);
         enable_at(&conn, &base);
 
-        let written = translate_batch(conn.clone(), &flight).await.unwrap();
+        let written = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap();
         settle(&count, 1);
 
         assert_eq!(written.written.len(), 1);
@@ -704,7 +733,7 @@ mod tests {
                 .collect()
         }
 
-        let first = translate_batch(conn.clone(), &flight).await.unwrap();
+        let first = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap();
         settle(&count, 1);
         assert_eq!(
             first.written.len(),
@@ -722,7 +751,7 @@ mod tests {
             "five went out, two are still waiting"
         );
 
-        let second = translate_batch(conn.clone(), &flight).await.unwrap();
+        let second = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap();
         settle(&count, 2);
         assert_eq!(
             second.written.len(),
@@ -741,7 +770,7 @@ mod tests {
         }
 
         // Everything is translated now, so a third run asks for nothing at all.
-        let third = translate_batch(conn.clone(), &flight).await.unwrap();
+        let third = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap();
         assert!(third.written.is_empty());
         assert!(
             !third.pending,
@@ -762,7 +791,7 @@ mod tests {
         let (base, count, _) = provider(vec![(200, chat_ok(&[(id, "你好世界", "一些摘录")]))]);
         enable_at(&conn, &base);
 
-        let first = translate_batch(conn.clone(), &flight).await.unwrap();
+        let first = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap();
         settle(&count, 1);
         assert_eq!(first.written.len(), 1);
         assert!(
@@ -789,7 +818,7 @@ mod tests {
             )
             .unwrap();
         }
-        let second = translate_batch(conn.clone(), &flight).await.unwrap();
+        let second = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap();
         std::thread::sleep(Duration::from_millis(150));
         assert_eq!(second.written.len(), 0);
         assert_eq!(count.load(Ordering::SeqCst), 1, "one request, ever");
@@ -806,9 +835,12 @@ mod tests {
         let id = add_entry(&conn, feed, "g1", "Hello world", "Some excerpt");
         {
             let guard = conn.lock().unwrap();
+            // Read, and listed under an earlier day than today: only an older
+            // read row is skipped, a read row from today is still translated.
             guard
                 .execute(
-                    "UPDATE entries SET is_read = 1 WHERE id = ?1",
+                    "UPDATE entries SET is_read = 1, created_at = datetime('now', '-2 days')
+                     WHERE id = ?1",
                     rusqlite::params![id],
                 )
                 .unwrap();
@@ -816,10 +848,10 @@ mod tests {
         let (base, count, _) = provider(vec![(200, chat_ok(&[(id, "你好世界", "一些摘录")]))]);
         enable_at(&conn, &base);
 
-        let while_read = translate_batch(conn.clone(), &flight).await.unwrap();
+        let while_read = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap();
         std::thread::sleep(Duration::from_millis(150));
         assert_eq!(while_read.written.len(), 0);
-        assert_eq!(count.load(Ordering::SeqCst), 0, "a read row is not sent");
+        assert_eq!(count.load(Ordering::SeqCst), 0, "an older read row is not sent");
         assert_eq!(translation_of(&conn, id), (None, None));
 
         {
@@ -831,9 +863,35 @@ mod tests {
                 )
                 .unwrap();
         }
-        let unread = translate_batch(conn.clone(), &flight).await.unwrap();
+        let unread = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap();
         settle(&count, 1);
         assert_eq!(unread.written.len(), 1, "marked unread, it qualifies again");
+        assert_eq!(translation_of(&conn, id).0, Some("你好世界".into()));
+    }
+
+    #[tokio::test]
+    async fn a_read_entry_from_today_is_still_translated() {
+        let flight = Flight::default();
+        let (conn, feed) = library();
+        let id = add_entry(&conn, feed, "g1", "Hello world", "Some excerpt");
+        {
+            let guard = conn.lock().unwrap();
+            // Read, not starred, listed under today: a refreshed list is
+            // mostly rows like this one, and it has to read in Chinese too.
+            guard
+                .execute(
+                    "UPDATE entries SET is_read = 1 WHERE id = ?1",
+                    rusqlite::params![id],
+                )
+                .unwrap();
+        }
+        let (base, count, _) = provider(vec![(200, chat_ok(&[(id, "你好世界", "一些摘录")]))]);
+        enable_at(&conn, &base);
+
+        let written = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap();
+        settle(&count, 1);
+        assert_eq!(written.written.len(), 1, "today's read row is translated");
+        assert!(!written.pending);
         assert_eq!(translation_of(&conn, id).0, Some("你好世界".into()));
     }
 
@@ -844,9 +902,13 @@ mod tests {
         let id = add_entry(&conn, feed, "g1", "Hello world", "Some excerpt");
         {
             let guard = conn.lock().unwrap();
+            // An earlier day, so today's rule cannot be what lets it through:
+            // the star is.
             guard
                 .execute(
-                    "UPDATE entries SET is_read = 1, is_starred = 1 WHERE id = ?1",
+                    "UPDATE entries SET is_read = 1, is_starred = 1,
+                            created_at = datetime('now', '-2 days')
+                     WHERE id = ?1",
                     rusqlite::params![id],
                 )
                 .unwrap();
@@ -854,7 +916,7 @@ mod tests {
         let (base, count, _) = provider(vec![(200, chat_ok(&[(id, "你好世界", "一些摘录")]))]);
         enable_at(&conn, &base);
 
-        let written = translate_batch(conn.clone(), &flight).await.unwrap();
+        let written = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap();
         settle(&count, 1);
         assert_eq!(written.written.len(), 1);
     }
@@ -867,7 +929,7 @@ mod tests {
         let (base, count, _) = provider(vec![(200, "[]".to_string())]);
         enable_at(&conn, &base);
 
-        let written = translate_batch(conn.clone(), &flight).await.unwrap();
+        let written = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap();
         std::thread::sleep(Duration::from_millis(150));
         assert_eq!(written.written.len(), 0);
         assert_eq!(count.load(Ordering::SeqCst), 0, "not one request");
@@ -884,7 +946,7 @@ mod tests {
         ]);
         enable_at(&conn, &base);
 
-        let first = translate_batch(conn.clone(), &flight).await.unwrap();
+        let first = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap();
         settle(&count, 1);
         assert_eq!(first.written.len(), 1);
 
@@ -906,7 +968,7 @@ mod tests {
             )
             .unwrap();
         }
-        let second = translate_batch(conn.clone(), &flight).await.unwrap();
+        let second = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap();
         settle(&count, 2);
         assert_eq!(second.written.len(), 1, "the fingerprint mismatch sends it again");
         assert_eq!(translation_of(&conn, id).0, Some("新标题".into()));
@@ -934,7 +996,7 @@ mod tests {
         ]);
         enable_at(&conn, &base);
 
-        let first = translate_batch(conn.clone(), &flight).await.unwrap();
+        let first = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap();
         settle(&count, 1);
         assert_eq!(first.written.len(), 1);
         assert!(
@@ -948,7 +1010,7 @@ mod tests {
             "the missing item stays untranslated, not half-written"
         );
 
-        let second = translate_batch(conn.clone(), &flight).await.unwrap();
+        let second = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap();
         settle(&count, 2);
         assert_eq!(second.written.len(), 1, "still a candidate on the next batch");
         assert_eq!(translation_of(&conn, pending).0, Some("第二".into()));
@@ -972,11 +1034,11 @@ mod tests {
         ]);
         enable_at(&conn, &base);
 
-        let first = translate_batch(conn.clone(), &flight).await.unwrap();
+        let first = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap();
         settle(&count, 1);
         assert_eq!(first.written.len(), 1);
 
-        let limited = translate_batch(conn.clone(), &flight).await.unwrap();
+        let limited = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap();
         settle(&count, 2);
         assert_eq!(limited.written.len(), 0, "a rate limit is waited out, not reported");
         assert!(
@@ -990,7 +1052,7 @@ mod tests {
         );
         assert_eq!(translation_of(&conn, pending), (None, None));
 
-        let retry = translate_batch(conn.clone(), &flight).await.unwrap();
+        let retry = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap();
         settle(&count, 3);
         assert_eq!(retry.written.len(), 1, "the entry was a candidate all along");
         assert_eq!(translation_of(&conn, pending).0, Some("第二".into()));
@@ -1004,7 +1066,7 @@ mod tests {
         let (base, count, _) = provider(vec![(401, r#"{"error":"bad key"}"#.to_string())]);
         enable_at(&conn, &base);
 
-        let error = translate_batch(conn.clone(), &flight).await.unwrap_err();
+        let error = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap_err();
         assert!(error.contains("401"), "{error}");
         assert_eq!(
             translation_of(&conn, id),
@@ -1021,7 +1083,7 @@ mod tests {
         let id = add_entry(&conn, feed, "g1", "Hello world", "Some excerpt");
         let (base, count, _) = provider(vec![(200, chat_ok(&[(id, "你好", "摘录")]))]);
         enable_at(&conn, &base);
-        let first = translate_batch(conn.clone(), &flight).await.unwrap();
+        let first = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap();
         settle(&count, 1);
         assert_eq!(first.written.len(), 1);
 
@@ -1044,7 +1106,7 @@ mod tests {
             )
             .unwrap();
         }
-        let second = translate_batch(conn.clone(), &flight).await.unwrap();
+        let second = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap();
         std::thread::sleep(Duration::from_millis(150));
         assert_eq!(
             second.written,
@@ -1083,7 +1145,7 @@ mod tests {
         );
         enable_at(&conn, &base);
 
-        let written = translate_batch(conn.clone(), &flight).await.unwrap();
+        let written = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap();
         settle(&count, 1);
 
         assert!(
@@ -1110,13 +1172,13 @@ mod tests {
         enable_at(&conn, &base);
 
         let held = flight.claim(&[id]);
-        let concurrent = translate_batch(conn.clone(), &flight).await.unwrap();
+        let concurrent = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap();
         std::thread::sleep(Duration::from_millis(150));
         assert_eq!(concurrent.written.len(), 0, "claimed elsewhere, so not sent");
         assert_eq!(count.load(Ordering::SeqCst), 0);
 
         drop(held);
-        let after_release = translate_batch(conn.clone(), &flight).await.unwrap();
+        let after_release = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap();
         settle(&count, 1);
         assert_eq!(after_release.written.len(), 1);
     }
@@ -1142,9 +1204,76 @@ mod tests {
             .unwrap();
         }
 
-        let written = translate_batch(conn.clone(), &flight).await.unwrap();
+        let written = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap();
         std::thread::sleep(Duration::from_millis(150));
         assert_eq!(written.written.len(), 0);
         assert_eq!(count.load(Ordering::SeqCst), 0);
+    }
+
+    /// The list has loaded one feed's window; the library holds more. Only the
+    /// loaded rows may be sent — the untranslated entry behind them is not on
+    /// screen, so it is not this round's work and not a reason to keep going.
+    #[tokio::test]
+    async fn an_entry_outside_the_loaded_window_is_never_sent() {
+        let flight = Flight::default();
+        let (conn, feed) = library();
+        let listed = add_entry(&conn, feed, "g1", "Hello world", "Some excerpt");
+        let hidden = add_entry(&conn, feed, "g2", "Hidden title", "Hidden excerpt");
+        let (base, count, bodies) = provider(vec![(200, chat_ok(&[(listed, "你好世界", "一些摘录")]))]);
+        enable_at(&conn, &base);
+
+        let outcome = translate_batch(conn.clone(), &flight, &[listed]).await.unwrap();
+        settle(&count, 1);
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(outcome.written.len(), 1);
+        assert!(
+            !outcome.pending,
+            "nothing left among the loaded rows, even though the library has an
+             untranslated entry"
+        );
+        assert_eq!(
+            translation_of(&conn, hidden),
+            (None, None),
+            "the entry the list has not loaded stays untranslated"
+        );
+        let sent = bodies.lock().unwrap();
+        assert!(!sent[0].contains("Hidden title"), "{}", sent[0]);
+        assert_eq!(count.load(Ordering::SeqCst), 1, "one request, for one row");
+    }
+
+    #[tokio::test]
+    async fn nothing_loaded_sends_nothing() {
+        let flight = Flight::default();
+        let (conn, feed) = library();
+        add_entry(&conn, feed, "g1", "Hello world", "Some excerpt");
+        let (base, count, _) = provider(vec![(200, "[]".to_string())]);
+        enable_at(&conn, &base);
+
+        let outcome = translate_batch(conn.clone(), &flight, &[]).await.unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(outcome.written.is_empty());
+        assert!(!outcome.pending);
+        assert_eq!(count.load(Ordering::SeqCst), 0, "no loaded rows, no request");
+    }
+
+    /// `pending` describes the set that was asked about: two loaded rows with
+    /// one batch's worth of room means nothing is left over, even though the
+    /// library holds another eligible entry outside the set.
+    #[tokio::test]
+    async fn pending_counts_only_the_given_set() {
+        let flight = Flight::default();
+        let (conn, feed) = library();
+        let loaded = add_entry(&conn, feed, "g1", "Loaded title", "Loaded excerpt");
+        add_entry(&conn, feed, "g2", "Other title", "Other excerpt");
+        let (base, count, _) = provider(vec![(200, chat_ok(&[(loaded, "已加载", "已加载摘录")]))]);
+        enable_at(&conn, &base);
+
+        let outcome = translate_batch(conn.clone(), &flight, &[loaded]).await.unwrap();
+        settle(&count, 1);
+        assert_eq!(outcome.written.len(), 1);
+        assert!(
+            !outcome.pending,
+            "the round finished the set it was given, so the cycle can stop"
+        );
     }
 }

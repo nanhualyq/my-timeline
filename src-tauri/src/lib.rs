@@ -313,17 +313,22 @@ fn save_translation_settings(
     db::save_translation_settings(&guard, &settings)
 }
 
-/// Translate one batch of entries' titles and excerpts, reporting the rows it
-/// changed and whether anything eligible is still waiting. The frontend calls
-/// this after a list load, shows the reported rows where they already are —
-/// no event channel, no second query — and keeps asking while `pending` says
-/// there is more to do. An empty result with `pending: false` is a finished
-/// queue; `Err` is configuration-class and worth showing once.
+/// Translate one batch of the given entries' titles and excerpts, reporting the
+/// rows it changed and whether anything eligible is still waiting. `ids` is
+/// what the list has loaded (plus the open entry) — the queue translates only
+/// those rows, never the library behind them. The frontend calls this after a
+/// list load or an appended page, shows the reported rows where they already
+/// are — no event channel, no second query — and keeps asking while `pending`
+/// says there is more to do. An empty result with `pending: false` is a
+/// finished queue; `Err` is configuration-class and worth showing once.
 #[tauri::command]
-async fn translate_batch(app: tauri::AppHandle) -> Result<translate::BatchOutcome, String> {
+async fn translate_batch(
+    app: tauri::AppHandle,
+    ids: Vec<i64>,
+) -> Result<translate::BatchOutcome, String> {
     let conn = shared_conn(&app)?;
     let flight = app.state::<translate::Flight>();
-    translate::translate_batch(conn, &flight).await
+    translate::translate_batch(conn, &flight, &ids).await
 }
 
 /// The cookie the X source collects with. Device-local like the retention

@@ -935,21 +935,25 @@ function applyTranslationWrites(writes: TranslationWrite[]): void {
   }
 }
 
-/** How many batches one cycle may run before it stops and waits for the next
- *  load. A batch is deliberately small — five entries, `BATCH_SIZE` on the
- *  Rust side, because that is what providers answer reliably inside the fetch
- *  timeout — so a freshly fetched feed needs several rounds to clear. The cap
- *  keeps a library with a deep backlog from holding the provider for minutes
- *  at a time; a round that writes nothing ends it long before that, because
- *  the queue is either empty or nothing in it can be translated. */
-const MAX_BATCH_ROUNDS = 40;
+/** The ids the translation queue may work on: the rows the list has loaded —
+ *  the whole loaded window, not the part of it in the viewport — plus the entry
+ *  open in the reading pane, which heads its article with a translation block.
+ *  Scope and view are already reflected in what was loaded, so whatever list is
+ *  on screen (a feed, a folder, Starred, all unread) needs no further filter
+ *  here, and the queue never reaches an entry the reader cannot see. */
+function translationIds(): number[] {
+  const ids = entries.value.map((row) => row.id);
+  const open = selectedEntryId.value;
+  if (open !== null && !ids.includes(open)) ids.push(open);
+  return ids;
+}
 
-/** Rounds that produced nothing while work was still waiting before the cycle
- *  gives up, and how long it pauses between them. A refused round, a timeout,
- *  and a model that answers with the wrong keys all report "nothing written"
- *  with `pending` still true; a rate limit clears in seconds, so a short pause
- *  usually settles it, and a bounded count keeps a broken provider from
- *  holding the cycle open — the next load starts over anyway. */
+/** How many consecutive rounds that wrote nothing are tolerated before the
+ *  cycle gives up, and how long it pauses between them. A refused round, a
+ *  timeout, and a model that answers with the wrong keys all report "nothing
+ *  written" with `pending` still true; a rate limit clears in seconds, so a
+ *  short pause usually settles it, and a bounded count keeps a broken provider
+ *  from holding the cycle open — the next load starts over anyway. */
 const MAX_FAILED_ROUNDS = 3;
 const FAILED_ROUND_PAUSE_MS = 3000;
 
@@ -970,20 +974,33 @@ let cycling = false;
  *  fresh rows from their originals to Chinese without the reader acting and
  *  without the list moving under them.
  *
- *  It keeps asking while the backend says work is waiting. One round per load
- *  would leave a freshly fetched feed five entries translated and the rest
- *  waiting for a reload the reader has no reason to perform — and an empty
- *  round on its own says nothing: `pending` is what separates a finished
- *  queue from a round that failed. */
+ *  The queue is bounded to the rows the list has loaded (`translationIds`),
+ *  taken fresh on every round so a page appended mid-cycle joins in. With no
+ *  rows loaded there is nothing to translate and nothing to ask, and `pending`
+ *  now describes that set alone.
+ *
+ *  It keeps asking while the backend says work is waiting among those rows: a
+ *  batch carries `BATCH_SIZE` entries (five on the Rust side, what providers
+ *  answer reliably inside the fetch timeout), so a loaded window of fifty needs
+ *  ten rounds. Each round that wrote something consumed at least one of the
+ *  rows the set holds, so a set of n rows cannot need more than n such rounds —
+ *  that is the cap, and it only ever bites past every row of a long-scrolled
+ *  list. An empty round on its own says nothing: `pending` is what separates a
+ *  finished queue from a round that failed. */
 async function runTranslationCycle() {
   if (cycling) return;
   cycling = true;
   let rerun = false;
   let failed = 0;
+  let wrote = 0;
   try {
-    for (let round = 0; round < MAX_BATCH_ROUNDS; round++) {
+    for (;;) {
+      const ids = translationIds();
+      // Nothing loaded and nothing open: no list, so no work for the queue.
+      if (ids.length === 0) break;
+      if (wrote >= Math.max(1, ids.length)) break;
       const gen = generation;
-      const outcome = await translateBatch();
+      const outcome = await translateBatch(ids);
       // The reader moved to another selection or view while this was in
       // flight: what is on screen now is a different list, and its own cycle
       // was the one turned away above.
@@ -993,8 +1010,9 @@ async function runTranslationCycle() {
       }
       if (outcome.written.length > 0) {
         failed = 0;
+        wrote += 1;
         applyTranslationWrites(outcome.written);
-        if (!outcome.pending) break; // this round finished the queue
+        if (!outcome.pending) break; // this round finished the loaded rows
         continue;
       }
       if (!outcome.pending) break; // nothing eligible, nothing to retry
@@ -1101,6 +1119,9 @@ async function loadMore() {
       trackCursor();
       // A move that walked off the old last row continues here.
       settleAdvance();
+      // The page just became part of the loaded list, so it is now the
+      // translation queue's work: ask without waiting for a refresh.
+      void runTranslationCycle();
     }
     loadError.value = null;
   } catch (e) {

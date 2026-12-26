@@ -1852,7 +1852,7 @@ pub fn translation_enabled(conn: &Connection) -> Result<bool, rusqlite::Error> {
 
 /// An entry the translation queue has not finished with: never translated, or
 /// holding a translation of title/excerpt text that has since changed — and
-/// still worth showing, because it is unread or starred.
+/// still worth showing, because it is unread, starred, or listed under today.
 #[derive(Debug, Clone)]
 pub struct TranslationCandidate {
     pub id: i64,
@@ -1864,9 +1864,24 @@ pub struct TranslationCandidate {
     pub title_zh: Option<String>,
 }
 
-/// The rows a translation batch may consider, in the list's own order —
-/// newest by publication time, arrival time otherwise, tie-broken by id —
-/// which is the order `list_entries` returns.
+/// The calendar day a row is listed under, in the reader's own time: the
+/// list's ordering key (`SORT_KEY`) with the same plausibility floor
+/// `ENTRY_AGE_EXPR` applies, converted to local time — the dates the reader
+/// sees. Compared against `date('now', 'localtime')` to decide whether an
+/// entry belongs to today.
+const LIST_DAY_EXPR: &str =
+    "date(COALESCE(CASE WHEN published_at >= '2000-01-01' THEN published_at END, \
+     created_at), 'localtime')";
+
+/// The rows a translation batch may consider among the entries the list has
+/// loaded (`ids`), in the list's own order — newest by publication time,
+/// arrival time otherwise, tie-broken by id — which is the order
+/// `list_entries` returns.
+///
+/// `ids` is the loaded window (plus the open entry), not the whole library:
+/// the queue translates what the reader can see. Scope and view (feed, folder,
+/// starred, unread) are the frontend's business and never re-derived here —
+/// whatever rows the list holds are the rows that may be sent.
 ///
 /// It used to order by `created_at` alone ("most recently stored"), and that
 /// showed: a freshly fetched feed had its five translated rows sitting in the
@@ -1874,25 +1889,40 @@ pub struct TranslationCandidate {
 /// the same order. The reader's "newest" is the list's "newest", so the queue
 /// works in it too.
 ///
+/// Read rows are skipped unless starred or listed under today: a long-scrolled
+/// list mixes today's rows with a feed's archive, and a read row from last
+/// week is a request spent on something the reader is done with, while a read
+/// row from today is what a refreshed list is mostly made of.
+///
 /// Deliberately unbounded by LIMIT: language eligibility is decided in Rust
 /// (SQLite cannot count Han characters), and a SQL limit could be consumed
 /// entirely by Chinese rows — which are permanent candidates because they are
-/// never translated — starving every real candidate behind them. The read/star
-/// and fingerprint conditions are the selective ones, and they are in SQL.
+/// never translated — starving every real candidate behind them. The id set,
+/// the read/star/day rule and the fingerprint condition are the selective
+/// ones, and they are in SQL.
 pub fn translation_candidates(
     conn: &Connection,
+    ids: &[i64],
 ) -> Result<Vec<TranslationCandidate>, rusqlite::Error> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = vec!["?"; ids.len()].join(", ");
     let mut stmt = conn.prepare(&format!(
         "SELECT id, title, COALESCE(excerpt, ''), title_zh
          FROM entries
-         WHERE (title_zh IS NULL
+         WHERE id IN ({placeholders})
+           AND (title_zh IS NULL
                 OR zh_src_title IS NOT title
                 OR zh_src_excerpt IS NOT excerpt)
-           AND (is_read = 0 OR is_starred = 1)
+           AND (is_read = 0
+                OR is_starred = 1
+                OR {day} = date('now', 'localtime'))
          ORDER BY {key} DESC, id DESC",
-        key = SORT_KEY
+        key = SORT_KEY,
+        day = LIST_DAY_EXPR,
     ))?;
-    let rows = stmt.query_map([], |r| {
+    let rows = stmt.query_map(rusqlite::params_from_iter(ids.iter()), |r| {
         Ok(TranslationCandidate {
             id: r.get(0)?,
             title: r.get(1)?,
@@ -2792,9 +2822,11 @@ mod tests {
 
         // g2: translated, source unchanged — the repeated-fetch case.
         store_translation(&conn, id_of("g2"), "二", "二摘要", "Two", "").unwrap();
-        // g3: untranslated but read — not worth showing, not worth sending.
+        // g3: untranslated but read, and listed under an earlier day — not
+        // worth showing today, not worth sending.
         conn.execute(
-            "UPDATE entries SET is_read = 1 WHERE feed_id = ?1 AND guid = 'g3'",
+            "UPDATE entries SET is_read = 1, created_at = datetime('now', '-2 days')
+             WHERE feed_id = ?1 AND guid = 'g3'",
             params![feed],
         )
         .unwrap();
@@ -2811,21 +2843,50 @@ mod tests {
             params![feed],
         )
         .unwrap();
+        // g6: read, not starred, but listed under today — a refreshed list is
+        // mostly made of rows like this one.
+        insert_entry(&conn, feed, "g6", "Six", None, "<p>6</p>", None).unwrap();
+        conn.execute(
+            "UPDATE entries SET is_read = 1 WHERE feed_id = ?1 AND guid = 'g6'",
+            params![feed],
+        )
+        .unwrap();
 
-        let candidates = translation_candidates(&conn).unwrap();
+        let all_ids: Vec<i64> = (1..=6).map(|n| id_of(&format!("g{n}"))).collect();
+        let candidates = translation_candidates(&conn, &all_ids).unwrap();
         let guids: Vec<i64> = candidates.iter().map(|c| c.id).collect();
         assert_eq!(
             guids,
-            vec![id_of("g5"), id_of("g4"), id_of("g1")],
-            "stale first (newest stored), starred-read included, read and up-to-date excluded"
+            vec![id_of("g6"), id_of("g5"), id_of("g4"), id_of("g1")],
+            "stale first (newest stored), today's read row and the starred read row
+             included, the older read row and the up-to-date row excluded"
         );
-        assert_eq!(candidates[0].title, "Five (new)");
+        assert_eq!(candidates[0].title, "Six");
+        assert_eq!(candidates[1].title, "Five (new)");
         assert_eq!(
-            candidates[0].title_zh.as_deref(),
+            candidates[1].title_zh.as_deref(),
             Some("五"),
             "the stale translation travels with the row so it can be replaced"
         );
-        assert_eq!(candidates[2].title_zh, None);
+        assert_eq!(candidates[3].title_zh, None);
+
+        // Only the ids the list has loaded are considered — the library
+        // holding more entries than the loaded window costs nothing.
+        let loaded = vec![id_of("g4"), id_of("g1")];
+        let listed: Vec<i64> = translation_candidates(&conn, &loaded)
+            .unwrap()
+            .iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(
+            listed,
+            vec![id_of("g4"), id_of("g1")],
+            "an eligible row outside the id set is not a candidate"
+        );
+        assert!(
+            translation_candidates(&conn, &[]).unwrap().is_empty(),
+            "nothing loaded, nothing selected"
+        );
     }
 
     /// Arrival order and publication order are not the same order, and the
@@ -2860,7 +2921,14 @@ mod tests {
         let titles_of = |rows: Vec<TranslationCandidate>| -> Vec<String> {
             rows.into_iter().map(|c| c.title).collect()
         };
-        let queued = titles_of(translation_candidates(&conn).unwrap());
+        let ids: Vec<i64> = conn
+            .prepare("SELECT id FROM entries ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<Vec<i64>, _>>()
+            .unwrap();
+        let queued = titles_of(translation_candidates(&conn, &ids).unwrap());
         assert_eq!(
             queued,
             vec!["Stored first, published June", "Stored second, published January"],
