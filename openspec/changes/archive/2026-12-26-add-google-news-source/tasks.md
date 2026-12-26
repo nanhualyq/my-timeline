@@ -1,0 +1,28 @@
+## 1. Let a source own its parameters
+
+- [x] 1.1 Add `canonical_query(&self, path: &str, query: &str) -> Result<String, String>` and `offers(&self) -> Vec<String>` to `Source` in `src-tauri/src/sources/mod.rs`, with defaults that refuse every parameter (today's message, moved out of `resolve`) and derive offers from `paths()`; `cargo test` passes with no source edited.
+- [x] 1.2 Move the query/fragment check in `resolve()` after the host lookup: a fragment stays refused for every source, a query goes to `source.canonical_query`, and the answer is the stored canonical URL; add unit tests for a fragment on a parameter-accepting source, an unknown outer source that carries a query (still "unknown source"), and an unchanged refusal for `timeline://bbc/zhongwen/trad?limit=10` (`cargo test sources::`).
+- [x] 1.3 Make `suggestions()` read `offers()` and keep every existing offer list identical; `cargo test sources::` and `npm test -- sourceSuggestions` pass.
+
+## 2. The Google News URL
+
+- [x] 2.1 Create `src-tauri/src/sources/google_news.rs` with the source's name (`google.com`), its single path `news`, and `canonical_query`: require the query to begin with `url=`, percent-decode the remainder once, parse it as an absolute `https` URL on `news.google.com`; verify with unit tests for a percent-encoded address, a raw-pasted address carrying `&hl=…&gl=…&ceid=…`, and a non-Google host.
+- [x] 2.2 Classify the address's path into topic (`/topics/<id>`), search (`/search` with `q`) or top (`/` or `/home`), requiring `hl`, `gl`, `ceid` for all three; write each refusal as its own message (missing edition shows a complete example, unsupported variant lists the three, wrong host names what was expected) and verify with one unit test per refusal.
+- [x] 2.3 Write the canonical URL: rebuild the address from the variant and edition (`?ceid=…&gl=…&hl=…`, plus `&q=…` for search) with parameters in that fixed order and every other parameter dropped, then wrap it as `timeline://google.com/news?url=<percent-encoded>`; verify with tests that two parameter orders of one topic, one carrying Google's `oc=11`, and one with `%3A` vs `:` in `ceid` all resolve to the same canonical URL.
+- [x] 2.4 Implement `offers()` to return `timeline://google.com/news?url=` plus the canonical top-stories address for `US` / `en-US` / `US:en`; verify it resolves to the source with itself as the canonical form.
+
+## 3. Collecting the variants
+
+- [x] 3.1 Register the source in the registry (`src-tauri/src/sources/mod.rs`, both the test and non-test lists) and verify `timeline://google.com/news?url=…` is accepted by `resolve` while `timeline://google.com/news` (no edition) is refused.
+- [x] 3.2 Parse a topic page: cut the page into blocks at `jslog="95014; 5:`, read the token from `href="./read/<token>`, the publisher address from the marker's base64 payload (last `http…` element), the cover from `<figure>…<img src="/api/attachments/…">` made absolute against `https://news.google.com`, the title from `a.gPFEn`, the publisher from `div.vr1PYe`, and the instant from `time[datetime]`; verify with a fixture page committed under the module's tests covering a block with a cover, one without, and one malformed block that is skipped.
+- [x] 3.3 Feed the parsed blocks through `fetch::finish_entry` with `guid` = the token, `link` = publisher address or Google's address, `title` = Google's title with ` - <publisher>` appended, `declared_cover` = the cover, `author` = none, and `summary_html`/`body_html` empty; verify with a test that a topic fixture yields one entry per readable block with those fields.
+- [x] 3.4 Collect a search and top stories through `fetch::parse_feed` on `/rss/search?q=…` and `/rss?…` (same edition parameters), taking the `<guid>` as identity, the `<link>` as the link, the `pubDate` as the instant, dropping the cluster `<ol>` description, and setting no cover; verify with a fixture RSS document that entries come out with those fields and that an RSS document with no `<item>` is an empty collection, not an error.
+- [x] 3.5 Fail a topic answer from which no block can be read with a message naming what could not be read, and let a refusal (including Google's 429 verification page) arrive as `FetchError` carrying the status; verify with unit tests over a marker-less page and a 429 answer.
+- [x] 3.6 Set the subscription title from what Google states for the variant (the page's `<title>` or the feed's channel title), falling back to `Google News`; verify with a fixture test.
+
+## 4. Verification against the live site
+
+- [x] 4.1 `cargo test` and `npm test` pass; `npm run check` passes.
+- [x] 4.2 In the running app (CDP on desktop `npm run dev`), subscribe to `timeline://google.com/news?url=https%3A%2F%2Fnews.google.com%2Ftopics%2FCAAqJggKIiBDQkFTRWdvSUwyMHZNRGRqTVhZU0FtVnVHZ0pWVXlnQVAB%3Fhl%3Den-US%26gl%3DUS%26ceid%3DUS%3Aen` and verify over CDP that the sidebar shows the subscription, the entry list holds the topic's articles, at least one row renders a cover image whose URL starts `https://news.google.com/api/attachments/`, and a row's stored link is a publisher address rather than a `news.google.com` one.
+- [x] 4.3 In the running app, subscribe to a search address for the same edition and verify the subscription collects articles (no covers) and that a second add of the same address with the parameters in another order selects the existing subscription instead of creating a second one.
+- [x] 4.4 Subscribe to `timeline://google.com/news` with no parameters and to an address missing `ceid`, and verify each is refused with the message the spec calls for; record any behaviour Google showed differently from design.md's measurements in this change's `design.md`.

@@ -36,6 +36,7 @@ pub mod douban;
 pub mod dxy;
 pub mod fitgirl;
 pub mod gold;
+pub mod google_news;
 pub mod lianhezaobao;
 pub mod natfrp;
 pub mod x;
@@ -69,6 +70,35 @@ pub trait Source: Sync {
     fn path_help(&self) -> String {
         self.paths().join(", ")
     }
+    /// The canonical form of a subscription URL this source claims, from its
+    /// canonical path and its optional query string, or the message refusing it.
+    ///
+    /// The default answers the path alone and refuses every parameter: without
+    /// this, a source's query string could only be dropped silently, which looks
+    /// exactly like a setting that took effect. A source that accepts parameters
+    /// — or one whose bare path is not a subscription on its own — overrides
+    /// this and writes the whole canonical URL itself, so that two spellings of
+    /// one subscription are one subscription rather than two.
+    fn canonical_url(&self, path: &str, query: Option<&str>) -> Result<String, String> {
+        match query {
+            None => Ok(format!("{SCHEME}://{}/{path}", self.name())),
+            Some(_) => Err(format!(
+                "a {SCHEME}:// source takes no parameters; a variant of a source is a path, e.g. {}",
+                example_url()
+            )),
+        }
+    }
+    /// Every URL this build will subscribe to as this source, for the add input
+    /// to offer as candidates.
+    ///
+    /// The default is one URL per path. A source whose accepted URLs carry
+    /// parameters overrides this, because its bare paths would not resolve.
+    fn offers(&self) -> Vec<String> {
+        self.paths()
+            .iter()
+            .map(|path| format!("{SCHEME}://{}/{path}", self.name()))
+            .collect()
+    }
     /// Collect the subscription named by `canonical`.
     fn collect<'a>(&'a self, canonical: &'a str) -> Collecting<'a>;
 }
@@ -81,6 +111,7 @@ static DOUBAN: douban::Douban = douban::Douban;
 static DXY: dxy::Dxy = dxy::Dxy;
 static FITGIRL: fitgirl::FitGirl = fitgirl::FitGirl;
 static GOLD: gold::Gold = gold::Gold;
+static GOOGLE: google_news::GoogleNews = google_news::GoogleNews;
 static LIANHEZAOBAO: lianhezaobao::Lianhezaobao = lianhezaobao::Lianhezaobao;
 static NATFRP: natfrp::Natfrp = natfrp::Natfrp;
 static X: x::X = x::X;
@@ -92,7 +123,7 @@ static X: x::X = x::X;
 #[cfg(test)]
 static FIXTURE: fixture::Fixture = fixture::Fixture;
 #[cfg(not(test))]
-static SOURCES: &[&dyn Source] = &[&BBC, &CAIXIN, &CDT, &DOUBAN, &DXY, &FITGIRL, &GOLD, &LIANHEZAOBAO, &NATFRP, &X];
+static SOURCES: &[&dyn Source] = &[&BBC, &CAIXIN, &CDT, &DOUBAN, &DXY, &FITGIRL, &GOLD, &GOOGLE, &LIANHEZAOBAO, &NATFRP, &X];
 #[cfg(test)]
 static SOURCES: &[&dyn Source] = &[
     &BBC,
@@ -102,6 +133,7 @@ static SOURCES: &[&dyn Source] = &[
     &DXY,
     &FITGIRL,
     &GOLD,
+    &GOOGLE,
     &LIANHEZAOBAO,
     &NATFRP,
     &X,
@@ -183,12 +215,6 @@ pub fn resolve(input: &str) -> Result<Resolved, ResolveError> {
     if parsed.scheme() != SCHEME {
         return Err(ResolveError::NotCustom);
     }
-    if parsed.query().is_some() || parsed.fragment().is_some() {
-        return Err(ResolveError::Rejected(format!(
-            "a {SCHEME}:// source takes no parameters; a variant of a source is a path, e.g. {}",
-            example_url()
-        )));
-    }
     // A non-special scheme keeps its host as written, so the case is folded here
     // rather than assumed. `timeline:bbc/top` (no authority) has no host at all.
     let Some(name) = parsed.host_str().filter(|h| !h.is_empty()).map(str::to_ascii_lowercase)
@@ -204,6 +230,14 @@ pub fn resolve(input: &str) -> Result<Resolved, ResolveError> {
             names()
         )));
     };
+    // A fragment names nothing a subscription can address, for any source —
+    // including one that accepts parameters.
+    if parsed.fragment().is_some() {
+        return Err(ResolveError::Rejected(format!(
+            "a {SCHEME}:// source URL takes no fragment; e.g. {}",
+            example_url()
+        )));
+    }
     let path = parsed.path().trim_matches('/');
     let Some(canonical_path) = source.canonical_path(path) else {
         return Err(ResolveError::Rejected(format!(
@@ -212,10 +246,10 @@ pub fn resolve(input: &str) -> Result<Resolved, ResolveError> {
             source.path_help()
         )));
     };
-    Ok(Resolved {
-        source,
-        url: format!("{SCHEME}://{}/{canonical_path}", source.name()),
-    })
+    let url = source
+        .canonical_url(&canonical_path, parsed.query())
+        .map_err(ResolveError::Rejected)?;
+    Ok(Resolved { source, url })
 }
 
 fn names() -> String {
@@ -225,25 +259,19 @@ fn names() -> String {
 /// Every URL this build will subscribe to as a custom source, for the input that
 /// adds a subscription to offer as candidates.
 ///
-/// Only [`Source::paths`] is read, never [`Source::path_help`]: `paths` is by
-/// construction the set [`Source::canonical_path`] accepts with nothing after it,
-/// so every string here subscribes. A source whose path space continues with a
-/// value (`movie_hot/8`) is therefore offered in its plain form, which is a URL it
-/// accepts, rather than as a template that `resolve` would refuse.
+/// Each source states its own offers ([`Source::offers`]), never its
+/// [`Source::path_help`]: `paths` is by construction the set
+/// [`Source::canonical_path`] accepts with nothing after it, so every path-derived
+/// string subscribes. A source whose path space continues with a value
+/// (`movie_hot/8`) is therefore offered in its plain form, which is a URL it
+/// accepts, rather than as a template that `resolve` would refuse; and a source
+/// that needs parameters writes them into its offer so that its offer resolves.
 ///
 /// Derived from the registry and not written down anywhere else, so a source added
 /// to (or removed from) this build changes the offers with no second edit — the
 /// failure this avoids is suggesting a URL the application then rejects.
 pub fn suggestions() -> Vec<String> {
-    SOURCES
-        .iter()
-        .flat_map(|source| {
-            source
-                .paths()
-                .iter()
-                .map(move |path| format!("{SCHEME}://{}/{path}", source.name()))
-        })
-        .collect()
+    SOURCES.iter().flat_map(|source| source.offers()).collect()
 }
 
 /// One URL that this build would accept, for the error messages that have to
@@ -293,7 +321,15 @@ mod tests {
     #[test]
     fn a_fragment_is_refused_too() {
         let message = rejection("timeline://bbc/zhongwen/trad#top");
-        assert!(message.contains("takes no parameters"), "{message}");
+        assert!(message.contains("takes no fragment"), "{message}");
+    }
+
+    #[test]
+    fn an_unknown_source_carrying_a_query_is_still_an_unknown_source() {
+        // The host is settled before the parameters are: a URL naming a source
+        // this build does not provide is that, whatever it carries after it.
+        let message = rejection("timeline://example/news?url=https%3A%2F%2Fexample.com%2F");
+        assert!(message.contains("unknown source"), "{message}");
     }
 
     #[test]
@@ -479,6 +515,7 @@ mod tests {
             "dxy",
             "fitgirl",
             "gold-price",
+            "google.com",
             "lianhezaobao",
             "natfrp",
             "x.com",
