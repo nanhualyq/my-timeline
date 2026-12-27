@@ -441,6 +441,29 @@ fn set_feed_interval(app: tauri::AppHandle, feed_id: i64, minutes: i64) -> Resul
     db::set_feed_interval(&guard, feed_id, minutes)
 }
 
+/// Pause or resume a subscription's participation in every refresh scope.
+/// Shared state like the interval, so it raises the counter the sync document
+/// orders edits by.
+#[tauri::command]
+fn set_feed_paused(app: tauri::AppHandle, feed_id: i64, paused: bool) -> Result<(), String> {
+    let conn = shared_conn(&app)?;
+    let guard = conn.lock().map_err(|e| e.to_string())?;
+    db::set_feed_paused(&guard, feed_id, paused)
+}
+
+/// Set or clear how many entries one fetch of a feed may store (`None` clears
+/// the cap). Shared state like the interval.
+#[tauri::command]
+fn set_feed_max_entries(
+    app: tauri::AppHandle,
+    feed_id: i64,
+    max_entries: Option<i64>,
+) -> Result<(), String> {
+    let conn = shared_conn(&app)?;
+    let guard = conn.lock().map_err(|e| e.to_string())?;
+    db::set_feed_max_entries(&guard, feed_id, max_entries)
+}
+
 /// The saved WebDAV connection, or `None` when the form has never been filled
 /// in. Separate from the sync commands so the dialog can render the fields
 /// without touching the network.
@@ -624,6 +647,8 @@ pub fn run() {
             move_feed_to_folder,
             set_feed_title,
             set_feed_interval,
+            set_feed_paused,
+            set_feed_max_entries,
             set_feed_icon,
             set_read,
             mark_read_many,
@@ -721,6 +746,8 @@ mod tests {
             "refresh_feed",
             "starred_feed_ids",
             "set_feed_interval",
+            "set_feed_paused",
+            "set_feed_max_entries",
             "load_refresh_settings",
             "save_refresh_settings",
             "load_retention",

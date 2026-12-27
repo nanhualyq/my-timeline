@@ -3,7 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Sidebar from "../components/Sidebar.vue";
 import type { Feed, Folder, Selection } from "../api";
 import { FakeBackend, flush } from "./fakeBackend";
-import { clickMenuItem, menuItemLabels, menuPanel } from "./menuPanel";
+import {
+  clickMenuItem,
+  menuItemButtons,
+  menuItemLabels,
+  menuPanel,
+} from "./menuPanel";
 
 /** The IPC bridge the mocked `@tauri-apps/api/core` dispatches into. */
 const harness = vi.hoisted(() => ({
@@ -39,6 +44,8 @@ function feed(unread = 4, overrides: Partial<Feed> = {}): Feed {
     folder_id: null,
     min_interval_minutes: 60,
     icon_url: null,
+    is_paused: false,
+    max_entries_per_fetch: null,
     unread_count: unread,
     ...overrides,
   };
@@ -298,6 +305,7 @@ describe("force refresh from the row menus", () => {
       "Edit\u2026",
       "Refresh",
       "Force refresh",
+      "Pause fetching",
       "Mark all as read (4)",
       "Remove",
     ]);
@@ -361,5 +369,43 @@ describe("force refresh from the row menus", () => {
 
     expect(wrapper.emitted("forceRefreshAll")).toHaveLength(1);
     expect(wrapper.emitted("refreshOne")).toBeUndefined();
+  });
+});
+
+describe("pausing a feed from its menu", () => {
+  it("offers Pause fetching and stores the choice through the backend", async () => {
+    const wrapper = render();
+
+    await choose(wrapper, "Feed actions", "Pause fetching");
+
+    expect(backend.feeds[0].is_paused).toBe(true);
+    expect(wrapper.emitted("changed")).toHaveLength(1);
+  });
+
+  it("offers Resume fetching on a paused feed and disables its refresh actions", async () => {
+    const wrapper = render({ feeds: [feed(4, { is_paused: true })] });
+
+    expect(wrapper.find(".paused-tag").exists()).toBe(true);
+    const labels = await menuItems(wrapper, "Feed actions");
+    expect(labels).toContain("Resume fetching");
+    expect(labels).not.toContain("Pause fetching");
+    const refresh = menuItemButtons().find(
+      (b) => b.textContent?.trim() === "Refresh",
+    );
+    const force = menuItemButtons().find(
+      (b) => b.textContent?.trim() === "Force refresh",
+    );
+    expect(refresh?.disabled).toBe(true);
+    expect(force?.disabled).toBe(true);
+  });
+
+  it("resumes a paused feed and reloads", async () => {
+    backend.feeds[0].is_paused = true;
+    const wrapper = render({ feeds: [feed(4, { is_paused: true })] });
+
+    await choose(wrapper, "Feed actions", "Resume fetching");
+
+    expect(backend.feeds[0].is_paused).toBe(false);
+    expect(wrapper.emitted("changed")).toHaveLength(1);
   });
 });

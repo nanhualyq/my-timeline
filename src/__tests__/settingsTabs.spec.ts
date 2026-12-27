@@ -162,6 +162,8 @@ describe("settings tabs", () => {
           folder_id: null,
           min_interval_minutes: 60,
           icon_url: null,
+          is_paused: false,
+          max_entries_per_fetch: null,
           unread_count: 0,
         };
       }

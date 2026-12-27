@@ -477,7 +477,17 @@ pub fn store_feed(conn: &Connection, url: &str, parsed: &ParsedFeed) -> Result<S
         .map_err(|e| e.to_string())?;
     let before = db::count_feed_entries(&tx, feed_id).map_err(|e| e.to_string())?;
     let window = db::load_retention(&tx)?.window_days();
-    for e in &parsed.entries {
+    // A noisy feed can offer hundreds of items in one fetch. The configured
+    // cap takes the first N entries the feed lists (its own order, newest
+    // first in practice) and drops the rest before anything is written; rows
+    // already stored are not removed by the cap, so narrowing it never
+    // deletes the reader's library.
+    let cap = db::feed_max_entries(&tx, feed_id).map_err(|e| e.to_string())?;
+    let considered = match cap {
+        Some(n) => &parsed.entries[..(n as usize).min(parsed.entries.len())],
+        None => &parsed.entries[..],
+    };
+    for e in considered {
         // The write side of the retention window: an over-age item is left
         // out here rather than pruned later, so a feed whose payload still
         // carries old items cannot reintroduce rows a cleanup removed. With
@@ -1078,6 +1088,65 @@ mod tests {
         // What the summary in the refresh panel reports.
         assert_eq!(first.new_entries, 2, "a first store adds every entry");
         assert_eq!(second.new_entries, 0, "an unchanged re-store adds nothing");
+    }
+
+    /// A feed that lists far more than the reader wants to keep is capped at
+    /// the front of its own list: the first N entries are considered and the
+    /// rest dropped before anything is stored. Widening the cap later brings
+    /// the previously dropped entries in; narrowing it never deletes rows the
+    /// library already holds.
+    #[test]
+    fn a_configured_cap_stores_only_the_first_n_entries_of_each_fetch() {
+        let items: String = (1..=5)
+            .map(|i| {
+                format!(
+                    r#"<item><title>Entry {i}</title><link>https://many.example/{i}</link><guid>m-{i}</guid><description>Body {i}</description></item>"#
+                )
+            })
+            .collect();
+        let xml = format!(
+            r#"<?xml version="1.0"?><rss version="2.0"><channel><title>Many</title><link>https://many.example/</link>{items}</channel></rss>"#
+        );
+        let parsed = parse_feed(xml.as_bytes()).unwrap();
+        assert_eq!(parsed.entries.len(), 5);
+        let conn = open_memory().unwrap();
+        let feed = db::insert_or_update_feed(&conn, "https://many.example/rss", "Many", None, None)
+            .unwrap();
+        db::set_feed_max_entries(&conn, feed, Some(2)).unwrap();
+
+        let first = store_feed(&conn, "https://many.example/rss", &parsed).unwrap();
+        assert_eq!(first.new_entries, 2, "only the first two entries are taken");
+        assert_eq!(db::count_feed_entries(&conn, feed).unwrap(), 2);
+        let stored: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT guid FROM entries ORDER BY guid")
+                .unwrap();
+            let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+            rows.collect::<Result<_, _>>().unwrap()
+        };
+        assert_eq!(stored, vec!["m-1", "m-2"]);
+
+        // Re-fetching the same unchanged feed adds nothing beyond the cap.
+        let second = store_feed(&conn, "https://many.example/rss", &parsed).unwrap();
+        assert_eq!(second.new_entries, 0);
+        assert_eq!(db::count_feed_entries(&conn, feed).unwrap(), 2);
+
+        // A wider cap admits the next entries, still from the front.
+        db::set_feed_max_entries(&conn, feed, Some(4)).unwrap();
+        let widened = store_feed(&conn, "https://many.example/rss", &parsed).unwrap();
+        assert_eq!(widened.new_entries, 2);
+        assert_eq!(db::count_feed_entries(&conn, feed).unwrap(), 4);
+
+        // Clearing the cap takes every entry the feed offers.
+        db::set_feed_max_entries(&conn, feed, None).unwrap();
+        let uncapped = store_feed(&conn, "https://many.example/rss", &parsed).unwrap();
+        assert_eq!(uncapped.new_entries, 1);
+        assert_eq!(db::count_feed_entries(&conn, feed).unwrap(), 5);
+
+        // Narrowing the cap does not remove rows already stored.
+        db::set_feed_max_entries(&conn, feed, Some(1)).unwrap();
+        store_feed(&conn, "https://many.example/rss", &parsed).unwrap();
+        assert_eq!(db::count_feed_entries(&conn, feed).unwrap(), 5);
     }
 
     #[test]

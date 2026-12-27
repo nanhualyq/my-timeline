@@ -4,6 +4,7 @@ import {
   deleteFolder,
   markScopeRead,
   renameFolder,
+  setFeedPaused,
   type Feed,
   type Folder,
   type Selection,
@@ -93,6 +94,8 @@ function onFeedMenu(key: string, feed: Feed) {
   if (key === "edit") emit("edit", feed);
   else if (key === "refresh") emit("refreshOne", feed.id, false);
   else if (key === "forceRefresh") emit("refreshOne", feed.id, true);
+  else if (key === "pause") void runAction(() => setFeedPaused(feed.id, true));
+  else if (key === "resume") void runAction(() => setFeedPaused(feed.id, false));
   else if (key === "markRead")
     void runAction(() => markScopeRead({ kind: "feed", id: feed.id }));
   // The confirmation that guards this lives in the app, with the removal it
@@ -109,6 +112,8 @@ interface MenuItem {
   key: string;
   label: string;
   danger?: boolean;
+  /** Shown but not activatable — a paused feed's refresh actions. */
+  disabled?: boolean;
 }
 
 /** The whole-subscription batch action states its own size. It is absent when
@@ -128,8 +133,14 @@ const folderMenuItems = (folder: Folder): MenuItem[] => [
 
 const feedMenuItems = (feed: Feed): MenuItem[] => [
   { key: "edit", label: "Edit\u2026" },
-  { key: "refresh", label: "Refresh" },
-  { key: "forceRefresh", label: "Force refresh" },
+  // Paused feeds take part in no fetch, so the refresh actions stay in their
+  // places but cannot be activated until the feed is resumed.
+  { key: "refresh", label: "Refresh", disabled: feed.is_paused },
+  { key: "forceRefresh", label: "Force refresh", disabled: feed.is_paused },
+  {
+    key: feed.is_paused ? "resume" : "pause",
+    label: feed.is_paused ? "Resume fetching" : "Pause fetching",
+  },
   ...markAllItem(feed.unread_count),
   { key: "remove", label: "Remove", danger: true },
 ];
@@ -298,6 +309,11 @@ const items = computed<SidebarItem[]>(() => {
               <span class="feed-title" :title="item.feed.url">
                 {{ item.feed.title }}
               </span>
+              <span
+                v-if="item.feed.is_paused"
+                class="paused-tag"
+                title="Fetching paused"
+              >paused</span>
             </span>
             <span v-if="item.feed.unread_count > 0" class="unread-badge">
               {{ item.feed.unread_count }}
@@ -454,6 +470,17 @@ const items = computed<SidebarItem[]>(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.feed-row:has(.paused-tag) .feed-title {
+  color: #999;
+}
+.paused-tag {
+  flex-shrink: 0;
+  font-size: 0.65rem;
+  color: #999;
+  border: 1px solid #ddd;
+  border-radius: 3px;
+  padding: 0 0.25rem;
 }
 /* Counts are secondary information: keep them quiet (gray text, no solid
  * pill) so the list stays the focus. Only the starred count is highlighted. */

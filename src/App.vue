@@ -1609,17 +1609,22 @@ async function targetsFor(sel: Selection): Promise<RefreshTarget[]> {
     lastFetchedAt: feed.last_fetched_at,
     minIntervalMinutes: feed.min_interval_minutes,
   });
+  // A paused subscription takes part in no refresh scope, force included.
+  const targetsOf = (list: Feed[]): RefreshTarget[] =>
+    list.filter((feed) => !feed.is_paused).map(toTarget);
   switch (sel.kind) {
     case "all":
-      return feeds.value.map(toTarget);
+      return targetsOf(feeds.value);
     case "feed":
-      return feeds.value.filter((feed) => feed.id === sel.id).map(toTarget);
+      return targetsOf(feeds.value.filter((feed) => feed.id === sel.id));
     case "folder":
-      return feeds.value.filter((feed) => feed.folder_id === sel.id).map(toTarget);
+      return targetsOf(
+        feeds.value.filter((feed) => feed.folder_id === sel.id),
+      );
     case "starred": {
       const ids = await starredFeedIds().catch(() => [] as number[]);
       const starred = new Set(ids);
-      return feeds.value.filter((feed) => starred.has(feed.id)).map(toTarget);
+      return targetsOf(feeds.value.filter((feed) => starred.has(feed.id)));
     }
   }
 }
@@ -1793,7 +1798,7 @@ async function retryFailedFeeds() {
     summary.results.filter((result) => !result.ok).map((result) => result.feedId),
   );
   const targets = feeds.value
-    .filter((feed) => failed.has(feed.id))
+    .filter((feed) => failed.has(feed.id) && !feed.is_paused)
     .map<RefreshTarget>((feed) => ({
       feedId: feed.id,
       url: feed.url,

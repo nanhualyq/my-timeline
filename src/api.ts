@@ -31,6 +31,12 @@ export interface Feed {
   min_interval_minutes: number;
   /** Discovered icon URL, or the user-set override. Null means none known. */
   icon_url: string | null;
+  /** True while the subscription is paused: it takes part in no fetch.
+   *  Shared state: it travels in the sync document like the interval. */
+  is_paused: boolean;
+  /** The most entries one fetch of this feed may take from the front of the
+   *  feed, or null for no limit. Shared state like the interval. */
+  max_entries_per_fetch: number | null;
   unread_count: number;
 }
 
@@ -420,6 +426,23 @@ export function setFeedInterval(
   return shared(invoke("set_feed_interval", { feedId, minutes }));
 }
 
+/** Pause or resume fetching a feed. Shared state like its interval. */
+export function setFeedPaused(
+  feedId: number,
+  paused: boolean,
+): Promise<void> {
+  return shared(invoke("set_feed_paused", { feedId, paused }));
+}
+
+/** Set how many entries one fetch of a feed may keep, or clear the cap with
+ *  `null`. Shared state like its interval. */
+export function setFeedMaxEntries(
+  feedId: number,
+  maxEntries: number | null,
+): Promise<void> {
+  return shared(invoke("set_feed_max_entries", { feedId, maxEntries }));
+}
+
 // --- Sync document -------------------------------------------------------
 //
 // The portable form of the state more than one installation shares. Entry
@@ -443,6 +466,16 @@ export interface SyncFeedRecord {
   /** The uuid of the folder the feed is filed under. */
   folder?: string | null;
   folder_ctr: number;
+  min_interval_minutes?: number | null;
+  min_interval_ctr?: number;
+  icon_url?: string | null;
+  icon_ctr?: number;
+  /** Whether fetching is paused; absent in older documents. */
+  is_paused?: boolean | null;
+  is_paused_ctr?: number;
+  /** Per-fetch entry cap; absent or null means no limit. */
+  max_entries_per_fetch?: number | null;
+  max_entries_per_fetch_ctr?: number;
   sync_ctr: number;
 }
 

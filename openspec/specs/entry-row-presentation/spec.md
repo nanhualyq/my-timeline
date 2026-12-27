@@ -223,8 +223,6 @@ its original.
 - **THEN** both the title and the excerpt of that row show the translated text
   together
 
-## ADDED Requirements
-
 ### Requirement: An entry row's author leads the meta line
 
 When an entry carries an author name, its row SHALL show the author at the start

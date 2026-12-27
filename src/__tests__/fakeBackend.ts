@@ -117,6 +117,8 @@ export class FakeBackend {
         folder_id: null,
         min_interval_minutes: 60,
         icon_url: null,
+        is_paused: false,
+        max_entries_per_fetch: null,
         unread_count: 0,
       });
     }
@@ -298,6 +300,22 @@ export class FakeBackend {
         const minutes = args.minutes as number;
         if (minutes < 1) throw new Error("interval shorter than one minute");
         feed.min_interval_minutes = minutes;
+        return null;
+      }
+      case "set_feed_paused": {
+        const feed = this.feeds.find((f) => f.id === args.feedId);
+        if (!feed) throw new Error(`feed ${String(args.feedId)} not found`);
+        feed.is_paused = args.paused === true;
+        return null;
+      }
+      case "set_feed_max_entries": {
+        const feed = this.feeds.find((f) => f.id === args.feedId);
+        if (!feed) throw new Error(`feed ${String(args.feedId)} not found`);
+        const maxEntries = args.maxEntries as number | null;
+        if (maxEntries !== null && maxEntries < 1) {
+          throw new Error("cap shorter than one entry");
+        }
+        feed.max_entries_per_fetch = maxEntries;
         return null;
       }
       case "load_sync_config":

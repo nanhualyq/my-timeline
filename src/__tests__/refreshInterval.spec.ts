@@ -413,6 +413,201 @@ describe("a bulk refresh and the minimum interval", () => {
   });
 });
 
+describe("paused feeds take part in no refresh", () => {
+  function pausedLibrary(pausedIds: number[]): FakeBackend {
+    const b = new FakeBackend({ entries: 5, feeds: 3 });
+    for (const feed of b.feeds) feed.last_fetched_at = null;
+    for (const id of pausedIds) b.feeds[id - 1].is_paused = true;
+    backend = b;
+    harness.backend = b;
+    return b;
+  }
+
+  it("leaves a paused feed out of a bulk refresh", async () => {
+    const b = pausedLibrary([2]);
+    const wrapper = mount(App, { attachTo: document.body });
+    await flush();
+    const before = calls("refresh_feed").length;
+
+    await wrapper.find(".refresh-all").trigger("click");
+    await flush();
+
+    const fetched = calls("refresh_feed").slice(before);
+    expect(fetched.map((c) => c.args.feedId).sort()).toEqual([1, 3]);
+    expect(b.feeds[1].last_fetched_at).toBeNull();
+  });
+
+  it("leaves a paused feed out of a force refresh too", async () => {
+    pausedLibrary([1]);
+    const wrapper = mount(App, { attachTo: document.body });
+    await flush();
+    const before = calls("refresh_feed").length;
+
+    wrapper.findComponent(Sidebar).vm.$emit("force-refresh-all");
+    await flush();
+
+    const fetched = calls("refresh_feed").slice(before);
+    expect(fetched.map((c) => c.args.feedId).sort()).toEqual([2, 3]);
+  });
+
+  it("fetches nothing when the only named feed is paused", async () => {
+    pausedLibrary([2]);
+    const wrapper = mount(App, { attachTo: document.body });
+    await flush();
+    const before = calls("refresh_feed").length;
+
+    wrapper.findComponent(Sidebar).vm.$emit("refresh-one", 2, true);
+    await flush();
+
+    expect(calls("refresh_feed").length).toBe(before);
+  });
+
+  it("leaves a paused feed out of a retry of failed feeds", async () => {
+    const b = pausedLibrary([]);
+    b.defaultRefresh = { error: "HTTP 500 Internal Server Error", http_status: 500 };
+    const wrapper = mount(App, { attachTo: document.body });
+    await flush();
+
+    await wrapper.find(".refresh-all").trigger("click");
+    await flush();
+    // Pause the second failed feed before retrying the run's failures.
+    b.feeds[1].is_paused = true;
+    wrapper.findComponent(Sidebar).vm.$emit("changed");
+    await flush();
+    const before = calls("refresh_feed").length;
+
+    await wrapper.find(".panel-foot .panel-action").trigger("click");
+    await flush();
+
+    const fetched = calls("refresh_feed").slice(before);
+    expect(fetched.map((c) => c.args.feedId).sort()).toEqual([1, 3]);
+  });
+
+  it("leaves a paused feed out of a folder refresh", async () => {
+    const b = pausedLibrary([1]);
+    for (const feed of b.feeds) feed.folder_id = 9;
+    const wrapper = mount(App, { attachTo: document.body });
+    await flush();
+    const before = calls("refresh_feed").length;
+
+    wrapper.findComponent(Sidebar).vm.$emit("refresh-folder", 9, true);
+    await flush();
+
+    const fetched = calls("refresh_feed").slice(before);
+    expect(fetched.map((c) => c.args.feedId).sort()).toEqual([2, 3]);
+  });
+
+  it("does not fetch a paused feed with the automatic schedule", async () => {
+    vi.useFakeTimers();
+    try {
+      const b = new FakeBackend({ entries: 5, feeds: 2 });
+      b.refreshSettings = { enabled: true };
+      for (const feed of b.feeds) feed.last_fetched_at = null;
+      b.feeds[1].is_paused = true;
+      backend = b;
+      harness.backend = b;
+      mount(App, { attachTo: document.body });
+      await vi.advanceTimersByTimeAsync(0);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(calls("refresh_feed").map((c) => c.args.feedId)).toEqual([1]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("the feed edit dialog's pause switch and entry cap", () => {
+  function feed(overrides: Partial<Feed> = {}): Feed {
+    return {
+      id: 3,
+      url: "https://a.example/feed",
+      title: "A",
+      site_url: null,
+      last_fetched_at: null,
+      last_error: null,
+      folder_id: null,
+      min_interval_minutes: 60,
+      icon_url: null,
+      is_paused: false,
+      max_entries_per_fetch: null,
+      unread_count: 0,
+      ...overrides,
+    };
+  }
+
+  function mountDialog(overrides: Partial<Feed> = {}) {
+    backend = new FakeBackend({ entries: 1, feeds: 3 });
+    backend.feeds[2].is_paused = overrides.is_paused ?? false;
+    backend.feeds[2].max_entries_per_fetch =
+      overrides.max_entries_per_fetch ?? null;
+    harness.backend = backend;
+    return mount(FeedEditDialog, {
+      props: { feed: feed(overrides), folders: [] },
+      global: { stubs: { teleport: true } },
+    });
+  }
+
+  it("stores a cap and only sends it when changed", async () => {
+    const wrapper = mountDialog();
+    await wrapper.get(".max-entries-input").setValue("20");
+
+    await wrapper.findAll(".dialog-actions button")[1].trigger("click");
+    await flush();
+
+    const sent = calls("set_feed_max_entries");
+    expect(sent).toHaveLength(1);
+    expect(sent[0].args).toEqual({ feedId: 3, maxEntries: 20 });
+    expect(backend.feeds[2].max_entries_per_fetch).toBe(20);
+  });
+
+  it("clears the cap when the field is emptied", async () => {
+    const wrapper = mountDialog({ max_entries_per_fetch: 5 });
+    await wrapper.get(".max-entries-input").setValue("");
+
+    await wrapper.findAll(".dialog-actions button")[1].trigger("click");
+    await flush();
+
+    expect(calls("set_feed_max_entries")[0].args).toEqual({
+      feedId: 3,
+      maxEntries: null,
+    });
+    expect(backend.feeds[2].max_entries_per_fetch).toBeNull();
+  });
+
+  it("leaves an unchanged cap alone", async () => {
+    const wrapper = mountDialog({ max_entries_per_fetch: 12 });
+    await wrapper.findAll(".dialog-actions button")[1].trigger("click");
+    await flush();
+
+    expect(calls("set_feed_max_entries")).toHaveLength(0);
+  });
+
+  it("pauses and resumes through the switch", async () => {
+    const wrapper = mountDialog();
+    await wrapper.get(".paused-switch").setValue(true);
+    expect(wrapper.get(".next-fetch").text()).toBe("paused");
+
+    await wrapper.findAll(".dialog-actions button")[1].trigger("click");
+    await flush();
+
+    expect(calls("set_feed_paused")[0].args).toEqual({
+      feedId: 3,
+      paused: true,
+    });
+    expect(backend.feeds[2].is_paused).toBe(true);
+  });
+
+  it("reopens a paused feed with its switch on", () => {
+    const wrapper = mountDialog({ is_paused: true });
+    expect(
+      (wrapper.get(".paused-switch").element as HTMLInputElement).checked,
+    ).toBe(true);
+    expect(wrapper.get(".next-fetch").text()).toBe("paused");
+  });
+});
+
 describe("the feed edit dialog's interval", () => {
   function feed(overrides: Partial<Feed> = {}): Feed {
     return {
@@ -425,6 +620,8 @@ describe("the feed edit dialog's interval", () => {
       folder_id: null,
       min_interval_minutes: 60,
       icon_url: null,
+      is_paused: false,
+      max_entries_per_fetch: null,
       unread_count: 0,
       ...overrides,
     };

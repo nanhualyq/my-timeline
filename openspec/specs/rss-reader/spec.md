@@ -103,12 +103,27 @@ The system SHALL provide a refresh action for a folder that fetches only the fee
 
 ### Requirement: Feed row actions live in a menu
 
-The system SHALL expose a feed row's actions — edit, refresh, force refresh, and remove — through a single dropdown menu control on that row, and the row SHALL display the feed's icon, its title, its unread badge, and that menu control.
+The system SHALL expose a feed row's actions — edit, refresh, force refresh,
+pause or resume fetching, and remove — through a single dropdown menu control on
+that row, and the row SHALL display the feed's icon, its title, its unread badge,
+a paused indicator while fetching is paused, and that menu control. While a feed
+is paused, its refresh and force refresh menu items SHALL be present but not
+activatable.
 
 #### Scenario: Feed menu contents
 
 - **WHEN** the user opens a feed row's menu
-- **THEN** it offers "Edit…", "Refresh", "Force refresh", and "Remove"
+- **THEN** it offers "Edit…", "Refresh", "Force refresh", a pause or resume item naming the current state, and "Remove"
+
+#### Scenario: Pausing from the feed menu
+
+- **WHEN** the user chooses "Pause fetching" from a feed's menu
+- **THEN** fetching that feed is paused, the row shows its paused indicator, and the menu offers "Resume fetching" while its refresh actions are not activatable
+
+#### Scenario: Resuming from the feed menu
+
+- **WHEN** the user chooses "Resume fetching" from a paused feed's menu
+- **THEN** fetching that feed resumes and the paused indicator is gone
 
 #### Scenario: Row shows only title and count
 
@@ -122,11 +137,58 @@ The system SHALL expose a feed row's actions — edit, refresh, force refresh, a
 
 ### Requirement: User can edit a feed in a dialog
 
-The system SHALL provide an edit dialog for a feed, opened from that feed's menu in the sidebar and from the actions menu of any entry row whose entry came from that feed, containing a folder assignment control that moves the feed between folders or to uncategorized, a custom title input, a minimum-interval control, and read-only status information (feed URL, last fetched time, last fetch error). A custom title SHALL persist across refreshes — subsequent fetches SHALL NOT overwrite it — and clearing the custom title SHALL revert the displayed title to the feed-provided one. Removal SHALL NOT be part of the dialog.
+The system SHALL provide an edit dialog for a feed, opened from that feed's menu
+in the sidebar and from the actions menu of any entry row whose entry came from
+that feed, containing a folder assignment control that moves the feed between
+folders or to uncategorized, a custom title input, a minimum-interval control, a
+per-fetch entry-limit control, a pause-fetching switch, and read-only status
+information (feed URL, last fetched time, last fetch error). A custom title SHALL
+persist across refreshes — subsequent fetches SHALL NOT overwrite it — and
+clearing the custom title SHALL revert the displayed title to the feed-provided
+one. Removal SHALL NOT be part of the dialog.
 
-The minimum-interval control SHALL take a whole number greater than zero and a unit chosen from a fixed set — minutes, hours, days, weeks, months, years — and SHALL open showing the value the feed currently carries. A subscription that has not been given one SHALL carry one hour. A minute SHALL be the shortest expressible interval, so one minute is accepted and anything shorter is refused. A month SHALL count as thirty days and a year as three hundred and sixty-five days. Saving the dialog with the interval unchanged SHALL leave it as it was, and the control SHALL NOT offer a value the application cannot represent.
+The minimum-interval control SHALL take a whole number greater than zero and a
+unit chosen from a fixed set — minutes, hours, days, weeks, months, years — and
+SHALL open showing the value the feed currently carries. A subscription that has
+not been given one SHALL carry one hour. A minute SHALL be the shortest
+expressible interval, so one minute is accepted and anything shorter is refused.
+A month SHALL count as thirty days and a year as three hundred and sixty-five
+days. Saving the dialog with the interval unchanged SHALL leave it as it was, and
+the control SHALL NOT offer a value the application cannot represent.
 
-The dialog holds fields the reader fills in, so clicking the overlay SHALL NOT close it — in particular a text-selection drag that starts in a field and is released outside the dialog, which reports its click on the overlay, SHALL leave the dialog and its draft in place. Escape and the dialog's own Cancel control remain the ways to dismiss it.
+The per-fetch entry-limit control SHALL accept either an empty value, meaning no
+limit, or a whole number of one or more entries. A subscription that has not been
+given a limit SHALL carry none. Saving a value that is not a whole number of one
+or more SHALL report the problem and leave the stored limit unchanged. The pause
+switch SHALL open reflecting whether fetching is currently paused, and the status
+information's next-fetch line SHALL say the feed is paused while the switch is
+on.
+
+The dialog holds fields the reader fills in, so clicking the overlay SHALL NOT
+close it — in particular a text-selection drag that starts in a field and is
+released outside the dialog, which reports its click on the overlay, SHALL leave
+the dialog and its draft in place. Escape and the dialog's own Cancel control
+remain the ways to dismiss it.
+
+#### Scenario: Pausing from the dialog
+
+- **WHEN** the user turns on the pause switch in a feed's edit dialog and saves
+- **THEN** the feed is paused, its row shows the paused indicator, and it takes part in no fetch until resumed
+
+#### Scenario: Setting a per-fetch entry limit
+
+- **WHEN** the user enters a limit of twenty entries in the edit dialog and saves, then reopens it
+- **THEN** the control shows twenty and the limit is stored on the feed
+
+#### Scenario: Clearing the entry limit
+
+- **WHEN** the user empties a previously set entry limit and saves
+- **THEN** the feed returns to taking every entry its fetches offer
+
+#### Scenario: An unrepresentable entry limit is refused
+
+- **WHEN** the user enters zero, a fraction, or a negative number as the entry limit and saves
+- **THEN** the dialog reports the problem and the stored limit is unchanged
 
 #### Scenario: Assigning a folder from the dialog
 
@@ -624,8 +686,6 @@ The system SHALL attempt to discover an icon URL for each feed when it is fetche
 - **WHEN** a feed has no icon URL stored
 - **THEN** its row, list label, and reading-pane meta line show a letter avatar derived from the feed title
 
-## ADDED Requirements
-
 ### Requirement: Stored entries carry an author name and an author avatar URL
 
 For each entry it stores, the system SHALL persist the entry's author as a
@@ -684,3 +744,34 @@ NOT be carried in the sync document.
 - **WHEN** the application opens a database whose entries predate the author
   fields
 - **THEN** those entries carry no author until their feed is fetched again
+
+### Requirement: A feed keeps only its configured number of entries per fetch
+
+Every subscription SHALL carry an optional per-fetch entry limit, absent by
+default, meaning no limit. When a limit of N is set, every fetch of that
+subscription — including the collection that creates it and every later refresh —
+SHALL store only the first N entries of the feed's own entry list and discard
+the remaining entries before they are written. The limit SHALL NOT delete entries
+already stored when it is set or narrowed. Clearing the limit SHALL restore
+storing every entry a later fetch offers, and widening it SHALL admit the
+previously discarded entries on that fetch.
+
+#### Scenario: A large fetch is trimmed to the limit
+
+- **WHEN** a feed configured with a limit of 20 offers 200 entries in one fetch
+- **THEN** only its first 20 entries are stored and the other 180 are not
+
+#### Scenario: The limit does not delete stored entries
+
+- **WHEN** a feed holding 50 stored entries has its limit narrowed to 10 and is refreshed
+- **THEN** the 50 stored entries remain and new entries beyond the first 10 of the fetch are not stored
+
+#### Scenario: No limit stores every entry
+
+- **WHEN** a feed has no limit set and offers 200 entries
+- **THEN** all 200 entries are stored
+
+#### Scenario: Widening the limit admits the earlier entries
+
+- **WHEN** a feed with a limit of 10 stored its first 10 entries and the limit is raised to 20 before the next fetch
+- **THEN** the next fetch stores the entries from 11 through 20 as well

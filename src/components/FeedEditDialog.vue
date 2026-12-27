@@ -3,6 +3,8 @@ import { onBeforeUnmount, onMounted, ref, watch, computed } from "vue";
 import {
   moveFeedToFolder,
   setFeedIcon,
+  setFeedMaxEntries,
+  setFeedPaused,
   setFeedTitle,
   setFeedInterval,
   type Feed,
@@ -33,6 +35,8 @@ const title = ref("");
 const iconUrl = ref("");
 const intervalValue = ref("1");
 const intervalUnit = ref<IntervalUnit>("hour");
+const paused = ref(false);
+const maxEntries = ref("");
 const error = ref<string | null>(null);
 const saving = ref(false);
 
@@ -46,6 +50,11 @@ watch(
     const shown = fromMinutes(feed.min_interval_minutes);
     intervalValue.value = String(shown.value);
     intervalUnit.value = shown.unit;
+    paused.value = feed.is_paused;
+    maxEntries.value =
+      feed.max_entries_per_fetch === null
+        ? ""
+        : String(feed.max_entries_per_fetch);
     error.value = null;
   },
   { immediate: true },
@@ -77,6 +86,19 @@ async function save() {
     error.value = "The shortest interval is one minute.";
     return;
   }
+  // Empty means no cap. Anything else must be a whole number of one or more:
+  // a cap of zero would store nothing, and a fraction names no entry count.
+  const rawMax = String(maxEntries.value).trim();
+  let newMax: number | null = null;
+  if (rawMax !== "") {
+    const cap = Number(rawMax);
+    if (!Number.isInteger(cap) || cap < 1) {
+      error.value =
+        "Max entries must be a whole number of one or more, or empty for no limit.";
+      return;
+    }
+    newMax = cap;
+  }
   saving.value = true;
   error.value = null;
   try {
@@ -92,6 +114,12 @@ async function save() {
     }
     if (minutes !== props.feed.min_interval_minutes) {
       await setFeedInterval(props.feed.id, minutes);
+    }
+    if (newMax !== props.feed.max_entries_per_fetch) {
+      await setFeedMaxEntries(props.feed.id, newMax);
+    }
+    if (paused.value !== props.feed.is_paused) {
+      await setFeedPaused(props.feed.id, paused.value);
     }
     const newIconUrl = iconUrl.value.trim();
     if (newIconUrl !== (props.feed.icon_url ?? "")) {
@@ -185,13 +213,34 @@ onBeforeUnmount(() => {
           </span>
         </label>
 
+        <label class="field">
+          <span class="field-label">Max entries per fetch</span>
+          <input
+            v-model="maxEntries"
+            class="max-entries-input"
+            type="number"
+            min="1"
+            step="1"
+            placeholder="No limit"
+            aria-label="Max entries per fetch"
+          />
+          <span class="field-hint">Empty keeps every entry the feed offers.</span>
+        </label>
+
+        <label class="toggle-field">
+          <input v-model="paused" class="paused-switch" type="checkbox" />
+          <span>Pause fetching</span>
+        </label>
+
         <dl class="status">
           <dt>URL</dt>
           <dd :title="feed.url">{{ feed.url }}</dd>
           <dt>Last fetched</dt>
           <dd>{{ feed.last_fetched_at ?? "never" }}</dd>
           <dt>Next fetch</dt>
-          <dd class="next-fetch">{{ nextFetch ?? "due when checked" }}</dd>
+          <dd class="next-fetch">
+            {{ paused ? "paused" : (nextFetch ?? "due when checked") }}
+          </dd>
           <dt>Last error</dt>
           <dd>{{ feed.last_error ?? "—" }}</dd>
         </dl>
@@ -268,6 +317,17 @@ onBeforeUnmount(() => {
 .interval-unit {
   flex: 1;
   min-width: 0;
+}
+.field-hint {
+  font-size: 0.7rem;
+  color: #777;
+}
+.toggle-field {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.85rem;
+  cursor: pointer;
 }
 .status {
   display: grid;

@@ -94,6 +94,16 @@ const COLUMN_MIGRATIONS: &[&str] = &[
     // again.
     "ALTER TABLE entries ADD COLUMN author TEXT",
     "ALTER TABLE entries ADD COLUMN author_avatar_url TEXT",
+    // Whether the subscription is paused. A paused feed takes part in no
+    // fetch, and its edit carries its own counter so the choice travels in the
+    // sync document like the interval does.
+    "ALTER TABLE feeds ADD COLUMN is_paused INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE feeds ADD COLUMN is_paused_ctr INTEGER NOT NULL DEFAULT 0",
+    // How many entries one fetch of this feed may take, from the front of the
+    // feed's own entry list. NULL means no limit, which is what every feed
+    // starts with.
+    "ALTER TABLE feeds ADD COLUMN max_entries_per_fetch INTEGER",
+    "ALTER TABLE feeds ADD COLUMN max_entries_per_fetch_ctr INTEGER NOT NULL DEFAULT 0",
 ];
 
 /// The interval a subscription is given when nobody has chosen one.
@@ -1461,6 +1471,11 @@ pub struct FeedDto {
     pub min_interval_minutes: i64,
     /// Discovered icon URL, or the user-set override. NULL means none known.
     pub icon_url: Option<String>,
+    /// True while the subscription is paused: it takes part in no fetch.
+    pub is_paused: bool,
+    /// The most entries one fetch may take from the front of the feed, or
+    /// None for no limit.
+    pub max_entries_per_fetch: Option<i64>,
     pub unread_count: i64,
 }
 
@@ -1730,7 +1745,7 @@ pub fn list_feeds(conn: &Connection) -> Result<Vec<FeedDto>, rusqlite::Error> {
     let mut stmt = conn.prepare(
         "SELECT f.id, f.url, COALESCE(f.custom_title, f.title), f.site_url, f.last_fetched_at, f.last_error, f.folder_id,
                 (SELECT COUNT(*) FROM entries e WHERE e.feed_id = f.id AND e.is_read = 0),
-                f.min_interval_minutes, f.icon_url
+                f.min_interval_minutes, f.icon_url, f.is_paused, f.max_entries_per_fetch
          FROM feeds f ORDER BY COALESCE(f.custom_title, f.title) COLLATE NOCASE",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -1744,6 +1759,8 @@ pub fn list_feeds(conn: &Connection) -> Result<Vec<FeedDto>, rusqlite::Error> {
             folder_id: r.get(6)?,
             min_interval_minutes: r.get(8)?,
             icon_url: r.get(9)?,
+            is_paused: r.get::<_, i64>(10)? != 0,
+            max_entries_per_fetch: r.get(11)?,
             unread_count: r.get(7)?,
         })
     })?;
@@ -2284,7 +2301,7 @@ pub fn get_feed(conn: &Connection, feed_id: i64) -> Result<Option<FeedDto>, rusq
     conn.query_row(
         "SELECT f.id, f.url, COALESCE(f.custom_title, f.title), f.site_url, f.last_fetched_at, f.last_error, f.folder_id,
                 (SELECT COUNT(*) FROM entries e WHERE e.feed_id = f.id AND e.is_read = 0),
-                f.min_interval_minutes, f.icon_url
+                f.min_interval_minutes, f.icon_url, f.is_paused, f.max_entries_per_fetch
          FROM feeds f WHERE f.id = ?1",
         params![feed_id],
         |r| {
@@ -2298,6 +2315,8 @@ pub fn get_feed(conn: &Connection, feed_id: i64) -> Result<Option<FeedDto>, rusq
                 folder_id: r.get(6)?,
                 min_interval_minutes: r.get(8)?,
                 icon_url: r.get(9)?,
+                is_paused: r.get::<_, i64>(10)? != 0,
+                max_entries_per_fetch: r.get(11)?,
                 unread_count: r.get(7)?,
             })
         },
@@ -2385,6 +2404,63 @@ pub fn set_feed_interval(conn: &Connection, feed_id: i64, minutes: i64) -> Resul
         return Err(format!("feed {feed_id} not found"));
     }
     Ok(())
+}
+
+/// Pause or resume a feed. A paused feed is left out of every refresh scope.
+/// The choice is shared state, so the edit takes a counter.
+pub fn set_feed_paused(conn: &Connection, feed_id: i64, paused: bool) -> Result<(), String> {
+    let ctr = next_counter(conn).map_err(|e| e.to_string())?;
+    let n = conn
+        .execute(
+            "UPDATE feeds SET is_paused = ?1, is_paused_ctr = ?3 WHERE id = ?2",
+            params![paused as i64, feed_id, ctr],
+        )
+        .map_err(|e| e.to_string())?;
+    if n == 0 {
+        return Err(format!("feed {feed_id} not found"));
+    }
+    Ok(())
+}
+
+/// Set how many entries one fetch of a feed may take, or clear the cap with
+/// None. A cap of zero or less is refused rather than silently stored. The
+/// choice is shared state, so the edit takes a counter.
+pub fn set_feed_max_entries(
+    conn: &Connection,
+    feed_id: i64,
+    max_entries: Option<i64>,
+) -> Result<(), String> {
+    if let Some(n) = max_entries {
+        if n < 1 {
+            return Err(format!(
+                "a cap of {n} entries is not allowed; use at least one entry, or clear the cap"
+            ));
+        }
+    }
+    let ctr = next_counter(conn).map_err(|e| e.to_string())?;
+    let n = conn
+        .execute(
+            "UPDATE feeds SET max_entries_per_fetch = ?1, max_entries_per_fetch_ctr = ?3 WHERE id = ?2",
+            params![max_entries, feed_id, ctr],
+        )
+        .map_err(|e| e.to_string())?;
+    if n == 0 {
+        return Err(format!("feed {feed_id} not found"));
+    }
+    Ok(())
+}
+
+/// The entry cap a feed currently carries, normalized: a non-positive value
+/// (only possible from a hand-edited or older document) means no limit.
+pub fn feed_max_entries(conn: &Connection, feed_id: i64) -> Result<Option<i64>, rusqlite::Error> {
+    let raw: Option<Option<i64>> = conn
+        .query_row(
+            "SELECT max_entries_per_fetch FROM feeds WHERE id = ?1",
+            params![feed_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(raw.flatten().filter(|n| *n >= 1))
 }
 
 /// Create a folder. The name MUST be non-empty.
@@ -4795,6 +4871,92 @@ mod tests {
         assert_eq!(get_feed(&conn, feed).unwrap().unwrap().min_interval_minutes, 30);
 
         assert!(set_feed_interval(&conn, 999, 60).is_err(), "unknown feed rejected");
+    }
+
+    #[test]
+    fn a_new_feed_is_unpaused_and_uncapped_and_an_old_row_takes_those_defaults() {
+        let conn = open_memory().unwrap();
+        let feed = insert_feed(&conn, "a");
+        let dto = get_feed(&conn, feed).unwrap().unwrap();
+        assert!(!dto.is_paused, "a new subscription participates in fetching");
+        assert_eq!(dto.max_entries_per_fetch, None, "no cap by default");
+
+        // A row stored before the columns existed takes the same defaults via
+        // the column definitions, not a backfill.
+        let old = Connection::open_in_memory().unwrap();
+        old.execute_batch(
+            "CREATE TABLE feeds (id INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE,
+                                 title TEXT NOT NULL, site_url TEXT,
+                                 last_fetched_at TEXT, last_error TEXT);
+             INSERT INTO feeds (url, title) VALUES ('https://a.example/feed', 'A');",
+        )
+        .unwrap();
+        init_schema(&old).unwrap();
+        let (paused, paused_ctr, cap, cap_ctr): (i64, i64, Option<i64>, i64) = old
+            .query_row(
+                "SELECT is_paused, is_paused_ctr, max_entries_per_fetch, max_entries_per_fetch_ctr FROM feeds",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!((paused, paused_ctr, cap, cap_ctr), (0, 0, None, 0));
+    }
+
+    #[test]
+    fn pausing_and_capping_a_feed_stamp_their_own_counters() {
+        let conn = open_memory().unwrap();
+        let feed = insert_feed(&conn, "a");
+
+        set_feed_paused(&conn, feed, true).unwrap();
+        let paused = get_feed(&conn, feed).unwrap().unwrap();
+        assert!(paused.is_paused);
+        let paused_ctr: i64 = conn
+            .query_row("SELECT is_paused_ctr FROM feeds", [], |r| r.get(0))
+            .unwrap();
+        assert!(paused_ctr > 0, "the choice is ordered for sync");
+        assert_eq!(
+            paused.max_entries_per_fetch, None,
+            "pausing leaves the cap alone"
+        );
+
+        set_feed_paused(&conn, feed, false).unwrap();
+        assert!(!get_feed(&conn, feed).unwrap().unwrap().is_paused);
+        let cleared_ctr: i64 = conn
+            .query_row("SELECT is_paused_ctr FROM feeds", [], |r| r.get(0))
+            .unwrap();
+        assert!(cleared_ctr > paused_ctr, "resuming outranks the pause edit");
+
+        set_feed_max_entries(&conn, feed, Some(20)).unwrap();
+        assert_eq!(
+            get_feed(&conn, feed).unwrap().unwrap().max_entries_per_fetch,
+            Some(20)
+        );
+        let cap_ctr: i64 = conn
+            .query_row("SELECT max_entries_per_fetch_ctr FROM feeds", [], |r| r.get(0))
+            .unwrap();
+        assert!(cap_ctr > 0, "the cap is ordered for sync");
+
+        set_feed_max_entries(&conn, feed, None).unwrap();
+        assert_eq!(
+            get_feed(&conn, feed).unwrap().unwrap().max_entries_per_fetch,
+            None,
+            "clearing the cap means no limit"
+        );
+        let cleared_cap_ctr: i64 = conn
+            .query_row("SELECT max_entries_per_fetch_ctr FROM feeds", [], |r| r.get(0))
+            .unwrap();
+        assert!(cleared_cap_ctr > cap_ctr, "clearing outranks setting");
+
+        // Refused values leave the stored cap unchanged.
+        set_feed_max_entries(&conn, feed, Some(5)).unwrap();
+        assert!(set_feed_max_entries(&conn, feed, Some(0)).is_err());
+        assert!(set_feed_max_entries(&conn, feed, Some(-3)).is_err());
+        assert_eq!(
+            get_feed(&conn, feed).unwrap().unwrap().max_entries_per_fetch,
+            Some(5)
+        );
+        assert!(set_feed_paused(&conn, 999, true).is_err(), "unknown feed rejected");
+        assert!(set_feed_max_entries(&conn, 999, Some(5)).is_err());
     }
 
     #[test]

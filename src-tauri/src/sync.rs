@@ -60,6 +60,18 @@ pub struct FeedRecord {
     pub icon_url: Option<String>,
     #[serde(default)]
     pub icon_ctr: i64,
+    /// Whether fetching this feed is paused. Absent in documents written before
+    /// the field existed; the counter orders the choice like the interval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_paused: Option<bool>,
+    #[serde(default)]
+    pub is_paused_ctr: i64,
+    /// The most entries one fetch may take from the front of the feed, or
+    /// absent/None for no limit. Absent in older documents, which had no cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_entries_per_fetch: Option<i64>,
+    #[serde(default)]
+    pub max_entries_per_fetch_ctr: i64,
     pub sync_ctr: i64,
 }
 
@@ -189,12 +201,24 @@ pub fn merge(a: &Document, b: &Document) -> Document {
                     (current.min_interval_minutes, current.min_interval_ctr),
                     (record.min_interval_minutes, record.min_interval_ctr),
                 );
+                let (paused, paused_ctr) = db::pick_field(
+                    (current.is_paused, current.is_paused_ctr),
+                    (record.is_paused, record.is_paused_ctr),
+                );
+                let (max_entries, max_entries_ctr) = db::pick_field(
+                    (current.max_entries_per_fetch, current.max_entries_per_fetch_ctr),
+                    (record.max_entries_per_fetch, record.max_entries_per_fetch_ctr),
+                );
                 current.custom_title = title;
                 current.title_ctr = title_ctr;
                 current.folder = folder;
                 current.folder_ctr = folder_ctr;
                 current.min_interval_minutes = interval;
                 current.min_interval_ctr = interval_ctr;
+                current.is_paused = paused;
+                current.is_paused_ctr = paused_ctr;
+                current.max_entries_per_fetch = max_entries;
+                current.max_entries_per_fetch_ctr = max_entries_ctr;
                 current.sync_ctr = current.sync_ctr.max(record.sync_ctr);
             })
             .or_insert_with(|| record.clone());
@@ -323,7 +347,9 @@ pub fn project(conn: &Connection) -> Result<Document, String> {
             .prepare(
                 "SELECT f.url, f.custom_title, f.custom_title_ctr, fo.uuid, f.folder_ctr, f.sync_ctr,
                         f.min_interval_minutes, f.min_interval_ctr,
-                        f.icon_url, f.icon_ctr
+                        f.icon_url, f.icon_ctr,
+                        f.is_paused, f.is_paused_ctr,
+                        f.max_entries_per_fetch, f.max_entries_per_fetch_ctr
                  FROM feeds f LEFT JOIN folders fo ON fo.id = f.folder_id
                  ORDER BY f.url",
             )
@@ -341,6 +367,10 @@ pub fn project(conn: &Connection) -> Result<Document, String> {
                     min_interval_ctr: r.get(7)?,
                     icon_url: r.get(8)?,
                     icon_ctr: r.get(9)?,
+                    is_paused: Some(r.get::<_, i64>(10)? != 0),
+                    is_paused_ctr: r.get(11)?,
+                    max_entries_per_fetch: r.get(12)?,
+                    max_entries_per_fetch_ctr: r.get(13)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -427,7 +457,17 @@ fn highest_counter(document: &Document) -> i64 {
             document
                 .feeds
                 .iter()
-                .flat_map(|f| [f.title_ctr, f.folder_ctr, f.sync_ctr]),
+                .flat_map(|f| {
+                    [
+                        f.title_ctr,
+                        f.folder_ctr,
+                        f.min_interval_ctr,
+                        f.icon_ctr,
+                        f.is_paused_ctr,
+                        f.max_entries_per_fetch_ctr,
+                        f.sync_ctr,
+                    ]
+                }),
         )
         .chain(
             document
@@ -548,9 +588,13 @@ fn apply(conn: &Connection, document: &Document) -> Result<ImportSummary, String
             i64,
             Option<String>,
             i64,
+            i64,
+            i64,
         )> = tx
             .query_row(
-                "SELECT id, custom_title, custom_title_ctr, folder_ctr, min_interval_ctr, icon_url, icon_ctr FROM feeds WHERE url = ?1",
+                "SELECT id, custom_title, custom_title_ctr, folder_ctr, min_interval_ctr, icon_url, icon_ctr,
+                        is_paused_ctr, max_entries_per_fetch_ctr
+                 FROM feeds WHERE url = ?1",
                 params![feed.url],
                 |r| Ok((
                     r.get(0)?,
@@ -560,6 +604,8 @@ fn apply(conn: &Connection, document: &Document) -> Result<ImportSummary, String
                     r.get(4)?,
                     r.get(5)?,
                     r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
                 )),
             )
             .optional()
@@ -570,6 +616,8 @@ fn apply(conn: &Connection, document: &Document) -> Result<ImportSummary, String
         let interval = feed
             .min_interval_minutes
             .unwrap_or(db::DEFAULT_MIN_INTERVAL_MINUTES);
+        let paused = feed.is_paused.unwrap_or(false);
+        let max_entries = feed.max_entries_per_fetch.filter(|n| *n >= 1);
         match existing {
             None => {
                 // The feed-provided title is unknown until this installation
@@ -578,8 +626,9 @@ fn apply(conn: &Connection, document: &Document) -> Result<ImportSummary, String
                 tx.execute(
                     "INSERT INTO feeds
                        (url, title, custom_title, custom_title_ctr, folder_id, folder_ctr, sync_ctr,
-                        min_interval_minutes, min_interval_ctr, icon_url, icon_ctr)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                        min_interval_minutes, min_interval_ctr, icon_url, icon_ctr,
+                        is_paused, is_paused_ctr, max_entries_per_fetch, max_entries_per_fetch_ctr)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                     params![
                         feed.url,
                         title,
@@ -591,13 +640,17 @@ fn apply(conn: &Connection, document: &Document) -> Result<ImportSummary, String
                         interval,
                         feed.min_interval_ctr,
                         feed.icon_url,
-                        feed.icon_ctr
+                        feed.icon_ctr,
+                        paused as i64,
+                        feed.is_paused_ctr,
+                        max_entries,
+                        feed.max_entries_per_fetch_ctr
                     ],
                 )
                 .map_err(|e| e.to_string())?;
                 summary.feeds_added += 1;
             }
-            Some((id, _custom_title, title_ctr, folder_ctr, interval_ctr, _existing_icon_url, existing_icon_ctr)) => {
+            Some((id, _custom_title, title_ctr, folder_ctr, interval_ctr, _existing_icon_url, existing_icon_ctr, paused_ctr, max_entries_ctr)) => {
                 let mut changed = false;
                 if feed.title_ctr > title_ctr {
                     tx.execute(
@@ -629,6 +682,22 @@ fn apply(conn: &Connection, document: &Document) -> Result<ImportSummary, String
                     tx.execute(
                         "UPDATE feeds SET icon_url = ?1, icon_ctr = ?2 WHERE id = ?3",
                         params![feed.icon_url, feed.icon_ctr, id],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    changed = true;
+                }
+                if feed.is_paused_ctr > paused_ctr {
+                    tx.execute(
+                        "UPDATE feeds SET is_paused = ?1, is_paused_ctr = ?2 WHERE id = ?3",
+                        params![paused as i64, feed.is_paused_ctr, id],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    changed = true;
+                }
+                if feed.max_entries_per_fetch_ctr > max_entries_ctr {
+                    tx.execute(
+                        "UPDATE feeds SET max_entries_per_fetch = ?1, max_entries_per_fetch_ctr = ?2 WHERE id = ?3",
+                        params![max_entries, feed.max_entries_per_fetch_ctr, id],
                     )
                     .map_err(|e| e.to_string())?;
                     changed = true;
@@ -1385,6 +1454,18 @@ mod tests {
                 min_interval_ctr: rng.below(4) as i64,
                 icon_url: None,
                 icon_ctr: 0,
+                is_paused: if rng.below(2) == 0 {
+                    Some(rng.below(2) == 0)
+                } else {
+                    None
+                },
+                is_paused_ctr: rng.below(4) as i64,
+                max_entries_per_fetch: if rng.below(2) == 0 {
+                    Some(1 + rng.below(50) as i64)
+                } else {
+                    None
+                },
+                max_entries_per_fetch_ctr: rng.below(4) as i64,
                 sync_ctr: rng.below(3) as i64,
             })
             .collect();
@@ -1739,6 +1820,60 @@ mod tests {
         assert_eq!(interval("https://c.example/feed"), 525600);
     }
 
+    /// Pausing and the per-fetch cap are shared state with their own ordering
+    /// counters, exactly like the interval. An older document lacks both and
+    /// imports as "not paused, no limit".
+    #[test]
+    fn pause_and_entry_cap_travel_and_an_older_document_defaults_them() {
+        let conn = db::open_memory().unwrap();
+        let feed = db::insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
+        db::set_feed_paused(&conn, feed, true).unwrap();
+        db::set_feed_max_entries(&conn, feed, Some(25)).unwrap();
+
+        let document = project(&conn).unwrap();
+        assert_eq!(document.feeds[0].is_paused, Some(true));
+        assert!(document.feeds[0].is_paused_ctr > 0);
+        assert_eq!(document.feeds[0].max_entries_per_fetch, Some(25));
+        assert!(document.feeds[0].max_entries_per_fetch_ctr > 0);
+
+        let other = db::open_memory().unwrap();
+        let summary = import(&other, &render(&document).unwrap()).unwrap();
+        assert_eq!(summary.feeds_added, 1);
+        let imported = db::list_feeds(&other).unwrap();
+        assert!(imported[0].is_paused);
+        assert_eq!(imported[0].max_entries_per_fetch, Some(25));
+
+        // An older document has neither field.
+        import(
+            &other,
+            r#"{"doc_version":1,"read_horizon_day":"2000-01-01","feeds":[
+                 {"url":"https://b.example/feed","sync_ctr":3}]}"#,
+        )
+        .unwrap();
+        let b = db::list_feeds(&other)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.url == "https://b.example/feed")
+            .unwrap();
+        assert!(!b.is_paused, "no pause field means not paused");
+        assert_eq!(b.max_entries_per_fetch, None, "no cap field means no limit");
+
+        // Clearing the cap wins over an earlier set value in either merge order.
+        let earlier = parse(
+            r#"{"doc_version":1,"read_horizon_day":"2000-01-01","feeds":[{
+                "url":"https://a.example/feed","sync_ctr":1,
+                "max_entries_per_fetch":25,"max_entries_per_fetch_ctr":2}]}"#,
+        );
+        let cleared = parse(
+            r#"{"doc_version":1,"read_horizon_day":"2000-01-01","feeds":[{
+                "url":"https://a.example/feed","sync_ctr":1,"max_entries_per_fetch_ctr":5}]}"#,
+        );
+        for merged in [merge(&earlier, &cleared), merge(&cleared, &earlier)] {
+            assert_eq!(merged.feeds[0].max_entries_per_fetch, None);
+            assert_eq!(merged.feeds[0].max_entries_per_fetch_ctr, 5);
+        }
+    }
+
     #[test]
     fn the_later_interval_edit_wins_whichever_way_the_merge_runs() {
         let record = |minutes: i64, ctr: i64| {
@@ -1775,6 +1910,10 @@ mod tests {
                 min_interval_ctr: 0,
                 icon_url: None,
                 icon_ctr: 0,
+                is_paused: None,
+                is_paused_ctr: 0,
+                max_entries_per_fetch: None,
+                max_entries_per_fetch_ctr: 0,
                 sync_ctr: 1,
             }],
             marks: vec![MarkRecord {
@@ -2813,6 +2952,10 @@ mod tests {
                 min_interval_ctr: 0,
                 icon_url: None,
                 icon_ctr: 0,
+                is_paused: None,
+                is_paused_ctr: 0,
+                max_entries_per_fetch: None,
+                max_entries_per_fetch_ctr: 0,
                 sync_ctr: 1,
             }],
             marks: vec![MarkRecord {
