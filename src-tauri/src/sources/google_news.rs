@@ -64,7 +64,7 @@ const FALLBACK_TITLE: &str = "Google News";
 /// The icon every Google News subscription carries unless the reader sets one.
 /// Google's own branding favicon; one constant for all routes so a
 /// subscription looks the same whichever variant it collects.
-const ICON_URL: &str = "https://ssl.gstatic.com/news-static/img/favicon.ico";
+const ICON_URL: &str = "https://lh3.googleusercontent.com/-DR60l-K8vnyi99NZovm9HlXyZwQ85GMDxiwJWzoasZYCUrPuUM_P_4Rb7ei03j-0nRs0c4F=w48";
 
 /// The edition an offer is written for: US English, matching the addresses
 /// Google's own pages hand out most often.
@@ -869,7 +869,7 @@ mod tests {
         // One icon constant for the source: the reader never types one in.
         assert_eq!(
             ICON_URL,
-            "https://ssl.gstatic.com/news-static/img/favicon.ico"
+            "https://lh3.googleusercontent.com/-DR60l-K8vnyi99NZovm9HlXyZwQ85GMDxiwJWzoasZYCUrPuUM_P_4Rb7ei03j-0nRs0c4F=w48"
         );
         let page = topic_page();
         let topic = topic_feed(&page, &topic_address(), page.len()).unwrap();
