@@ -1867,18 +1867,18 @@ pub fn translation_enabled(conn: &Connection) -> Result<bool, rusqlite::Error> {
         .unwrap_or(false))
 }
 
-/// An entry the translation queue has not finished with: never translated, or
+/// An entry the translation queue still has work for: never translated, or
 /// holding a translation of title/excerpt text that has since changed — and
 /// still worth showing, because it is unread, starred, or listed under today.
+///
+/// Also the shape of a row that holds a translation outright (see
+/// [`translated_entries`]): the queue decides what to do with the text, so
+/// the stored translation itself is never read back here.
 #[derive(Debug, Clone)]
 pub struct TranslationCandidate {
     pub id: i64,
     pub title: String,
     pub excerpt: String,
-    /// The stored translation, when one exists; its presence against a
-    /// changed source is what makes this row a retranslation rather than a
-    /// first translation.
-    pub title_zh: Option<String>,
 }
 
 /// The calendar day a row is listed under, in the reader's own time: the
@@ -1926,7 +1926,7 @@ pub fn translation_candidates(
     }
     let placeholders = vec!["?"; ids.len()].join(", ");
     let mut stmt = conn.prepare(&format!(
-        "SELECT id, title, COALESCE(excerpt, ''), title_zh
+        "SELECT id, title, COALESCE(excerpt, '')
          FROM entries
          WHERE id IN ({placeholders})
            AND (title_zh IS NULL
@@ -1944,7 +1944,6 @@ pub fn translation_candidates(
             id: r.get(0)?,
             title: r.get(1)?,
             excerpt: r.get(2)?,
-            title_zh: r.get(3)?,
         })
     })?;
     rows.collect()
@@ -1969,7 +1968,7 @@ pub fn translated_entries(
     }
     let placeholders = vec!["?"; ids.len()].join(", ");
     let mut stmt = conn.prepare(&format!(
-        "SELECT id, title, COALESCE(excerpt, ''), title_zh
+        "SELECT id, title, COALESCE(excerpt, '')
          FROM entries
          WHERE id IN ({placeholders})
            AND title_zh IS NOT NULL
@@ -1981,7 +1980,6 @@ pub fn translated_entries(
             id: r.get(0)?,
             title: r.get(1)?,
             excerpt: r.get(2)?,
-            title_zh: r.get(3)?,
         })
     })?;
     rows.collect()
@@ -2976,12 +2974,20 @@ mod tests {
         );
         assert_eq!(candidates[0].title, "Six");
         assert_eq!(candidates[1].title, "Five (new)");
+        let stored = |guid: &str| -> Option<String> {
+            conn.query_row(
+                "SELECT title_zh FROM entries WHERE feed_id = ?1 AND guid = ?2",
+                params![feed, guid],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
         assert_eq!(
-            candidates[1].title_zh.as_deref(),
+            stored("g5").as_deref(),
             Some("五"),
-            "the stale translation travels with the row so it can be replaced"
+            "the changed source is selected over the translation the row still holds"
         );
-        assert_eq!(candidates[3].title_zh, None);
+        assert_eq!(stored("g1"), None, "and a first translation has none to replace");
 
         // Only the ids the list has loaded are considered — the library
         // holding more entries than the loaded window costs nothing.
