@@ -1528,7 +1528,7 @@ not be read, rather than being recorded as a topic that lists nothing.
 The subscription's title SHALL be the name Google states for the variant it
 collected, falling back to `Google News` when Google states none. Every
 subscription of this source SHALL carry
-`https://www.gstatic.com/images/branding/searchlogo/ico/favicon.ico` as its
+`https://ssl.gstatic.com/news-static/img/favicon.ico` as its
 icon, whichever variant it collects.
 
 #### Scenario: Adding a topic
@@ -1543,7 +1543,7 @@ icon, whichever variant it collects.
 - **WHEN** the reader subscribes to any Google News variant without naming an
   icon
 - **THEN** the subscription carries
-  `https://www.gstatic.com/images/branding/searchlogo/ico/favicon.ico` as its
+  `https://ssl.gstatic.com/news-static/img/favicon.ico` as its
   icon, and the reader does not have to type one
 
 #### Scenario: Adding a search
