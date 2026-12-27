@@ -285,6 +285,38 @@ describe("the translation cycle", () => {
     expect(listCalls()).toHaveLength(2); // one for the view change, none for the batch
   });
 
+  it("drops the translation block when a batch retires a translation", async () => {
+    // A stored translation over text that needs none — the provider copying a
+    // Chinese entry through unchanged. The batch reports the pair cleared;
+    // the row and the open article have to follow it back to the original.
+    const wrapper = await mountWith((b) => {
+      const row = b.entries.find((e) => e.id === 5)!;
+      row.title_zh = "条目五";
+      row.excerpt_zh = "摘要五";
+      b.translationWrites = [{ id: 5, title_zh: null, excerpt_zh: null }];
+    });
+
+    expect(wrapper.findAll(".entry-title").map((node) => node.text())).toEqual([
+      "Entry 5",
+      "Entry 4",
+      "Entry 2",
+      "Entry 1",
+    ]);
+    expect(wrapper.findAll(".entry-excerpt").map((node) => node.text())).toEqual([
+      "Body 5",
+      "Body 4",
+      "Body 2",
+      "Body 1",
+    ]);
+
+    const open = list(wrapper).props("entries")[0];
+    list(wrapper).vm.$emit("select", open);
+    await flush();
+    expect(wrapper.get(".pane-title-link").text()).toBe("Entry 5");
+    expect(wrapper.find(".content-translation").exists()).toBe(false);
+    expect(listCalls()).toHaveLength(1); // none for the batch
+  });
+
   it("catches up after a run only the schedule started", async () => {
     vi.useFakeTimers();
     try {

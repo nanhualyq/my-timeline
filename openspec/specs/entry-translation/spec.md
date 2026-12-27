@@ -59,6 +59,13 @@ entries at the top of the list are the ones translated first. Re-storing an
 entry without changing its title or excerpt SHALL NOT result in another
 provider request, however many times it is re-fetched.
 
+Whether a text is predominantly Chinese SHALL be decided on the characters that
+carry a language: Han characters against Han characters plus other letters.
+Digits, punctuation, currency symbols, mathematical signs and emoji SHALL carry
+no weight either way, so a Chinese title quoting a price is Chinese however many
+figures it holds. Kana or hangul anywhere in the text SHALL disqualify it as
+Chinese. A text with no letters at all SHALL NOT be treated as Chinese.
+
 #### Scenario: A repeated fetch costs nothing
 
 - **WHEN** an entry already translated is fetched again by a later refresh
@@ -69,6 +76,22 @@ provider request, however many times it is re-fetched.
 
 - **WHEN** an entry's title and excerpt are predominantly Chinese
 - **THEN** it is never sent for translation and lists with its original text
+
+#### Scenario: A Chinese entry dense in numerals is never sent
+
+- **WHEN** an entry's title and excerpt are Chinese but carry more digits,
+  currency symbols and punctuation than Han characters — a gold-price quote,
+  for instance
+- **THEN** the text is still Chinese, so it is never sent for translation and
+  lists with its original text only, with no repeated excerpt in the reading
+  pane
+
+#### Scenario: A Chinese entry naming Latin-script products is never sent
+
+- **WHEN** a Chinese entry mentions English proper nouns, product names or
+  repository paths alongside its Han text
+- **THEN** the Han characters are weighed against the other letters alone, so
+  the text stays Chinese and is never sent
 
 #### Scenario: A read entry waits until it is relevant again
 
@@ -170,6 +193,35 @@ unchanged beside any translation.
 
 - **WHEN** the reader disables translation after translations exist
 - **THEN** rows show the original title and excerpt again
+
+### Requirement: A stored translation over text that needs none is dropped
+
+Where a loaded row holds a stored translation and the entry's current title and
+excerpt are already Chinese, the system SHALL clear that translation and SHALL
+report the cleared row so the list and the reading pane show the original text
+again, without sending a provider request. This SHALL apply however the
+translation came to be stored — a source edited into Chinese, or a model that
+answered a Chinese entry by copying its text through unchanged.
+
+#### Scenario: A no-op translation is retired
+
+- **WHEN** a loaded row holds a stored translation of the very text it now
+  shows, and that text is Chinese
+- **THEN** the stored translation is cleared, the row is reported as changed so
+  the reading pane stops drawing the translation block, and no provider request
+  is made
+
+#### Scenario: The repeated excerpt disappears without a reload
+
+- **WHEN** the reader has a list loaded whose rows hold such translations
+- **THEN** a later batch reports those rows cleared, and the rows update in
+  place to their original text with the list not queried again
+
+#### Scenario: Rows outside the loaded list keep what they have
+
+- **WHEN** the library holds entries with such translations below the loaded
+  window
+- **THEN** no work is spent on them until they are loaded
 
 ### Requirement: The reading pane keeps the publisher's title and heads the article with the translation
 

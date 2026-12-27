@@ -1950,6 +1950,43 @@ pub fn translation_candidates(
     rows.collect()
 }
 
+/// The rows among `ids` that hold a stored translation, in the list's own
+/// order — the counterpart to [`translation_candidates`] for rows the candidate
+/// predicate counts as finished with.
+///
+/// A translation stored over text that never needed one — the provider copying
+/// an already-Chinese entry through unchanged — is invisible to the candidate
+/// query, because its fingerprint matches the source (`zh_src_title IS NOT
+/// title` is false). Whether that pairing should be retired is a language
+/// question the queue decides; this is the read that lets it ask.
+///
+pub fn translated_entries(
+    conn: &Connection,
+    ids: &[i64],
+) -> Result<Vec<TranslationCandidate>, rusqlite::Error> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = vec!["?"; ids.len()].join(", ");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, title, COALESCE(excerpt, ''), title_zh
+         FROM entries
+         WHERE id IN ({placeholders})
+           AND title_zh IS NOT NULL
+         ORDER BY {key} DESC, id DESC",
+        key = SORT_KEY,
+    ))?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(ids.iter()), |r| {
+        Ok(TranslationCandidate {
+            id: r.get(0)?,
+            title: r.get(1)?,
+            excerpt: r.get(2)?,
+            title_zh: r.get(3)?,
+        })
+    })?;
+    rows.collect()
+}
+
 /// One page of entries for a scope combined with a view (`"all"` or
 /// `"unread"`), newest first: at most `limit` rows strictly older than
 /// `after`, where `after: None` starts at the newest page.
@@ -3020,6 +3057,49 @@ mod tests {
             listed, queued,
             "the queue works the list in exactly the order the list shows it"
         );
+    }
+
+    #[test]
+    fn translated_entries_finds_stored_pairs_the_candidate_query_has_finished_with() {
+        let conn = open_memory().unwrap();
+        let feed =
+            insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
+        insert_entry(&conn, feed, "g1", "金价 3636.99", None, "<p>1</p>", None).unwrap();
+        insert_entry(&conn, feed, "g2", "Gold 3636.99", None, "<p>2</p>", None).unwrap();
+        let id_of = |guid: &str| -> i64 {
+            conn.query_row(
+                "SELECT id FROM entries WHERE feed_id = ?1 AND guid = ?2",
+                params![feed, guid],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        // g1 holds a copy-through translation of its own Chinese text: the
+        // fingerprint matches, so it is not a candidate — but it is still a
+        // stored translation, and retiring it is the queue's call.
+        store_translation(&conn, id_of("g1"), "金价 3636.99", "", "金价 3636.99", "").unwrap();
+        let all = vec![id_of("g1"), id_of("g2")];
+
+        let held: Vec<i64> = translated_entries(&conn, &all)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(held, vec![id_of("g1")], "only rows holding a translation");
+        assert!(
+            translation_candidates(&conn, &all)
+                .unwrap()
+                .iter()
+                .all(|c| c.id != id_of("g1")),
+            "and the candidate query has already finished with it, which is why
+             the retirement pass needs its own read"
+        );
+
+        assert!(
+            translated_entries(&conn, &[id_of("g2")]).unwrap().is_empty(),
+            "a loaded window that does not hold the row costs nothing"
+        );
+        assert!(translated_entries(&conn, &[]).unwrap().is_empty());
     }
 
     #[test]

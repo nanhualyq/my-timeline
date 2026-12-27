@@ -35,29 +35,48 @@ use std::sync::{Mutex, MutexGuard};
 /// a partial failure costs one fifth of the work.
 pub const BATCH_SIZE: usize = 5;
 
-/// The share of non-whitespace characters that must be Han characters for a
-/// text to count as already Chinese. Deliberately low: misjudging toward
-/// "send" costs one cheap call whose prompt copies Chinese text through
-/// unchanged, while misjudging toward "skip" leaves English on screen.
+/// The share of *letters* that must be Han characters for a text to count as
+/// already Chinese. Low because Chinese prose carries Latin names inside it —
+/// products, repositories, people — while English prose that quotes a Chinese
+/// phrase carries far fewer Han characters than it has letters.
 const CHINESE_RATIO_PERCENT: u32 = 30;
+
+/// A Han ideograph, in the blocks RSS text draws on: the unified ideographs,
+/// extension A, the compatibility ideographs and the supplementary-plane
+/// extensions with the compatibility supplement.
+fn is_han(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF | 0x20000..=0x2FA1F
+    )
+}
 
 /// Whether a text is already Chinese and therefore needs no translation.
 ///
+/// The ratio is over the characters that carry a language — Han against Han
+/// plus other letters — so figures, currency and math symbols and emoji count
+/// for neither side. That matters: a Chinese price quote (`金价 $3636.99/盎司
+/// (782.3 元/克)`) is mostly digits and punctuation, and a Chinese article
+/// naming `Birch and Swinnerton-Dyer` and `openai/math` carries a lot of Latin
+/// letters; counting those as evidence of English sent both to a provider whose
+/// prompt copies Chinese through unchanged, which stored a "translation"
+/// identical to the original.
+///
 /// Kana or hangul anywhere in the text means Japanese or Korean however many
 /// Han characters it shares with Chinese, so those scripts veto the Han count
-/// outright. An empty or symbol-only text is not Chinese: it gets sent, and
+/// outright. An empty or letterless text is not Chinese: it gets sent, and
 /// the worst case is a call whose result changes nothing.
 pub fn is_chinese(text: &str) -> bool {
     let (mut han, mut kana, mut hangul, mut other) = (0u32, 0u32, 0u32, 0u32);
     for ch in text.chars() {
-        if ch.is_whitespace() {
-            continue;
-        }
         match ch as u32 {
             0x3040..=0x30FF => kana += 1,
             0xAC00..=0xD7AF => hangul += 1,
-            0x4E00..=0x9FFF | 0x3400..=0x4DBF => han += 1,
-            _ => other += 1,
+            _ if is_han(ch) => han += 1,
+            _ if ch.is_alphabetic() => other += 1,
+            // Digits, punctuation, currency and math symbols, emoji: no
+            // language evidence, so neither side of the ratio counts them.
+            _ => {}
         }
     }
     if kana > 0 || hangul > 0 {
@@ -159,33 +178,45 @@ impl BatchOutcome {
 /// `ids` is the loaded list (plus the open entry); nothing outside it is ever
 /// selected, so `more` and every count derived from it describe that set alone.
 ///
-/// A stale translation whose source has become Chinese is cleared here rather
-/// than sent: the text itself now says it needs no translation, and clearing
-/// keeps the eligibility predicate — which reads the text, not a flag — the
-/// single source of truth.
+/// A stored translation over text that is already Chinese is cleared here
+/// rather than sent: the text itself says it needs no translation, and
+/// clearing keeps the eligibility predicate — which reads the text, not a flag
+/// — the single source of truth.
+///
+/// That pass reads every loaded row that holds a translation, not just the
+/// candidates, because the row it exists for is invisible to the candidate
+/// query: a model that answered a Chinese entry by copying it through stored a
+/// pair whose fingerprint matches the source, which is exactly what the
+/// candidate predicate treats as finished. Without this pass such a pair lives
+/// on for good, and the reading pane keeps drawing the translated excerpt and
+/// the grey original one on top of each other.
 fn select(
     conn: &Connection,
     flight: &Flight,
     ids: &[i64],
 ) -> Result<(Vec<TranslationCandidate>, Vec<WrittenTranslation>, bool), rusqlite::Error> {
+    let mut cleared = Vec::new();
+    for held in db::translated_entries(conn, ids)? {
+        if is_chinese(&format!("{} {}", held.title, held.excerpt)) {
+            db::clear_translation(conn, held.id)?;
+            cleared.push(WrittenTranslation {
+                id: held.id,
+                title_zh: None,
+                excerpt_zh: None,
+            });
+        }
+    }
+    let retired: HashSet<i64> = cleared.iter().map(|w| w.id).collect();
+
     let candidates = db::translation_candidates(conn, ids)?;
     let claimed = flight.lock();
     let mut selected = Vec::new();
-    let mut cleared = Vec::new();
     let mut more = false;
     for candidate in candidates {
-        if claimed.contains(&candidate.id) {
+        if claimed.contains(&candidate.id) || retired.contains(&candidate.id) {
             continue;
         }
         if is_chinese(&format!("{} {}", candidate.title, candidate.excerpt)) {
-            if candidate.title_zh.is_some() {
-                db::clear_translation(conn, candidate.id)?;
-                cleared.push(WrittenTranslation {
-                    id: candidate.id,
-                    title_zh: None,
-                    excerpt_zh: None,
-                });
-            }
             continue;
         }
         if selected.len() >= BATCH_SIZE {
@@ -617,6 +648,92 @@ mod tests {
         assert!(!is_chinese("한국어 제목"), "hangul vetoes too");
         assert!(!is_chinese("12345 !@#"), "symbol-only text is sent");
         assert!(!is_chinese(""), "empty is sent, not skipped");
+    }
+
+    #[tokio::test]
+    async fn chinese_text_dense_in_numerals_or_latin_names_still_reads_as_chinese() {
+        // Both shapes the reader's library actually produced, taken from the
+        // rows a provider was asked to translate and answered with the text
+        // itself. The denominator is letters alone, so the figures, currency
+        // symbols and punctuation no longer outvote the Han characters.
+        assert!(
+            is_chinese(
+                "金价 $3636.99/盎司 (782.3 元/克) \
+                 现货黄金 $3636.99/盎司，24332.55 元/盎司，782.3 元/克。"
+            ),
+            "a price quote in Chinese is Chinese however many digits it prints"
+        );
+        assert!(
+            is_chinese(
+                "Greg Brockman 转引 OpenAI math 仓库更新：给出完整 Birch and \
+                 Swinnerton-Dyer 猜想的证明 Greg Brockman 转引 @danintheory 的消息，\
+                 称 math 仓库于 2026 年 12 月 25 日做了更新，内容包括完整 Birch and \
+                 Swinnerton-Dyer 猜想的证明以及一些相关理论发展。详情见 GitHub \
+                 仓库 openai/math 的 history.md。 🔗 阅读原文 via AIHOT ·…"
+            ),
+            "Latin product names inside a Chinese entry do not make it English"
+        );
+        assert!(
+            !is_chinese(
+                "Gold jumped today as traders weighed 金价 3636.99 against a \
+                 stronger dollar and a hawkish Federal Reserve."
+            ),
+            "English prose quoting a Chinese phrase is still English"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stored_translation_over_chinese_text_is_retired_without_a_request() {
+        let flight = Flight::default();
+        let (conn, feed) = library();
+        let title = "金价 $3636.99/盎司 (782.3 元/克)";
+        let excerpt = "现货黄金 $3636.99/盎司，24332.55 元/盎司，782.3 元/克。";
+        let id = add_entry(&conn, feed, "g1", title, excerpt);
+        // What the old language test produced: the entry was sent, the model
+        // copied the Chinese through unchanged, and the pair was stored
+        // fingerprinted with the very text it duplicates.
+        {
+            let guard = conn.lock().unwrap();
+            db::store_translation(&guard, id, title, excerpt, title, excerpt).unwrap();
+        }
+        let (base, count, _) = provider(vec![(200, "[]".to_string())]);
+        enable_at(&conn, &base);
+
+        let outcome = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+
+        assert_eq!(
+            outcome.written,
+            vec![WrittenTranslation {
+                id,
+                title_zh: None,
+                excerpt_zh: None,
+            }],
+            "the retirement is reported so the display follows it back to the original"
+        );
+        assert_eq!(count.load(Ordering::SeqCst), 0, "retired, not re-sent");
+        assert_eq!(translation_of(&conn, id), (None, None));
+        assert!(!outcome.pending, "nothing is left waiting");
+    }
+
+    #[tokio::test]
+    async fn a_numerals_heavy_chinese_entry_is_never_sent() {
+        let flight = Flight::default();
+        let (conn, feed) = library();
+        add_entry(
+            &conn,
+            feed,
+            "g1",
+            "金价 $3636.99/盎司 (782.3 元/克)",
+            "现货黄金 $3636.99/盎司，24332.55 元/盎司，782.3 元/克。",
+        );
+        let (base, count, _) = provider(vec![(200, "[]".to_string())]);
+        enable_at(&conn, &base);
+
+        let written = translate_batch(conn.clone(), &flight, &loaded_ids(&conn)).await.unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(written.written.len(), 0);
+        assert_eq!(count.load(Ordering::SeqCst), 0, "not one request");
     }
 
     #[tokio::test]
