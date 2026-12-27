@@ -61,6 +61,11 @@ const PAYLOAD_PREFIX: &str = "jslog=\"95014; 5:";
 /// What the sidebar calls a subscription whose document states no title.
 const FALLBACK_TITLE: &str = "Google News";
 
+/// The icon every Google News subscription carries unless the reader sets one.
+/// Google's own branding favicon; one constant for all routes so a
+/// subscription looks the same whichever variant it collects.
+const ICON_URL: &str = "https://www.gstatic.com/images/branding/searchlogo/ico/favicon.ico";
+
 /// The edition an offer is written for: US English, matching the addresses
 /// Google's own pages hand out most often.
 const OFFER_HL: &str = "en-US";
@@ -429,7 +434,7 @@ fn topic_feed(html: &str, address: &Address, bytes: usize) -> Result<ParsedFeed,
     Ok(ParsedFeed {
         title,
         site_url: Some(format!("{SITE}/")),
-        icon_url: None,
+        icon_url: Some(ICON_URL.to_string()),
         entries,
     })
 }
@@ -486,7 +491,9 @@ fn rss_feed(bytes: &[u8]) -> Result<ParsedFeed, FetchError> {
     Ok(ParsedFeed {
         title,
         site_url: Some(format!("{SITE}/")),
-        icon_url: parsed.icon_url,
+        // One default icon for every variant; Google's RSS channel logo is not
+        // used so a subscription's icon does not depend on its route.
+        icon_url: Some(ICON_URL.to_string()),
         entries,
     })
 }
@@ -858,6 +865,23 @@ mod tests {
     }
 
     #[test]
+    fn every_variant_carries_the_default_icon() {
+        // One icon constant for the source: the reader never types one in.
+        assert_eq!(
+            ICON_URL,
+            "https://www.gstatic.com/images/branding/searchlogo/ico/favicon.ico"
+        );
+        let page = topic_page();
+        let topic = topic_feed(&page, &topic_address(), page.len()).unwrap();
+        assert_eq!(topic.icon_url.as_deref(), Some(ICON_URL));
+        let rss = rss_feed(
+            rss_document("Top stories - Google News", &rss_item("T", "A - B")).as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(rss.icon_url.as_deref(), Some(ICON_URL));
+    }
+
+    #[test]
     fn a_search_address_keeps_its_query_and_its_edition_in_the_canonical_form() {
         let canonical = canonical_of(&encoded_subscription(
             "https://news.google.com/search?q=openai+when:7d&hl=en-US&gl=US&ceid=US:en",
@@ -1091,6 +1115,7 @@ mod tests {
         );
         let feed = rss_feed(document.as_bytes()).expect("an RSS answer is readable");
         assert_eq!(feed.title, "Technology - Latest - Google News");
+        assert_eq!(feed.icon_url.as_deref(), Some(ICON_URL));
         assert_eq!(feed.entries.len(), 1);
         let entry = &feed.entries[0];
         assert_eq!(entry.guid, "TOKEN-A");
@@ -1149,6 +1174,7 @@ mod tests {
         assert_eq!(feed.title, "Google News - Technology - Latest");
         assert_eq!(feed.entries.len(), 3);
         assert_eq!(feed.site_url.as_deref(), Some("https://news.google.com/"));
+        assert_eq!(feed.icon_url.as_deref(), Some(ICON_URL));
     }
 
     #[tokio::test]
