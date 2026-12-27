@@ -1488,8 +1488,8 @@ parameter, and a fragment, SHALL be refused with a message showing the shape
 that is accepted.
 
 The source SHALL read the address's path to decide the variant it names: a topic
-(`/topics/<id>`), a search (`/search` with `q`), or top stories (`/` or
-`/home`). It SHALL require the address's edition parameters `hl`, `gl` and
+(`/topics/<id>`), a subsection (`/topics/<id>/sections/<section-id>`), a search
+(`/search` with `q`), or top stories (`/` or `/home`). It SHALL require the address's edition parameters `hl`, `gl` and
 `ceid`, all three, and SHALL refuse an address missing any of them with a
 message that shows a complete example. It SHALL refuse an address naming another
 host, another scheme, or a variant it does not collect, naming the variants it
@@ -1512,7 +1512,7 @@ Each collection SHALL store one entry per article Google lists for that variant:
 - the cover Google shows for it, when Google shows one, and no cover otherwise;
 - no author.
 
-A topic SHALL be collected from Google's topic page — the address the reader
+A topic or subsection SHALL be collected from Google's topic page — the address the reader
 gave — because that page is the one route that carries both a cover and the
 publisher's address for each article it lists. A search SHALL be collected from
 Google's RSS for that query, and top stories from Google's RSS top-stories feed;
@@ -1576,7 +1576,7 @@ collected, falling back to `Google News` when Google states none.
 #### Scenario: An address this source does not collect is refused
 
 - **WHEN** the reader submits an address on another host, or one whose path is
-  not a topic, a search or top stories
+  not a topic, a subsection, a search or top stories
 - **THEN** no subscription is created and the error names the variants this
   source collects
 

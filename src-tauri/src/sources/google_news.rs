@@ -137,8 +137,8 @@ fn offer_address() -> String {
 /// Which part of Google News an address names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Kind {
-    /// `/topics/<id>`.
-    Topic(String),
+    /// `/topics/<id>`, optionally followed by `/sections/<section-id>`.
+    Topic(String, Option<String>),
     /// `/search` with `q`.
     Search(String),
     /// `/` or `/home`.
@@ -160,7 +160,10 @@ impl Address {
     /// order, so that the same variant and edition always spell the same.
     fn canonical(&self) -> String {
         let path = match &self.kind {
-            Kind::Topic(id) => format!("/topics/{id}"),
+            Kind::Topic(id, None) => format!("/topics/{id}"),
+            Kind::Topic(id, Some(section)) => {
+                format!("/topics/{id}/sections/{section}")
+            }
             Kind::Search(_) => "/search".to_string(),
             Kind::Top => "/home".to_string(),
         };
@@ -300,7 +303,10 @@ fn read_address(address: &str) -> Result<Address, String> {
     let gl = gl.filter(|v| !v.is_empty()).ok_or_else(missing_edition)?;
     let ceid = ceid.filter(|v| !v.is_empty()).ok_or_else(missing_edition)?;
     let kind = match segments.as_slice() {
-        ["topics", id] => Kind::Topic((*id).to_string()),
+        ["topics", id] => Kind::Topic((*id).to_string(), None),
+        ["topics", id, "sections", section_id] => {
+            Kind::Topic((*id).to_string(), Some((*section_id).to_string()))
+        }
         ["search"] => {
             let query = search_query.filter(|q| !q.is_empty()).ok_or_else(|| {
                 format!(
@@ -313,8 +319,9 @@ fn read_address(address: &str) -> Result<Address, String> {
         [] | ["home"] => Kind::Top,
         _ => {
             return Err(format!(
-                "this source collects Google News topics (/topics/<id>), searches (/search?q=…), \
-                 and top stories (/, /home); {} names none of them",
+                "this source collects Google News topics (/topics/<id>), subsections \
+                 (/topics/<id>/sections/<section-id>), searches (/search?q=…), and \
+                 top stories (/, /home); {} names none of them",
                 parsed.path()
             ));
         }
@@ -348,7 +355,7 @@ fn address_of(canonical: &str) -> Result<Address, FetchError> {
 async fn collect(canonical: &str) -> Result<ParsedFeed, FetchError> {
     let address = address_of(canonical)?;
     match &address.kind {
-        Kind::Topic(_) => collect_topic(&address).await,
+        Kind::Topic(_, _) => collect_topic(&address).await,
         Kind::Search(_) | Kind::Top => collect_rss(&address).await,
     }
 }
@@ -805,8 +812,41 @@ mod tests {
             "https://news.google.com/publications/CAAqBwgKMK?hl=en-US&gl=US&ceid=US:en",
         ));
         assert!(message.contains("topics"), "{message}");
+        assert!(message.contains("subsections"), "{message}");
         assert!(message.contains("search"), "{message}");
         assert!(message.contains("home"), "{message}");
+    }
+
+    #[test]
+    fn a_subsection_address_is_accepted_and_keeps_its_section_in_the_canonical_form() {
+        const SECTION_ID: &str = "CAQiRkNCQVNMZ29JTDIwdk1EZGpNWFlTQW1WdUdnSlZVeUlPQ0FRYUNnb0lMMjB2TUROeWJIUXFDaElJTDIwdk1ETnliSFFvQUEqKggAKiYICiIgQ0JBU0Vnb0lMMjB2TURkak1YWVNBbVZ1R2dKVlV5Z0FQAVAB";
+        let address = format!(
+            "https://news.google.com/topics/{TOPIC_ID}/sections/{SECTION_ID}?hl=en-US&gl=US&ceid=US:en",
+        );
+        let canonical = canonical_of(&encoded_subscription(&address));
+        assert_eq!(
+            canonical,
+            encoded_subscription(&format!(
+                "https://news.google.com/topics/{TOPIC_ID}/sections/{SECTION_ID}?ceid=US%3Aen&gl=US&hl=en-US"
+            ))
+        );
+        let parsed = address_of(&canonical).unwrap();
+        assert_eq!(
+            parsed.kind,
+            Kind::Topic(TOPIC_ID.to_string(), Some(SECTION_ID.to_string()))
+        );
+    }
+
+    #[test]
+    fn a_subsection_collapses_parameter_order_to_one_subscription() {
+        const SECTION_ID: &str = "CAQiRkNCQVNMZ29JTDIwdk1EZGpNWFlTQW1WdUdnSlZVeUlPQ0FRYUNnb0lMMjB2TUROeWJIUXFDaElJTDIwdk1ETnliSFFvQUEqKggAKiYICiIgQ0JBU0Vnb0lMMjB2TURkak1YWVNBbVZ1R2dKVlV5Z0FQAVAB";
+        let plain = canonical_of(&encoded_subscription(&format!(
+            "https://news.google.com/topics/{TOPIC_ID}/sections/{SECTION_ID}?hl=en-US&gl=US&ceid=US:en"
+        )));
+        let reordered = encoded_subscription(&format!(
+            "https://news.google.com/topics/{TOPIC_ID}/sections/{SECTION_ID}?ceid=US%3Aen&gl=US&hl=en-US"
+        ));
+        assert_eq!(canonical_of(&reordered), plain);
     }
 
     #[test]
