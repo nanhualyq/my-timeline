@@ -57,6 +57,10 @@ function render(overrides: Partial<Record<string, unknown>> = {}): VueWrapper {
       hasFeeds: true,
       librarySize: 120,
       pullRefreshing: false,
+      searchOpen: false,
+      searchQuery: "",
+      activeQuery: "",
+      searchFeedMatches: [],
       rowMenuItems: (entry: EntryListItem) => [
         { key: "star", label: entry.is_starred ? "Unstar entry" : "Star entry" },
       ],
@@ -771,5 +775,223 @@ describe("the pull's feedback", () => {
     touchOn(list, "touchend", 180, 180);
     await nextTick();
     expect(wrapper.get(".pull-hint").text()).toContain("Refreshing…");
+  });
+});
+
+describe("search", () => {
+  it("offers a search control in the header, named for the action it performs", async () => {
+    const wrapper = render();
+    const toggle = wrapper.get(".search-toggle");
+    expect(toggle.attributes("aria-label")).toBe("Search feeds and articles");
+    expect(toggle.attributes("aria-pressed")).toBe("false");
+
+    await toggle.trigger("click");
+    expect(wrapper.emitted("toggleSearch")).toHaveLength(1);
+  });
+
+  it("names the control for closing and presses it while the query row is open", () => {
+    const wrapper = render({ searchOpen: true });
+    const toggle = wrapper.get(".search-toggle");
+    expect(toggle.attributes("aria-label")).toBe("Close search");
+    expect(toggle.attributes("aria-pressed")).toBe("true");
+    expect(toggle.classes()).toContain("active");
+  });
+
+  it("shows the query row only while the search is open", async () => {
+    const wrapper = render();
+    expect(wrapper.find(".search-row").exists()).toBe(false);
+
+    await wrapper.setProps({ searchOpen: true });
+    const input = wrapper.get(".search-input");
+    expect(input.attributes("aria-label")).toBe("Search feeds and articles");
+    expect(input.attributes("placeholder")).toBe("Search feeds and articles");
+    expect(input.attributes("type")).toBe("search");
+  });
+
+  it("reports each keystroke in the query field", async () => {
+    const wrapper = render({ searchOpen: true });
+    await wrapper.get(".search-input").setValue("carbon");
+    const reported = wrapper.emitted("searchQuery") ?? [];
+    expect(reported[reported.length - 1]).toEqual(["carbon"]);
+  });
+
+  it("offers a clear control only while there is text, and Escape clears too", async () => {
+    const wrapper = render({ searchOpen: true, searchQuery: "" });
+    expect(wrapper.find(".search-clear").exists()).toBe(false);
+
+    await wrapper.setProps({ searchQuery: "carbon" });
+    await wrapper.get(".search-clear").trigger("click");
+    expect(wrapper.emitted("clearSearch")).toHaveLength(1);
+
+    await wrapper.get(".search-input").trigger("keydown", { key: "Escape" });
+    expect(wrapper.emitted("clearSearch")).toHaveLength(2);
+  });
+
+  it("keeps the query row outside the header on the wide layout", () => {
+    const wrapper = render({ searchOpen: true });
+    expect(wrapper.find(".list-header .search-row").exists()).toBe(false);
+    const order = Array.from(wrapper.element.children).map(
+      (el) => (el as HTMLElement).className.split(" ")[0],
+    );
+    expect(order.indexOf("search-row")).toBeGreaterThan(order.indexOf("list-header"));
+    expect(order.indexOf("search-row")).toBeLessThan(order.indexOf("list-body"));
+  });
+
+  it("keeps the query row at the top of the list on the narrow layout", () => {
+    const wrapper = render({ searchOpen: true, narrow: true, touch: true });
+    // The narrow header is the foot bar (`order: 3` in the stylesheet); the
+    // query row keeps the default order and precedes the list in the DOM, so
+    // it lands at the top of the screen rather than above the keyboard.
+    expect(wrapper.get(".list-header").classes()).toContain("narrow-header");
+    expect(wrapper.find(".list-header .search-row").exists()).toBe(false);
+    const order = Array.from(wrapper.element.children).map(
+      (el) => (el as HTMLElement).className.split(" ")[0],
+    );
+    expect(order.indexOf("search-row")).toBe(1);
+    expect(order.indexOf("search-row")).toBeLessThan(order.indexOf("list-body"));
+  });
+});
+
+describe("feed matches", () => {
+  const matches = [
+    { id: 3, title: "Feed Three", url: "https://f3.example/feed" },
+    { id: 7, title: "Feed Seven", url: "https://f7.example/feed" },
+  ];
+
+  it("lists matching subscriptions above the entry rows", () => {
+    const wrapper = render({
+      searchOpen: true,
+      searchQuery: "f",
+      activeQuery: "f",
+      searchFeedMatches: matches,
+    });
+    const first = wrapper.get(".entries > li");
+    expect(first.classes()).toContain("feed-matches");
+    expect(first.text()).toContain("Subscriptions");
+
+    const buttons = wrapper.findAll(".feed-match");
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0].text()).toContain("Feed Three");
+    expect(buttons[0].text()).toContain("https://f3.example/feed");
+    expect(buttons[0].element.tagName).toBe("BUTTON");
+    expect(buttons[0].attributes("type")).toBe("button");
+    expect(buttons[0].attributes("disabled")).toBeUndefined();
+  });
+
+  it("emits the chosen subscription's id", async () => {
+    const wrapper = render({
+      searchOpen: true,
+      searchQuery: "f",
+      activeQuery: "f",
+      searchFeedMatches: matches,
+    });
+    await wrapper.findAll(".feed-match")[1].trigger("click");
+    expect(wrapper.emitted("selectFeed")).toEqual([[7]]);
+  });
+
+  it("shows no subscription section when no subscription matches", () => {
+    const wrapper = render({
+      searchOpen: true,
+      searchQuery: "zzz",
+      activeQuery: "zzz",
+      searchFeedMatches: [],
+    });
+    expect(wrapper.find(".feed-matches").exists()).toBe(false);
+  });
+});
+
+describe("the empty search", () => {
+  it("names the query and offers no action", () => {
+    const wrapper = render({
+      entries: [],
+      searchOpen: true,
+      searchQuery: "zzz",
+      activeQuery: "zzz",
+      viewedCount: 0,
+      total: 0,
+      hasMore: false,
+    });
+    expect(wrapper.get(".empty-title").text()).toBe('No matches for "zzz"');
+    expect(wrapper.find(".empty-action").exists()).toBe(false);
+    // No end-of-list marker while the list is empty, search included.
+    expect(wrapper.get(".sentinel").classes()).toContain("hidden");
+  });
+
+  it("shows a matching subscription beside the no-match message when no entry matches", () => {
+    const wrapper = render({
+      entries: [],
+      searchOpen: true,
+      searchQuery: "f3",
+      activeQuery: "f3",
+      searchFeedMatches: [
+        { id: 3, title: "Feed Three", url: "https://f3.example/feed" },
+      ],
+      viewedCount: 0,
+      total: 0,
+      hasMore: false,
+    });
+    expect(wrapper.find(".feed-match").exists()).toBe(true);
+    expect(wrapper.get(".empty-title").text()).toBe('No matches for "f3"');
+    expect(wrapper.find(".empty-action").exists()).toBe(false);
+  });
+
+  it("returns to the ordinary empty state when the query is cleared", async () => {
+    const wrapper = render({
+      entries: [],
+      searchOpen: true,
+      searchQuery: "zzz",
+      activeQuery: "zzz",
+      viewedCount: 0,
+      total: 0,
+      hasMore: false,
+      view: "unread",
+      librarySize: 120,
+    });
+    expect(wrapper.get(".empty-title").text()).toBe('No matches for "zzz"');
+    expect(wrapper.find(".empty-action").exists()).toBe(false);
+
+    await wrapper.setProps({ activeQuery: "", searchQuery: "" });
+    expect(wrapper.get(".empty-title").text()).toBe("You're all caught up");
+    expect(wrapper.get(".empty-action").text()).toContain("Show all entries");
+  });
+
+  it("shows rows again once a cleared query leaves the library list in view", async () => {
+    const wrapper = render({
+      entries: [],
+      searchOpen: true,
+      searchQuery: "zzz",
+      activeQuery: "zzz",
+      viewedCount: 0,
+      total: 0,
+      hasMore: false,
+    });
+    expect(wrapper.find(".empty").exists()).toBe(true);
+
+    await wrapper.setProps({
+      entries: [makeRow(2), makeRow(1)],
+      searchQuery: "",
+      activeQuery: "",
+      viewedCount: 2,
+      total: 2,
+      hasMore: false,
+    });
+    expect(wrapper.find(".empty").exists()).toBe(false);
+    expect(wrapper.findAll(".entry")).toHaveLength(2);
+  });
+
+  it("keeps the empty library's own message while a search is active in it", () => {
+    const wrapper = render({
+      entries: [],
+      hasFeeds: false,
+      librarySize: 0,
+      searchOpen: true,
+      searchQuery: "zzz",
+      activeQuery: "zzz",
+      viewedCount: 0,
+      total: 0,
+      hasMore: false,
+    });
+    expect(wrapper.get(".empty-title").text()).toBe("No subscriptions yet");
+    expect(wrapper.get(".empty-action").text()).toContain("Add a feed");
   });
 });

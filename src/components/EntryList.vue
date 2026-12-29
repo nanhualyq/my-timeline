@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import type { EntryListItem, SyncStatus } from "../api";
 import { formatRelativeTime, fullTimestamp } from "../lib/time";
 import {
@@ -58,6 +58,16 @@ const props = defineProps<{
   /** True from the pull gesture's release until the refresh it asked for
    *  settles — the answer the list's snap-back alone does not give. */
   pullRefreshing: boolean;
+  /** Whether the query row is open below the header. */
+  searchOpen: boolean;
+  /** The text in the query field, as typed. */
+  searchQuery: string;
+  /** The query actually being searched: empty while no search is active, so
+   *  the empty state can name it and tell a no-match apart from an empty
+   *  library. */
+  activeQuery: string;
+  /** Subscriptions matching the active query, listed above the entry rows. */
+  searchFeedMatches: { id: number; title: string; url: string }[];
   /** The actions a row offers, built by the container because they depend on
    *  what the list is showing. Passed as a function so each row asks for its
    *  own count of unread entries above it. */
@@ -92,6 +102,15 @@ const emit = defineEmits<{
   /** The reader is back at the top of the list: the one place where rows a
    *  reload left out above the loaded window can be shown. */
   atTop: [];
+  /** The header's search control: open the query row, or close it and end the
+   *  search. */
+  toggleSearch: [];
+  /** The query text changed. */
+  searchQuery: [query: string];
+  /** The query row's clear control (and Escape inside the field). */
+  clearSearch: [];
+  /** A matching subscription was chosen. */
+  selectFeed: [id: number];
 }>();
 
 /** The scrolling list and the row at its end that asks for another batch. */
@@ -115,6 +134,18 @@ function revealCursor(id: number | null) {
 
 // After the render, so the row exists when a jump appends new rows.
 watch(() => props.selectedEntryId, revealCursor, { flush: "post" });
+
+/** The query field, focused as soon as the row opens so the reader can type
+ *  without a second tap. jsdom has no layout but has focus(); the optional
+ *  call keeps a bare element stub safe. */
+const searchInput = ref<HTMLElement | null>(null);
+watch(
+  () => props.searchOpen,
+  (open) => {
+    if (!open) return;
+    void nextTick(() => searchInput.value?.focus?.());
+  },
+);
 
 /**
  * Reveal a row on request, not only when the cursor moves.
@@ -459,7 +490,15 @@ const caughtUp = computed(
   () => props.view === "unread" && props.librarySize > 0,
 );
 
+/** A search that matched no entry is its own kind of empty, named for the
+ *  query. It only takes over while the library holds subscriptions: an empty
+ *  library still says so, because that is what would change the state. */
+const searchEmpty = computed(
+  () => props.activeQuery !== "" && props.hasFeeds,
+);
+
 const emptyGlyph = computed(() => {
+  if (searchEmpty.value) return "🔍";
   if (props.starredActive) return "☆";
   if (!props.hasFeeds) return "＋";
   // Caught up is the one case where there is nothing to fetch either.
@@ -468,6 +507,7 @@ const emptyGlyph = computed(() => {
 });
 
 const emptyTitle = computed(() => {
+  if (searchEmpty.value) return `No matches for "${props.activeQuery}"`;
   if (props.starredActive) return "Nothing starred yet";
   if (!props.hasFeeds) return "No subscriptions yet";
   if (caughtUp.value) return "You're all caught up";
@@ -475,6 +515,7 @@ const emptyTitle = computed(() => {
 });
 
 const emptyHint = computed(() => {
+  if (searchEmpty.value) return "Try another word, or clear the search to go back.";
   if (props.starredActive) return "Star an article and it will be kept here.";
   if (!props.hasFeeds) return "Add a feed and its articles will show up here.";
   if (caughtUp.value) return "Everything in this view has been read.";
@@ -489,6 +530,9 @@ const emptyAction = computed<{ label: string; run: () => void } | null>(() => {
   if (!props.hasFeeds) {
     return { label: "Add a feed", run: () => emit("openSettings") };
   }
+  // A refresh cannot change what a query matches: an empty search offers no
+  // action, only the message (the query row is on screen to edit).
+  if (searchEmpty.value) return null;
   // With nothing in the library there is no "all" view to fall back on: the
   // only way this state changes is for the feeds to be fetched.
   if (caughtUp.value && props.unreadFilterAvailable) {
@@ -562,6 +606,20 @@ function plural(count: number, one: string, many: string): string {
         </button>
       </div>
       <div class="list-actions">
+        <!-- The search control: opens the query row beneath the header, and
+             closes and ends the search while it is open. Icon only, in the
+             box its neighbours draw, and pressed while the query row shows. -->
+        <button
+          type="button"
+          class="search-toggle"
+          :class="{ active: searchOpen }"
+          :aria-pressed="searchOpen"
+          :title="searchOpen ? 'Close search' : 'Search feeds and articles'"
+          :aria-label="searchOpen ? 'Close search' : 'Search feeds and articles'"
+          @click="emit('toggleSearch')"
+        >
+          <span aria-hidden="true">🔍</span>
+        </button>
         <!-- The one-pane layout refreshes by pulling the list instead, so the
              control is not offered there. -->
         <!-- Icon only, with the busy state off the label: a label that changes
@@ -598,6 +656,33 @@ function plural(count: number, one: string, many: string): string {
       </div>
     </header>
 
+    <!-- The query row: its own row in the list column, after the header in
+         DOM order. On the one-pane layout the header is the bottom bar, so
+         this row keeps the default order and lands at the top of the screen,
+         clear of the on-screen keyboard. -->
+    <div v-if="searchOpen" class="search-row">
+      <input
+        ref="searchInput"
+        class="search-input"
+        type="search"
+        :value="searchQuery"
+        placeholder="Search feeds and articles"
+        aria-label="Search feeds and articles"
+        @input="emit('searchQuery', ($event.target as HTMLInputElement).value)"
+        @keydown.escape.prevent="emit('clearSearch')"
+      />
+      <button
+        v-if="searchQuery !== ''"
+        type="button"
+        class="search-clear"
+        aria-label="Clear search"
+        title="Clear search"
+        @click="emit('clearSearch')"
+      >
+        <span aria-hidden="true">✕</span>
+      </button>
+    </div>
+
     <div class="list-body">
       <!-- Behind the list, in the gap the pull opens: what the finger is doing,
            and then the refresh it asked for. The list's transform and this
@@ -628,6 +713,23 @@ function plural(count: number, one: string, many: string): string {
         @touchend="onListTouchEnd"
         @touchcancel="onListTouchCancel"
       >
+        <!-- Subscriptions matching the query, above the entry rows and
+             scrolling with them. Plain buttons, so the keyboard can reach
+             them by Tab without touching the list's row cursor. -->
+        <li v-if="searchFeedMatches.length > 0" class="feed-matches">
+          <span class="feed-matches-label">Subscriptions</span>
+          <button
+            v-for="feed in searchFeedMatches"
+            :key="feed.id"
+            type="button"
+            class="feed-match"
+            :title="feed.url"
+            @click="emit('selectFeed', feed.id)"
+          >
+            <span class="feed-match-title">{{ feed.title }}</span>
+            <span class="feed-match-url">{{ feed.url }}</span>
+          </button>
+        </li>
         <li
           v-for="(entry, index) in entries"
           :key="entry.id"
@@ -855,6 +957,15 @@ function plural(count: number, one: string, many: string): string {
   .view-toggles button:hover:not(.active) {
     background: #eaeaea;
   }
+  .search-toggle:hover:not(.active) {
+    background: #eaeaea;
+  }
+  .search-clear:hover {
+    background: #eaeaea;
+  }
+  .feed-match:hover {
+    background: #eef3fb;
+  }
   .refresh-all:hover:not(:disabled) {
     background: #eaeaea;
   }
@@ -866,6 +977,95 @@ function plural(count: number, one: string, many: string): string {
   background: #2d7ff9;
   border-color: #2d7ff9;
   color: #fff;
+}
+/* The search control draws the same box its neighbours do. */
+.search-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #ccc;
+  background: #f5f5f5;
+  padding: 0.3rem 0.6rem;
+  border-radius: 4px;
+  cursor: pointer;
+  line-height: 1;
+  font-size: 1rem;
+}
+.search-toggle.active {
+  background: #2d7ff9;
+  border-color: #2d7ff9;
+  color: #fff;
+}
+/* The query row: its own row in the list column after the header in DOM order.
+   On the narrow layout the header is the bottom bar (`order: 3`), so this row
+   keeps the default order and sits at the top of the screen, where the
+   on-screen keyboard does not cover it — and outside `.list-body`, so a drag
+   in the field can never arm the pull-to-refresh gesture. */
+.search-row {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  order: 0;
+  flex: none;
+  padding: 0.4rem 0.75rem;
+  border-bottom: 1px solid #ddd;
+}
+.search-input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  padding: 0.3rem 0.5rem;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+}
+.search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #ccc;
+  background: #f5f5f5;
+  padding: 0.3rem 0.55rem;
+  border-radius: 4px;
+  cursor: pointer;
+  line-height: 1;
+}
+/* Subscriptions matching the query: the first item of the scrolling list, so
+   they scroll with the rows and never sit above them as a fixed bar. */
+.feed-matches {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0.45rem 0.75rem;
+  border-bottom: 1px solid #ddd;
+  background: #fafafa;
+}
+.feed-matches-label {
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #666;
+}
+.feed-match {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  width: 100%;
+  border: none;
+  background: none;
+  font: inherit;
+  text-align: left;
+  padding: 0.3rem 0.35rem;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.feed-match-title {
+  font-weight: 600;
+}
+.feed-match-url {
+  font-size: 0.78rem;
+  color: #666;
+  overflow-wrap: anywhere;
 }
 .refresh-all {
   display: inline-flex;

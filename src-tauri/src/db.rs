@@ -1524,15 +1524,18 @@ pub struct EntryDto {
 
 /// What set of entries to list. Serialized from the frontend as
 /// `{kind:"all"}` / `{kind:"feed",id}` / `{kind:"folder",id}` /
-/// `{kind:"starred"}` — the starred view is global and never combines with
-/// a feed or folder selection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+/// `{kind:"starred"}` / `{kind:"search",query}` — the starred view and a
+/// search are global: they never combine with a feed or folder selection.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum EntryScope {
     All,
     Feed { id: i64 },
     Folder { id: i64 },
     Starred,
+    /// Library-wide search over the fields stored as plain text; see
+    /// `filter_conditions` for exactly which, and for the term rule.
+    Search { query: String },
 }
 
 /// Insert a feed or update its title/site_url if the URL already exists. Returns the feed id.
@@ -1742,28 +1745,68 @@ pub fn backfill_row_details(conn: &Connection) -> Result<usize, rusqlite::Error>
 /// All feeds with unread entry counts, newest-fetch order not assumed (UI sorts if needed).
 /// `title` is the display title: a user-set custom title wins over the feed-provided one.
 pub fn list_feeds(conn: &Connection) -> Result<Vec<FeedDto>, rusqlite::Error> {
-    let mut stmt = conn.prepare(
-        "SELECT f.id, f.url, COALESCE(f.custom_title, f.title), f.site_url, f.last_fetched_at, f.last_error, f.folder_id,
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {FEED_COLUMNS}
+         FROM feeds f ORDER BY COALESCE(f.custom_title, f.title) COLLATE NOCASE"
+    ))?;
+    let rows = stmt.query_map([], map_feed_dto)?;
+    rows.collect()
+}
+
+/// The columns `FeedDto` is read from, in `map_feed_dto`'s order. Shared by the
+/// full list and the search so the two cannot drift apart.
+const FEED_COLUMNS: &str = "f.id, f.url, COALESCE(f.custom_title, f.title), f.site_url, f.last_fetched_at, f.last_error, f.folder_id,
                 (SELECT COUNT(*) FROM entries e WHERE e.feed_id = f.id AND e.is_read = 0),
-                f.min_interval_minutes, f.icon_url, f.is_paused, f.max_entries_per_fetch
-         FROM feeds f ORDER BY COALESCE(f.custom_title, f.title) COLLATE NOCASE",
-    )?;
-    let rows = stmt.query_map([], |r| {
-        Ok(FeedDto {
-            id: r.get(0)?,
-            url: r.get(1)?,
-            title: r.get(2)?,
-            site_url: r.get(3)?,
-            last_fetched_at: r.get(4)?,
-            last_error: r.get(5)?,
-            folder_id: r.get(6)?,
-            min_interval_minutes: r.get(8)?,
-            icon_url: r.get(9)?,
-            is_paused: r.get::<_, i64>(10)? != 0,
-            max_entries_per_fetch: r.get(11)?,
-            unread_count: r.get(7)?,
-        })
-    })?;
+                f.min_interval_minutes, f.icon_url, f.is_paused, f.max_entries_per_fetch";
+
+fn map_feed_dto(r: &rusqlite::Row<'_>) -> rusqlite::Result<FeedDto> {
+    Ok(FeedDto {
+        id: r.get(0)?,
+        url: r.get(1)?,
+        title: r.get(2)?,
+        site_url: r.get(3)?,
+        last_fetched_at: r.get(4)?,
+        last_error: r.get(5)?,
+        folder_id: r.get(6)?,
+        min_interval_minutes: r.get(8)?,
+        icon_url: r.get(9)?,
+        is_paused: r.get::<_, i64>(10)? != 0,
+        max_entries_per_fetch: r.get(11)?,
+        unread_count: r.get(7)?,
+    })
+}
+
+/// Subscriptions matching a search query, in the same shape and order as
+/// `list_feeds`.
+///
+/// The searched fields are the display title (custom title when one is set)
+/// — plus the feed's own title so a replaced title still finds its feed — the
+/// feed URL and the site URL. Terms follow the same rule as `EntryScope::Search`:
+/// whitespace-split, ANDed, each a case-insensitive literal substring.
+pub fn search_feeds(conn: &Connection, query: &str) -> Result<Vec<FeedDto>, rusqlite::Error> {
+    let mut conditions: Vec<String> = Vec::new();
+    let mut params: Vec<Param> = Vec::new();
+    for term in search_terms(query) {
+        let pattern = like_pattern(&term);
+        conditions.push(
+            "(COALESCE(f.custom_title, f.title) LIKE ? ESCAPE '\\'
+              OR f.title LIKE ? ESCAPE '\\'
+              OR f.url LIKE ? ESCAPE '\\'
+              OR COALESCE(f.site_url, '') LIKE ? ESCAPE '\\')"
+                .to_string(),
+        );
+        for _ in 0..4 {
+            params.push(Box::new(pattern.clone()));
+        }
+    }
+    let sql = format!(
+        "SELECT {FEED_COLUMNS} FROM feeds f {where_clause} 
+         ORDER BY COALESCE(f.custom_title, f.title) COLLATE NOCASE",
+        where_clause = where_clause(&conditions),
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let refs = bind_refs(&params);
+    let rows = stmt.query_map(refs.as_slice(), map_feed_dto)?;
     rows.collect()
 }
 
@@ -1815,10 +1858,52 @@ pub struct EntryListItemDto {
 
 type Param = Box<dyn rusqlite::ToSql>;
 
+/// The terms of a search query: the whitespace-separated pieces of `query`,
+/// each with the `LIKE` metacharacters (`\`, `%`, `_`) escaped so they match
+/// literally. Shared by the entry search and the feed search, so the two can
+/// never disagree about what a query means.
+fn search_terms(query: &str) -> Vec<String> {
+    query.split_whitespace().map(escape_like).collect()
+}
+
+/// A term with the `LIKE` pattern characters escaped. Pair with `ESCAPE '\'`
+/// in the SQL: SQLite's default escape clause is the backslash, spelled out so
+/// the pattern cannot depend on a compile option.
+fn escape_like(term: &str) -> String {
+    let mut out = String::with_capacity(term.len());
+    for ch in term.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// The substring pattern for an already-escaped term.
+fn like_pattern(escaped: &str) -> String {
+    format!("%{escaped}%")
+}
+
 /// WHERE conditions (without the keyword) and their bound parameters for a
 /// view/scope pair. Shared by listing and counting so the two can never
 /// disagree about which entries belong to a view.
-fn filter_conditions(view: &str, scope: EntryScope) -> Result<(Vec<String>, Vec<Param>), String> {
+///
+/// A search (`EntryScope::Search`) is above the view filter, like the Starred
+/// shelf: it always covers read and unread entries alike, so the unread
+/// condition is never added for it. Its terms are ANDed, and each term must
+/// occur as a case-insensitive substring in at least one searched field:
+/// `title` and the stored plain-text `excerpt`, plus `title_zh`/`excerpt_zh`
+/// while translation is displayed (the same rule the listing applies to the
+/// text it shows — searching words the reader cannot see would be a match
+/// with no visible cause). The HTML body and the link are deliberately not
+/// searched. SQLite's `LIKE` folds ASCII case only, which is the intended
+/// semantics, and treats CJK text as an ordinary substring.
+fn filter_conditions(
+    conn: &Connection,
+    view: &str,
+    scope: &EntryScope,
+) -> Result<(Vec<String>, Vec<Param>), String> {
     if view != "all" && view != "unread" {
         return Err(format!("unknown view: {view}"));
     }
@@ -1828,15 +1913,35 @@ fn filter_conditions(view: &str, scope: EntryScope) -> Result<(Vec<String>, Vec<
         EntryScope::All => {}
         EntryScope::Feed { id } => {
             conditions.push("feed_id = ?".to_string());
-            params.push(Box::new(id));
+            params.push(Box::new(*id));
         }
         EntryScope::Folder { id } => {
             conditions.push("feed_id IN (SELECT id FROM feeds WHERE folder_id = ?)".to_string());
-            params.push(Box::new(id));
+            params.push(Box::new(*id));
         }
         EntryScope::Starred => conditions.push("is_starred = 1".to_string()),
+        EntryScope::Search { query } => {
+            let translated = translation_enabled(conn).map_err(|e| e.to_string())?;
+            for term in search_terms(query) {
+                let pattern = like_pattern(&term);
+                let mut fields: Vec<&str> = vec!["title", "COALESCE(excerpt, '')"];
+                if translated {
+                    fields.push("COALESCE(title_zh, '')");
+                    fields.push("COALESCE(excerpt_zh, '')");
+                }
+                let group = fields
+                    .iter()
+                    .map(|field| format!("{field} LIKE ? ESCAPE '\\'"))
+                    .collect::<Vec<_>>()
+                    .join(" OR ");
+                conditions.push(format!("({group})"));
+                for _ in 0..fields.len() {
+                    params.push(Box::new(pattern.clone()));
+                }
+            }
+        }
     }
-    if view == "unread" {
+    if view == "unread" && !matches!(scope, EntryScope::Search { .. }) {
         conditions.push("is_read = 0".to_string());
     }
     Ok((conditions, params))
@@ -2032,7 +2137,7 @@ fn list_rows(
     start: Option<(&EntryCursor, bool)>,
     limit: i64,
 ) -> Result<Vec<EntryListItemDto>, String> {
-    let (mut conditions, mut params) = filter_conditions(view, scope)?;
+    let (mut conditions, mut params) = filter_conditions(conn, view, &scope)?;
     if let Some((cursor, inclusive)) = start {
         // Keyset, in the order the query sorts by: `sort_key DESC, id DESC`,
         // so "at or after the cursor" is a smaller key or the same key with a
@@ -2097,7 +2202,7 @@ fn map_list_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<EntryListItemDto> {
 /// How many entries match a view and scope. Separate from `list_entries`
 /// because the sidebar's global badge must not be reused for a filtered view.
 pub fn count_entries(conn: &Connection, view: &str, scope: EntryScope) -> Result<i64, String> {
-    let (conditions, params) = filter_conditions(view, scope)?;
+    let (conditions, params) = filter_conditions(conn, view, &scope)?;
     let sql = format!("SELECT COUNT(*) FROM entries {}", where_clause(&conditions));
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let refs = bind_refs(&params);
@@ -2161,7 +2266,7 @@ pub fn list_all_entries(
     view: &str,
     scope: EntryScope,
 ) -> Result<Vec<EntryListItemDto>, String> {
-    let total = count_entries(conn, view, scope)?;
+    let total = count_entries(conn, view, scope.clone())?;
     let rows = list_entries(conn, view, scope, None, total)?;
     Ok(rows.into_iter().take(total as usize).collect())
 }
@@ -2221,7 +2326,7 @@ pub fn mark_read_many(conn: &Connection, ids: &[i64]) -> Result<i64, String> {
 /// touched are exactly the ones the unread view would have shown.
 pub fn mark_scope_read(conn: &Connection, scope: EntryScope) -> Result<i64, String> {
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    let (conditions, params) = filter_conditions("unread", scope)?;
+    let (conditions, params) = filter_conditions(conn, "unread", &scope)?;
     let sql = format!(
         "UPDATE entries SET is_read = 1 {}",
         where_clause(&conditions)
@@ -2233,7 +2338,7 @@ pub fn mark_scope_read(conn: &Connection, scope: EntryScope) -> Result<i64, Stri
     // The whole scope is shared, not just the rows that just flipped: entries
     // read earlier are already in the ledger and the guarded insert leaves them
     // alone, while the ones that just changed are now due.
-    let (rec_conditions, rec_params) = filter_conditions("all", scope)?;
+    let (rec_conditions, rec_params) = filter_conditions(conn, "all", &scope)?;
     let horizon = advance_read_horizon(&tx, None).map_err(|e| e.to_string())?;
     let ctr = next_counter(&tx).map_err(|e| e.to_string())?;
     record_read_marks_for_where(
@@ -3959,7 +4064,7 @@ mod tests {
                 EntryScope::Starred,
             ] {
                 assert_eq!(
-                    count_entries(&conn, view, scope).unwrap() as usize,
+                    count_entries(&conn, view, scope.clone()).unwrap() as usize,
                     list_all_entries(&conn, view, scope).unwrap().len(),
                     "count and listing must describe the same set"
                 );
@@ -5715,6 +5820,296 @@ mod tests {
 
         next_counter(&conn).unwrap();
         assert_eq!(current_counter(&conn).unwrap(), taken + 1);
+    }
+
+    /// A stored entry with every searched field under the test's control:
+    /// title, excerpt, link and body are separate arguments so a test can put a
+    /// word in exactly one of them.
+    #[allow(clippy::too_many_arguments)]
+    fn insert_search_entry(
+        conn: &Connection,
+        feed_id: i64,
+        guid: &str,
+        title: &str,
+        excerpt: &str,
+        link: Option<&str>,
+        content_html: &str,
+        published_at: Option<&str>,
+    ) -> i64 {
+        upsert_entry(
+            conn,
+            feed_id,
+            guid,
+            title,
+            link,
+            content_html,
+            excerpt,
+            None,
+            published_at,
+            None,
+            None,
+        )
+        .unwrap();
+        conn.query_row(
+            "SELECT id FROM entries WHERE feed_id = ?1 AND guid = ?2",
+            params![feed_id, guid],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    fn search(query: &str) -> EntryScope {
+        EntryScope::Search {
+            query: query.to_string(),
+        }
+    }
+
+    fn search_titles(conn: &Connection, view: &str, query: &str) -> Vec<String> {
+        list_all_entries(conn, view, search(query))
+            .unwrap()
+            .into_iter()
+            .map(|e| e.title)
+            .collect()
+    }
+
+    #[test]
+    fn search_matches_titles_and_excerpts_and_skips_body_and_link() {
+        let conn = open_memory().unwrap();
+        let f = insert_feed(&conn, "a");
+        insert_search_entry(
+            &conn,
+            f,
+            "g1",
+            "Climate policy",
+            "carbon tax details",
+            Some("https://a.example/linkword"),
+            "<p>bodyword lorem</p>",
+            Some("2026-01-01T00:00:00Z"),
+        );
+        insert_search_entry(
+            &conn,
+            f,
+            "g2",
+            "Unrelated title",
+            "nothing to see",
+            None,
+            "<p>plain</p>",
+            Some("2026-01-02T00:00:00Z"),
+        );
+
+        assert_eq!(search_titles(&conn, "all", "climate"), vec!["Climate policy"]);
+        assert_eq!(search_titles(&conn, "all", "carbon"), vec!["Climate policy"]);
+        assert!(
+            search_titles(&conn, "all", "bodyword").is_empty(),
+            "the HTML body is not searched"
+        );
+        assert!(
+            search_titles(&conn, "all", "linkword").is_empty(),
+            "the entry link is not searched"
+        );
+    }
+
+    #[test]
+    fn search_terms_are_anded_and_case_insensitive_for_ascii() {
+        let conn = open_memory().unwrap();
+        let f = insert_feed(&conn, "a");
+        insert_search_entry(
+            &conn,
+            f,
+            "g1",
+            "DEEP Learning Notes",
+            "transformers everywhere",
+            None,
+            "<p>x</p>",
+            Some("2026-01-01T00:00:00Z"),
+        );
+
+        assert_eq!(search_titles(&conn, "all", "learning"), vec!["DEEP Learning Notes"]);
+        assert_eq!(search_titles(&conn, "all", "deep"), vec!["DEEP Learning Notes"]);
+        assert_eq!(
+            search_titles(&conn, "all", "learning transformers"),
+            vec!["DEEP Learning Notes"],
+            "terms may be satisfied by different fields of the same row"
+        );
+        assert!(search_titles(&conn, "all", "learning missingterm").is_empty());
+        // A whitespace-only query contributes no terms and so filters nothing;
+        // an empty query is not a search, and the caller does not send one.
+        assert_eq!(search_titles(&conn, "all", "   "), vec!["DEEP Learning Notes"]);
+    }
+
+    #[test]
+    fn search_treats_like_wildcards_as_literal_characters() {
+        let conn = open_memory().unwrap();
+        let f = insert_feed(&conn, "a");
+        for (guid, title) in [
+            ("g1", "100% pure"),
+            ("g2", "100 pure"),
+            ("g3", "a_b"),
+            ("g4", "axb"),
+        ] {
+            insert_search_entry(&conn, f, guid, title, "", None, "<p>x</p>", None);
+        }
+
+        assert_eq!(search_titles(&conn, "all", "100%"), vec!["100% pure"]);
+        assert_eq!(search_titles(&conn, "all", "a_b"), vec!["a_b"]);
+        assert_eq!(
+            search_titles(&conn, "all", "%"),
+            vec!["100% pure"],
+            "a lone % matches only rows that contain a literal %"
+        );
+    }
+
+    #[test]
+    fn search_matches_cjk_text_as_an_ordinary_substring() {
+        let conn = open_memory().unwrap();
+        let f = insert_feed(&conn, "a");
+        insert_search_entry(
+            &conn,
+            f,
+            "g1",
+            "美国芯片出口新规",
+            "",
+            None,
+            "<p>x</p>",
+            Some("2026-01-01T00:00:00Z"),
+        );
+
+        assert_eq!(search_titles(&conn, "all", "芯片"), vec!["美国芯片出口新规"]);
+        assert_eq!(search_titles(&conn, "all", "美国"), vec!["美国芯片出口新规"]);
+        assert_eq!(search_titles(&conn, "all", "出口 芯片"), vec!["美国芯片出口新规"]);
+    }
+
+    #[test]
+    fn search_matches_translated_text_only_while_translation_is_displayed() {
+        let conn = open_memory().unwrap();
+        let f = insert_feed(&conn, "a");
+        let id = insert_search_entry(
+            &conn,
+            f,
+            "g1",
+            "Rate decision",
+            "central bank",
+            None,
+            "<p>x</p>",
+            Some("2026-01-01T00:00:00Z"),
+        );
+        store_translation(&conn, id, "利率决定", "央行表态", "Rate decision", "central bank").unwrap();
+
+        // Translation off: the stored translation is hidden by the display rule,
+        // so it is not searchable either; the original fields still match.
+        assert!(search_titles(&conn, "all", "利率").is_empty());
+        assert!(search_titles(&conn, "all", "央行").is_empty());
+        assert_eq!(search_titles(&conn, "all", "Rate"), vec!["Rate decision"]);
+
+        save_translation_settings(
+            &conn,
+            &TranslationSettings {
+                enabled: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(search_titles(&conn, "all", "利率"), vec!["Rate decision"]);
+        assert_eq!(search_titles(&conn, "all", "央行"), vec!["Rate decision"]);
+        assert_eq!(search_titles(&conn, "all", "利率 央行"), vec!["Rate decision"]);
+    }
+
+    #[test]
+    fn search_is_above_the_unread_filter_and_finds_read_entries() {
+        let conn = open_memory().unwrap();
+        let f = insert_feed(&conn, "a");
+        let id = insert_search_entry(
+            &conn,
+            f,
+            "g1",
+            "Already read needle",
+            "",
+            None,
+            "<p>x</p>",
+            Some("2026-01-01T00:00:00Z"),
+        );
+        insert_search_entry(
+            &conn,
+            f,
+            "g2",
+            "Unread needle",
+            "",
+            None,
+            "<p>x</p>",
+            Some("2026-01-02T00:00:00Z"),
+        );
+        set_read(&conn, id, true).unwrap();
+
+        assert_eq!(
+            search_titles(&conn, "unread", "needle"),
+            vec!["Unread needle", "Already read needle"],
+            "a search covers read entries even when the caller asks for the unread view"
+        );
+        assert_eq!(count_entries(&conn, "unread", search("needle")).unwrap(), 2);
+        assert_eq!(count_entries(&conn, "all", search("needle")).unwrap(), 2);
+    }
+
+    #[test]
+    fn search_pages_through_its_matches_with_no_gaps_or_repeats() {
+        let conn = open_memory().unwrap();
+        let f = insert_feed(&conn, "a");
+        for i in 1..=7 {
+            insert_search_entry(
+                &conn,
+                f,
+                &format!("m{i}"),
+                &format!("needle {i}"),
+                "",
+                None,
+                "<p>x</p>",
+                Some(&format!("2026-01-0{i}T00:00:00Z")),
+            );
+        }
+        insert_search_entry(&conn, f, "other", "haystack", "", None, "<p>x</p>", Some("2026-01-04T00:00:00Z"));
+
+        let expected: Vec<String> = search_titles(&conn, "all", "needle");
+        assert_eq!(expected.len(), 7);
+
+        let mut walked: Vec<String> = Vec::new();
+        let mut cursor: Option<EntryCursor> = None;
+        loop {
+            let (rows, more) = page(&conn, "all", search("needle"), cursor.as_ref(), 3);
+            assert!(rows.len() <= 3);
+            let last = rows.last().map(cursor_of);
+            walked.extend(rows.into_iter().map(|r| r.title));
+            if !more {
+                break;
+            }
+            cursor = last;
+        }
+        assert_eq!(walked, expected, "paging walks exactly the matching set, in order");
+        assert_eq!(count_entries(&conn, "all", search("needle")).unwrap() as usize, walked.len());
+    }
+
+    #[test]
+    fn search_feeds_matches_url_titles_and_site_url() {
+        let conn = open_memory().unwrap();
+        let id = insert_or_update_feed(
+            &conn,
+            "https://f.example/feed",
+            "Original Name",
+            Some("https://site.example/"),
+            None,
+        )
+        .unwrap();
+        set_feed_title(&conn, id, Some("Custom Display")).unwrap();
+
+        let ids = |q: &str| -> Vec<i64> {
+            search_feeds(&conn, q).unwrap().into_iter().map(|f| f.id).collect()
+        };
+        assert_eq!(ids("f.example"), vec![id], "matched by feed url");
+        assert_eq!(ids("original"), vec![id], "matched by the feed's own title under a custom title");
+        assert_eq!(ids("custom"), vec![id], "matched by the display title");
+        assert_eq!(ids("site.example"), vec![id], "matched by the site url");
+        assert!(ids("nomatchxyz").is_empty());
+        assert_eq!(ids("f.example site.example").len(), 1, "terms are ANDed");
+        assert!(ids("f.example nomatchxyz").is_empty());
     }
 
 }

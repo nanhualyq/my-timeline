@@ -26,6 +26,16 @@ fn list_feeds(app: tauri::AppHandle) -> Result<Vec<db::FeedDto>, String> {
     db::list_feeds(&guard).map_err(|e| e.to_string())
 }
 
+/// Subscriptions matching a search query. Entries need no command of their
+/// own: they travel through `list_entries`/`list_window`/`count_entries` with
+/// the search scope.
+#[tauri::command]
+fn search_feeds(app: tauri::AppHandle, query: String) -> Result<Vec<db::FeedDto>, String> {
+    let conn = shared_conn(&app)?;
+    let guard = conn.lock().map_err(|e| e.to_string())?;
+    db::search_feeds(&guard, &query).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn list_entries(
     app: tauri::AppHandle,
@@ -635,6 +645,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             list_feeds,
+            search_feeds,
             list_entries,
             list_window,
             count_entries,

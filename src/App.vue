@@ -33,6 +33,7 @@ import {
   countEntries,
   getEntry,
   refreshFeed,
+  searchFeeds,
   starredFeedIds,
   loadRefreshSettings,
   loadRefreshNotification,
@@ -96,6 +97,11 @@ const PAGE_SIZE = 50;
  *  immediately, and above the gap between two deliberate presses. */
 const BURST_FLUSH_MS = 120;
 
+/** How long typing settles before a search query is sent. The lookup itself
+ *  is a table scan (tens of ms), so this is about not stacking one query per
+ *  keystroke on the backend's single connection — not about hiding latency. */
+const SEARCH_DEBOUNCE_MS = 150;
+
 /** How long a `g` waits for its second key before it is forgotten. */
 const PREFIX_TIMEOUT_MS = 1000;
 
@@ -127,6 +133,21 @@ const selection = ref<Selection>({ kind: "all" });
  *  memory only — a restart starts from the default selection, so nothing of it
  *  is persisted. */
 const previousSelection = ref<Selection | null>(null);
+/** The search state. The query row is open while `searchOpen`; the query text
+ *  lives in `searchQuery` even across a close (the row reopens empty).
+ *  `feedMatches` are the subscriptions matching the active query, shown above
+ *  the entry rows. In memory only: a restart starts without a search. */
+const searchOpen = ref(false);
+const searchQuery = ref("");
+const feedMatches = ref<Feed[]>([]);
+/** Where ending the search returns to: whatever selection was showing before it
+ *  began, Starred included — which `previousSelection` deliberately never
+ *  holds. */
+let searchReturn: Selection | null = null;
+/** Pending debounce for a query change, and the counter that drops a feed-match
+ *  reply for a query that has since been replaced. */
+let searchTimer: ReturnType<typeof setTimeout> | null = null;
+let searchGeneration = 0;
 const selectedEntryId = ref<number | null>(null);
 /** Loaded through `getEntry` rather than looked up in `entries`, so paging
  *  away from the open entry does not close the reading pane. */
@@ -629,21 +650,31 @@ const showEntryFeedLabel = computed(() => selection.value.kind !== "feed");
 
 /** Batch marking acts on the rows on screen, so it belongs to lists whose
  *  contents are still to be dealt with: a feed, a folder, or the global unread
- *  view. "All entries" unfiltered is an archive and Starred is a shelf. */
+ *  view. "All entries" unfiltered is an archive, Starred is a shelf, and a
+ *  search is a lookup rather than a queue. */
 const batchActionsAvailable = computed(() => {
   const sel = selection.value;
   if (sel.kind === "feed" || sel.kind === "folder") return true;
+  if (sel.kind === "search") return false;
   return sel.kind === "all" && view.value === "unread";
 });
 
 /** The view the list is actually showing. The filter applies to whatever is
- *  selected; only the starred shelf is above it. */
+ *  selected; only the starred shelf and a search are above it. */
 function activeView(): EntryView {
-  if (selection.value.kind === "starred") return "all";
+  const kind = selection.value.kind;
+  if (kind === "starred" || kind === "search") return "all";
   return view.value;
 }
 
 const displayView = computed<EntryView>(() => activeView());
+
+/** The query the list is actually searching, or "" while no search is active —
+ * what the list's empty state keys on to tell a no-match apart from an empty
+ * library or scope. */
+const activeQuery = computed(() =>
+  selection.value.kind === "search" ? searchQuery.value.trim() : "",
+);
 
 /** The figure the sidebar badges on "All entries": how many entries that row's
  *  list holds under the filter it will open with. Derived from `view` rather
@@ -681,6 +712,7 @@ const selectionUnread = computed<number | null>(() => {
     case "folder":
       return folders.value.find((f) => f.id === sel.id)?.unread_count ?? 0;
     case "starred":
+    case "search":
       return null;
   }
 });
@@ -695,6 +727,10 @@ function scopeOf(sel: Selection): EntryScope {
       return { kind: "folder", id: sel.id };
     case "feed":
       return { kind: "feed", id: sel.id };
+    case "search":
+      // The text the reader sees is the query that is searched; whitespace-only
+      // is "not searching", which the lifecycle never sends.
+      return { kind: "search", query: searchQuery.value.trim() };
   }
 }
 
@@ -1132,6 +1168,10 @@ async function loadMore() {
 }
 
 function select(sel: Selection) {
+  // Any explicit selection ends an active search: the query is cleared rather
+  // than left behind for the next time the row opens.
+  endSearchState();
+  searchReturn = null;
   // Every selection other than Starred is a place the Starred control can come
   // back to; Starred itself is never remembered as one.
   if (sel.kind !== "starred") previousSelection.value = sel;
@@ -1147,9 +1187,11 @@ function select(sel: Selection) {
 }
 
 function setView(v: EntryView) {
-  // The starred view has no unread filter, so filter changes there are ignored
-  // (the toggle is not offered there either).
-  if (selection.value.kind === "starred") return;
+  // The starred view and a search have no unread filter, so filter changes
+  // there are ignored (the toggle is not offered there either).
+  if (selection.value.kind === "starred" || selection.value.kind === "search") {
+    return;
+  }
   // The filter belongs to the list, not to the global views: choosing All
   // inside a feed keeps that feed selected. The choice carries over to the
   // next selection, so browsing a feed's archive does not reset on every hop.
@@ -1162,8 +1204,14 @@ function setView(v: EntryView) {
  *  open cannot be listed, so the reader lands on "All entries" rather than on
  *  an empty list. The same check `reload()` performs for a vanished folder. */
 function rememberedSelection(): Selection {
-  const prev = previousSelection.value;
-  if (prev === null) return { kind: "all" };
+  return validSelection(previousSelection.value);
+}
+
+/** A remembered selection checked against what the library still holds. Also
+ *  what ending a search returns to, with the selection captured before the
+ *  search began — Starred included. */
+function validSelection(prev: Selection | null): Selection {
+  if (prev === null || prev.kind === "search") return { kind: "all" };
   switch (prev.kind) {
     case "feed":
       return feeds.value.some((f) => f.id === prev.id) ? prev : { kind: "all" };
@@ -1172,6 +1220,120 @@ function rememberedSelection(): Selection {
     default:
       return prev;
   }
+}
+
+/* --- Search --------------------------------------------------------------- */
+
+/**
+ * Put the list into search mode, remembering the selection to return to.
+ *
+ * Not through `select()`: entering a search must leave the Starred control's
+ * return target (`previousSelection`) alone, and the search is abandoned the
+ * moment a real selection is made — so what it returns to lives in
+ * `searchReturn`, which unlike `previousSelection` may be Starred.
+ */
+function enterSearch() {
+  if (selection.value.kind === "search") return;
+  searchReturn = selection.value;
+  selection.value = { kind: "search" };
+  selectedEntryId.value = null;
+  selectedEntry.value = null;
+  lastCursorIndex.value = 0;
+  closeDrawer();
+  readerOpen.value = false;
+}
+
+/** Forget everything the search row and the search selection hold. Does not
+ *  touch the entries: callers either start the list over themselves or are
+ *  already inside `select()`, which does. */
+function endSearchState() {
+  if (searchTimer !== null) {
+    clearTimeout(searchTimer);
+    searchTimer = null;
+  }
+  // Any reply from a feed lookup still in flight belongs to a query that is
+  // no longer active.
+  searchGeneration += 1;
+  searchOpen.value = false;
+  searchQuery.value = "";
+  feedMatches.value = [];
+}
+
+/** Return the list to where it was before the search began. */
+function leaveSearchSelection() {
+  if (selection.value.kind !== "search") return;
+  const back = validSelection(searchReturn);
+  searchReturn = null;
+  selection.value = back;
+  selectedEntryId.value = null;
+  selectedEntry.value = null;
+  lastCursorIndex.value = 0;
+  startOver();
+}
+
+/** The header's search control: opens the query row, or closes it and ends the
+ *  search. */
+function toggleSearch() {
+  if (searchOpen.value) {
+    clearSearch();
+    return;
+  }
+  searchOpen.value = true;
+}
+
+/** The query text changed (a keystroke): apply it once typing settles. */
+function onSearchQuery(text: string) {
+  searchQuery.value = text;
+  if (searchTimer !== null) clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    searchTimer = null;
+    applySearch();
+  }, SEARCH_DEBOUNCE_MS);
+}
+
+/** The query row's clear control (and Escape in it, and the toggle while open):
+ *  ends the search, closes the row and returns to the remembered list. */
+function clearSearch() {
+  endSearchState();
+  leaveSearchSelection();
+}
+
+/** Choosing a subscription match: the search ends and its feed is selected. */
+function selectFeedMatch(feedId: number) {
+  select({ kind: "feed", id: feedId });
+}
+
+/**
+ * Apply the query text as it currently stands: the selection enters search the
+ * first time a term exists, unread-filter-free results replace the list, and
+ * the matching subscriptions load alongside them. A whitespace-only query is
+ * not a search: it returns to the remembered list and asks the backend
+ * nothing.
+ */
+function applySearch() {
+  const query = searchQuery.value.trim();
+  // Bump first: this also invalidates any feed lookup still in flight from
+  // the previous query.
+  searchGeneration += 1;
+  const gen = searchGeneration;
+  if (query === "") {
+    feedMatches.value = [];
+    if (selection.value.kind === "search") {
+      leaveSearchSelection();
+    }
+    return;
+  }
+  enterSearch();
+  void searchFeeds(query)
+    .then((matches) => {
+      if (gen !== searchGeneration) return;
+      feedMatches.value = matches;
+    })
+    .catch(() => {
+      if (gen !== searchGeneration) return;
+      feedMatches.value = [];
+    });
+  startOver();
 }
 
 /** One activation either way: into the Starred view, or back to the list the
@@ -1626,6 +1788,10 @@ async function targetsFor(sel: Selection): Promise<RefreshTarget[]> {
       const starred = new Set(ids);
       return targetsOf(feeds.value.filter((feed) => starred.has(feed.id)));
     }
+    // A search is a library-wide list, so refreshing it means the whole
+    // library: the pull gesture during a search fetches every feed.
+    case "search":
+      return targetsOf(feeds.value);
   }
 }
 
@@ -2337,7 +2503,7 @@ onBeforeUnmount(() => {
       :entries="entries"
       :selected-entry-id="selectedEntryId"
       :view="displayView"
-      :unread-filter-available="selection.kind !== 'starred'"
+      :unread-filter-available="selection.kind !== 'starred' && selection.kind !== 'search'"
       :starred-active="selection.kind === 'starred'"
       :starred-return-label="starredReturnLabel"
       :busy="busy"
@@ -2354,6 +2520,10 @@ onBeforeUnmount(() => {
       :has-feeds="feeds.length > 0"
       :library-size="counts.all_entries"
       :pull-refreshing="pullRefreshing"
+      :search-open="searchOpen"
+      :search-query="searchQuery"
+      :active-query="activeQuery"
+      :search-feed-matches="feedMatches"
       :row-menu-items="rowItemsFor"
       @select="selectEntry"
       @toggle-star="toggleStar"
@@ -2370,6 +2540,10 @@ onBeforeUnmount(() => {
       @sync-applied="reload"
       @sync-report="(status) => (syncReport = status)"
       @at-top="loadNewerRows"
+      @toggle-search="toggleSearch"
+      @search-query="onSearchQuery"
+      @clear-search="clearSearch"
+      @select-feed="selectFeedMatch"
     />
     <ReadingPane
       v-show="!narrow || readerOpen"

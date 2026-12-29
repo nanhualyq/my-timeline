@@ -166,22 +166,34 @@ export interface EntryCounts {
 }
 
 /** Which entries to list. The starred view is global: it never combines
- * with a feed or folder selection. */
+ * with a feed or folder selection. A search is global the same way, and is
+ * above the unread filter, like the starred shelf. */
 export type EntryScope =
   | { kind: "all" }
   | { kind: "feed"; id: number }
   | { kind: "folder"; id: number }
-  | { kind: "starred" };
+  | { kind: "starred" }
+  | { kind: "search"; query: string };
 
-/** Sidebar selection: global views, a folder, or a single feed. */
+/** Sidebar selection: global views, a folder, or a single feed. `search` is not
+ *  a sidebar row; it is a list state that replaces the selection while active
+ *  and returns to the remembered one when it ends. */
 export type Selection =
   | { kind: "all" }
   | { kind: "starred" }
   | { kind: "folder"; id: number }
-  | { kind: "feed"; id: number };
+  | { kind: "feed"; id: number }
+  | { kind: "search" };
 
 export function listFeeds(): Promise<Feed[]> {
   return invoke<Feed[]>("list_feeds");
+}
+
+/** Subscriptions whose display title, own title, feed URL or site URL contains
+ *  every whitespace-separated term of `query`. Library-wide, like the entry
+ *  search it accompanies. */
+export function searchFeeds(query: string): Promise<Feed[]> {
+  return invoke<Feed[]>("search_feeds", { query });
 }
 
 export function listFolders(): Promise<Folder[]> {

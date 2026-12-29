@@ -40,6 +40,19 @@ function stamp(i: number): string {
   return `2026-01-01T${h}:${m}:00+00:00`;
 }
 
+/** The terms of a search query, split the way `db::search_terms` splits them:
+ *  whitespace-separated, empty pieces dropped. */
+function searchTerms(query: string): string[] {
+  return query.split(/\s+/).filter((t) => t !== "");
+}
+
+/** Whether `haystack` contains every term, ASCII-case-insensitively — the
+ *  substring rule the search scope applies to each row. */
+function hasEveryTerm(haystack: string, terms: string[]): boolean {
+  const hay = haystack.toLowerCase();
+  return terms.every((term) => hay.includes(term.toLowerCase()));
+}
+
 type Args = Record<string, unknown>;
 
 /**
@@ -174,6 +187,24 @@ export class FakeBackend {
           ...f,
           unread_count: this.unreadFor(f.id),
         }));
+      case "search_feeds": {
+        // Mirrors `db::search_feeds`: display title, feed url and site url,
+        // every whitespace-separated term matched as a literal substring.
+        const terms = searchTerms(args.query as string);
+        const matches =
+          terms.length === 0
+            ? this.feeds
+            : this.feeds.filter((f) =>
+                hasEveryTerm(
+                  [f.title, f.url, f.site_url ?? ""].join("\u0000"),
+                  terms,
+                ),
+              );
+        return matches.map((f) => ({
+          ...f,
+          unread_count: this.unreadFor(f.id),
+        }));
+      }
       case "list_folders":
         return this.folders.map((folder) => {
           const feeds = this.feeds
@@ -401,7 +432,18 @@ export class FakeBackend {
         );
         if (!inFolder) return false;
       }
-      if (view === "unread" && e.is_read) return false;
+      if (scope.kind === "search") {
+        // Mirrors `EntryScope::Search`: title and excerpt (plus their
+        // translations here, since the fake has no display-rule switch), the
+        // body and link deliberately not searched.
+        const terms = searchTerms(scope.query);
+        if (terms.length > 0) {
+          const fields = [e.title, e.excerpt, e.title_zh ?? "", e.excerpt_zh ?? ""];
+          if (!hasEveryTerm(fields.join("\u0000"), terms)) return false;
+        }
+      }
+      // A search is above the unread filter, exactly like the Starred shelf.
+      if (view === "unread" && scope.kind !== "search" && e.is_read) return false;
       return true;
     });
   }

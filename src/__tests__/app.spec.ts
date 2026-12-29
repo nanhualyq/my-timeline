@@ -9,7 +9,7 @@ import UndoBar from "../components/UndoBar.vue";
 import TouchMenu from "../components/TouchMenu.vue";
 import FeedEditDialog from "../components/FeedEditDialog.vue";
 import { nextTick } from "vue";
-import { saveRetention, type EntryListItem } from "../api";
+import { saveRetention, type EntryListItem, type EntryScope } from "../api";
 import { NOTICE_LINGER_MS } from "../lib/notice";
 import { syncState } from "../lib/sync-state";
 import { clickMenuItem, clickMenuItemStartingWith, menuItemLabels } from "./menuPanel";
@@ -1849,5 +1849,176 @@ describe("the empty list", () => {
 
     await wrapper.get(".empty-action").trigger("click");
     expect(backend.countCalls("refresh_feed")).toBe(1);
+  });
+});
+
+/* --- Library search ------------------------------------------------------- */
+
+/** Put the folder with one feed in the library and select it, leaving the
+ *  list on the unread filter the app opens with. */
+async function selectUnreadFolder(wrapper: VueWrapper): Promise<void> {
+  backend.folders.push({ id: 1, name: "Tech", unread_count: 0, feeds: [] });
+  backend.feeds[0].folder_id = 1;
+  wrapper.findComponent(Sidebar).vm.$emit("select", { kind: "folder", id: 1 });
+  await flush();
+}
+
+/** Type a query into the open search row and let the debounce elapse. */
+async function typeQuery(wrapper: VueWrapper, query: string): Promise<void> {
+  await wrapper.get(".search-input").setValue(query);
+  await vi.advanceTimersByTimeAsync(200);
+  await flush();
+}
+
+function searchScopes(): EntryScope[] {
+  return backend.calls
+    .filter((c) => c.cmd === "list_entries")
+    .map((c) => c.args.scope as EntryScope)
+    .filter((scope) => scope.kind === "search");
+}
+
+describe("library search", () => {
+  it("searches the whole library from a folder's unread view, read entries included", async () => {
+    const wrapper = await mountApp({ entries: 30, feeds: 2 });
+    await selectUnreadFolder(wrapper);
+    expect(list(wrapper).props("view")).toBe("unread");
+
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await wrapper.get(".search-toggle").trigger("click");
+    await typeQuery(wrapper, "Entry 3");
+
+    // Entry 3 is read and belongs to the other feed; a search covers the whole
+    // library and sits above the unread filter. ("3" is a substring, so 13 and
+    // 23 match too.)
+    expect(rows(wrapper).map((r) => r.id)).toEqual([30, 23, 13, 3]);
+    expect(list(wrapper).props("view")).toBe("all");
+    expect(list(wrapper).props("unreadFilterAvailable")).toBe(false);
+    expect(list(wrapper).props("activeQuery")).toBe("Entry 3");
+    expect(
+      wrapper.findComponent(Sidebar).props("selection"),
+    ).toEqual({ kind: "search" });
+    const scopes = searchScopes();
+    expect(scopes[scopes.length - 1]).toEqual({
+      kind: "search",
+      query: "Entry 3",
+    });
+    // No sidebar row looks selected while the search replaces the selection.
+    expect(wrapper.findComponent(Sidebar).findAll(".active")).toHaveLength(0);
+  });
+
+  it("does not search on a whitespace-only query", async () => {
+    const wrapper = await mountApp({ entries: 30, feeds: 1 });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await wrapper.get(".search-toggle").trigger("click");
+    await typeQuery(wrapper, "   ");
+
+    expect(backend.countCalls("search_feeds")).toBe(0);
+    expect(searchScopes()).toHaveLength(0);
+    expect(list(wrapper).props("activeQuery")).toBe("");
+    expect(wrapper.findComponent(Sidebar).props("selection")).toEqual({
+      kind: "all",
+    });
+  });
+
+  it("returns to the folder and the unread filter it left when the query is cleared", async () => {
+    const wrapper = await mountApp({ entries: 30, feeds: 2 });
+    await selectUnreadFolder(wrapper);
+
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await wrapper.get(".search-toggle").trigger("click");
+    await typeQuery(wrapper, "Entry 3");
+    expect(rows(wrapper).map((r) => r.id)).toEqual([30, 23, 13, 3]);
+
+    await wrapper.get(".search-clear").trigger("click");
+    await flush();
+
+    expect(wrapper.find(".search-row").exists()).toBe(false);
+    expect(
+      wrapper.findComponent(Sidebar).props("selection"),
+    ).toEqual({ kind: "folder", id: 1 });
+    expect(list(wrapper).props("view")).toBe("unread");
+    expect(list(wrapper).props("activeQuery")).toBe("");
+    // The folder's unread entries of its feed: every odd id except the read
+    // multiples of three — no read row that only the search found.
+    expect(rows(wrapper).map((r) => r.id)).toEqual([
+      29, 25, 23, 19, 17, 13, 11, 7, 5, 1,
+    ]);
+  });
+
+  it("offers a matching subscription above the entries and opens its feed", async () => {
+    const wrapper = await mountApp({ entries: 30, feeds: 2 });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await wrapper.get(".search-toggle").trigger("click");
+    await typeQuery(wrapper, "f2.example");
+
+    // The subscription matches by its URL; no stored entry matches.
+    const match = wrapper.get(".feed-match");
+    expect(match.text()).toContain("Feed 2");
+    expect(match.text()).toContain("https://f2.example/feed");
+    expect(wrapper.get(".empty-title").text()).toBe(
+      'No matches for "f2.example"',
+    );
+    expect(wrapper.find(".empty-action").exists()).toBe(false);
+
+    await match.trigger("click");
+    await flush();
+
+    expect(wrapper.find(".search-row").exists()).toBe(false);
+    expect(
+      wrapper.findComponent(Sidebar).props("selection"),
+    ).toEqual({ kind: "feed", id: 2 });
+    // The unread entries of feed 2, newest first.
+    expect(rows(wrapper).map((r) => r.id)).toEqual([
+      28, 26, 22, 20, 16, 14, 10, 8, 4, 2,
+    ]);
+  });
+
+  it("ends the search and clears the query when a sidebar selection is made", async () => {
+    const wrapper = await mountApp({ entries: 30, feeds: 2 });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await wrapper.get(".search-toggle").trigger("click");
+    await typeQuery(wrapper, "Entry 3");
+    expect(rows(wrapper).map((r) => r.id)).toEqual([30, 23, 13, 3]);
+
+    wrapper.findComponent(Sidebar).vm.$emit("select", { kind: "feed", id: 1 });
+    await flush();
+
+    expect(
+      wrapper.findComponent(Sidebar).props("selection"),
+    ).toEqual({ kind: "feed", id: 1 });
+    expect(wrapper.find(".search-row").exists()).toBe(false);
+    expect(list(wrapper).props("activeQuery")).toBe("");
+
+    // Reopening the row starts empty rather than resurrecting the query.
+    await wrapper.get(".search-toggle").trigger("click");
+    expect(
+      (wrapper.get(".search-input").element as HTMLInputElement).value,
+    ).toBe("");
+  });
+
+  it("returns to the Starred view when the search was started from it", async () => {
+    const wrapper = await mountApp({ entries: 30, feeds: 2 });
+    backend.entries.find((e) => e.id === 4)!.is_starred = true;
+    await wrapper.get(".starred-toggle").trigger("click");
+    await flush();
+    expect(
+      wrapper.findComponent(Sidebar).props("selection"),
+    ).toEqual({ kind: "starred" });
+
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await wrapper.get(".search-toggle").trigger("click");
+    await typeQuery(wrapper, "Entry 3");
+    expect(
+      wrapper.findComponent(Sidebar).props("selection"),
+    ).toEqual({ kind: "search" });
+
+    // The toggle ends the search and closes the row.
+    await wrapper.get(".search-toggle").trigger("click");
+    await flush();
+
+    expect(
+      wrapper.findComponent(Sidebar).props("selection"),
+    ).toEqual({ kind: "starred" });
+    expect(wrapper.find(".search-row").exists()).toBe(false);
   });
 });
