@@ -11,7 +11,6 @@ import KeyboardHelp from "./components/KeyboardHelp.vue";
 import UndoBar from "./components/UndoBar.vue";
 import TouchMenu from "./components/TouchMenu.vue";
 import NoticeStack from "./components/NoticeStack.vue";
-import RefreshPanel from "./components/RefreshPanel.vue";
 import SyncNotice from "./components/SyncNotice.vue";
 import TranslationNotice from "./components/TranslationNotice.vue";
 import {
@@ -59,17 +58,13 @@ import {
 } from "./api";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
-import { NOTICE_LINGER_MS } from "./lib/notice";
 import { startSync } from "./lib/sync-state";
 import {
   createRefreshRunner,
   DEFAULT_CONCURRENCY,
   dueTargets,
-  nextDueAt,
   TOUCH_CONCURRENCY,
-  type RefreshPanelState,
-  type RefreshProgress,
-  type RefreshSummary,
+  type FeedResult,
   type RefreshTarget,
 } from "./lib/refresh";
 import { useViewport, useMediaQuery, HOVER_MEDIA_QUERY } from "./lib/viewport";
@@ -259,6 +254,10 @@ function closeReader() {
   // A sheet left open over a screen that is going away would be stranded: the
   // two menus are layers of the reading screen, not of the application.
   paneMenu.value = false;
+  // Back on the list: if it is at its top, rows that arrived while the reader
+  // was away show up now. `v-show` fires no scroll event, so nothing else would
+  // ask for them.
+  flushPendingAtTop();
 }
 
 function openReader() {
@@ -1081,42 +1080,6 @@ async function reload() {
   await runTranslationCycle();
 }
 
-/**
- * What a run that only the schedule started leaves behind: the figures the
- * run changed, and not one row of what the reader is looking at.
- *
- * The loaded window is deliberately not re-queried: in the unread view a
- * re-query would filter out every row the reader has read since loading it,
- * contracting the list under their scroll position. Those rows leave when the
- * reader navigates or refreshes explicitly, where the view's filter applies
- * again. The counts are a different question — badges and the browsing-
- * progress total describe the scope rather than the loaded rows, and would be
- * lying if they stayed behind. The open entry is not re-read either: it is a
- * separate object the pane already holds, and re-reading it mid-article could
- * re-render what the reader is reading.
- *
- * The translation queue still runs, because it is what turns the entries this
- * run stored from their originals into Chinese. It merges what it wrote into
- * the rows already loaded instead of reloading them, so the guarantee above
- * holds for it too: same rows, same order, same scroll position.
- */
-async function refreshAfterAutomaticRun(): Promise<void> {
-  try {
-    await refreshCounts();
-    if (entries.value.length === 0) {
-      // Nothing is loaded, so nothing can be disturbed: a feed whose first
-      // entries arrive on their own must not keep showing an empty list.
-      await loadFirstBatch();
-    } else {
-      total.value = await countEntries(activeView(), scopeOf(selection.value));
-    }
-    await runTranslationCycle();
-    loadError.value = null;
-  } catch (e) {
-    loadError.value = String(e);
-  }
-}
-
 /** Any change of view or scope starts over from the newest batch. */
 function startOver() {
   // Whatever the cursor did before this keypress belongs to the list that is
@@ -1603,10 +1566,6 @@ async function toggleStar(entry: { id: number; is_starred: boolean }) {
 
 /* --- Refresh -------------------------------------------------------------- */
 
-/** How long a run must last before its progress is worth showing. A two-feed
- *  refresh should not flash a panel. */
-const PANEL_DELAY_MS = 400;
-
 /** How often the schedule looks for feeds whose content has gone stale. Two
  *  ticks per shortest interval (a minute), so a due feed is picked up within one
  *  tick rather than a whole interval late. A tick with nothing due sends no
@@ -1620,29 +1579,14 @@ const refreshSettings = ref<RefreshSettings>({
 });
 
 /** Whether a finished run reports with a system notification. Device-local,
- *  default off — the icon badge and the in-app panel are the report unless
+ *  default off — the icon badge and the sidebar counts are the report unless
  *  the reader opts in from the Settings dialog, which also updates this ref
  *  when it saves. */
 const refreshNotification = ref(false);
 
-/** The run in flight, as the panel needs it: a counter, the finished feeds, and
- *  the hosts being left alone. Null while nothing runs. */
-const refreshProgress = ref<RefreshProgress | null>(null);
-/** The last finished run, kept until it is dismissed or replaced. */
-const refreshSummary = ref<RefreshSummary | null>(null);
-/** Whether the panel is on screen at all. */
-const panelOpen = ref(false);
-/** True while a run is dispatching, which is what `busy` means to the panes. */
-const refreshRunning = ref(false);
-
-const busy = computed(() => refreshRunning.value);
-
-/** True from a pull gesture's release until the refresh it asked for settles.
- *  The list holds its own answer to the gesture while the run — or the reason
- *  there is no run — is still being worked out; the snap-back on its own says
- *  nothing about whether anything was heard. */
+/** True from a pull gesture's release until the gesture's own bounded
+ *  acknowledgement ends. The run it may have started carries on regardless. */
 const pullRefreshing = ref(false);
-/** The acknowledgement of a pull that found nothing to fetch. */
 let pullAckTimer: ReturnType<typeof setTimeout> | null = null;
 
 function clearPullAck() {
@@ -1652,8 +1596,6 @@ function clearPullAck() {
   }
 }
 
-let panelTimer: ReturnType<typeof setTimeout> | null = null;
-let summaryTimer: ReturnType<typeof setTimeout> | null = null;
 /** A due-eligible check is resolving or running: the schedule and the
  *  foreground return must not both start one. */
 let dueCheckRunning = false;
@@ -1661,22 +1603,110 @@ let dueCheckRunning = false;
 /** When the automatic check last ran, for the Settings dialog to report. */
 const lastCheckAt = ref<string | null>(null);
 
-function clearPanelTimers() {
-  if (panelTimer !== null) {
-    clearTimeout(panelTimer);
-    panelTimer = null;
+/** Per-run state, reset by `onRunStart`. Only the first arrival of a run may
+ *  merge rows into the list on its own; `runAdded` is what the completion
+ *  notification reports. */
+let listMerged = false;
+let runAdded = 0;
+
+/** Counts are re-read behind a trailing timer so a burst of finishes costs one
+ *  round trip rather than three per feed; a refresh asked for while one is in
+ *  flight is remembered and run once more when it lands. */
+const COUNT_REFRESH_MS = 200;
+let countTimer: ReturnType<typeof setTimeout> | null = null;
+let countRefreshInFlight = false;
+let countRefreshAgain = false;
+
+function clearRefreshTimers() {
+  if (countTimer !== null) {
+    clearTimeout(countTimer);
+    countTimer = null;
   }
-  if (summaryTimer !== null) {
-    clearTimeout(summaryTimer);
-    summaryTimer = null;
+  clearPullAck();
+}
+
+function scheduleCountRefresh() {
+  if (countTimer !== null) return;
+  countTimer = setTimeout(() => {
+    countTimer = null;
+    void runCountRefresh();
+  }, COUNT_REFRESH_MS);
+}
+
+async function runCountRefresh() {
+  if (countRefreshInFlight) {
+    countRefreshAgain = true;
+    return;
+  }
+  countRefreshInFlight = true;
+  try {
+    await refreshCounts();
+    total.value = await countEntries(activeView(), scopeOf(selection.value));
+  } catch (e) {
+    loadError.value = String(e);
+  } finally {
+    countRefreshInFlight = false;
+    if (countRefreshAgain) {
+      countRefreshAgain = false;
+      void runCountRefresh();
+    }
   }
 }
 
-function closePanel() {
-  clearPanelTimers();
-  panelOpen.value = false;
-  refreshSummary.value = null;
-  refreshProgress.value = null;
+/** Whether the reading pane is showing an entry right now: on the wide layout
+ *  a non-null selection is an article beside the list, on the narrow one only
+ *  the open reading screen is. A list shown with a cursor on it is not reading. */
+function readerShowingEntry(): boolean {
+  if (selectedEntryId.value === null) return false;
+  return narrow.value ? readerOpen.value : true;
+}
+
+/** Whether the list can take new rows without moving what the reader is on:
+ *  no open article, and the list sitting at its top. */
+function listFreeAtTop(): boolean {
+  if (entries.value.length === 0) return true;
+  if (readerShowingEntry()) return false;
+  return listRef.value?.atTop() ?? true;
+}
+
+/** Merge rows that arrived above the loaded window, then let translations
+ *  catch up. `loadNewerRows` keeps every loaded row and inserts in one piece. */
+async function mergePendingRows(): Promise<void> {
+  await loadNewerRows();
+  await runTranslationCycle();
+}
+
+/** Flush pending rows on a reader-asked refresh or when the list is shown at
+ *  its top again. Nothing happens away from the top or while an entry is open. */
+function flushPendingAtTop() {
+  if (!newerPending || entries.value.length === 0) return;
+  if (!listFreeAtTop()) return;
+  void mergePendingRows();
+}
+
+/**
+ * One feed finished. Every result refreshes the counts — they carry the new
+ * unread figures and the feed's `last_fetched_at`, which the next trigger's
+ * gating reads. A result that added entries also queues them above the loaded
+ * window; the first such arrival of a run merges them at once when the reader
+ * is free at the top of the list, so reading can start without waiting for the
+ * rest of the run. Later arrivals only move counts until the reader returns to
+ * the top or asks for a refresh.
+ */
+function handleFeedResult(result: FeedResult) {
+  runAdded += result.newEntries;
+  scheduleCountRefresh();
+  if (!result.ok || result.newEntries === 0) return;
+  newerPending = true;
+  if (entries.value.length === 0) {
+    listMerged = true;
+    void loadFirstBatch().then(() => runTranslationCycle());
+    return;
+  }
+  if (listMerged) return;
+  listMerged = true;
+  if (!listFreeAtTop()) return;
+  void mergePendingRows();
 }
 
 /**
@@ -1687,54 +1717,19 @@ function closePanel() {
 const refreshRunner = createRefreshRunner({
   refreshFeed,
   concurrency: () => (touch.value ? TOUCH_CONCURRENCY : DEFAULT_CONCURRENCY),
-  onStart: (total) => {
-    clearPanelTimers();
-    refreshRunning.value = true;
-    refreshSummary.value = null;
-    refreshProgress.value = {
-      total,
-      done: 0,
-      results: [],
-      stopping: false,
-    };
-    // A long run announces itself; a short one only reports its summary.
-    panelTimer = setTimeout(() => {
-      panelTimer = null;
-      panelOpen.value = true;
-    }, PANEL_DELAY_MS);
+  onRunStart: () => {
+    listMerged = false;
+    runAdded = 0;
   },
-  onProgress: (progress) => {
-    refreshProgress.value = progress;
-  },
-  onDone: (summary) => {
+  onFeedResult: (result) => handleFeedResult(result),
+  onSettled: () => {
     dueCheckRunning = false;
-    refreshRunning.value = false;
-    clearPullAck();
-    pullRefreshing.value = false;
-    refreshProgress.value = null;
-    // What this run left alone belongs to its report: the runner saw only the
-    // targets it was handed, so the skipped count travels with the trigger.
-    refreshSummary.value = { ...summary, ...scopeSkips };
-    clearPanelTimers();
-    // The summary outlives the run, so it is shown even when the progress panel
-    // never had time to appear.
-    panelOpen.value = true;
-    if (summary.failed === 0) {
-      summaryTimer = setTimeout(() => {
-        summaryTimer = null;
-        closePanel();
-      }, NOTICE_LINGER_MS);
-    }
-    // A run only the schedule touched updates the figures without moving a
-    // row the reader is looking at; a run any reader trigger joined reloads,
-    // because the reader asked for fresh rows.
-    if (summary.ok + summary.failed > 0) {
-      if (runManualTouched) void reload();
-      else void refreshAfterAutomaticRun();
-    }
-    // The panel is the report only for a reader looking at the application,
-    // and "looking" is measured differently per platform — both readings were
-    // taken from the running apps, not assumed:
+    // The last arrival's counts may still be waiting behind the coalescing
+    // timer; make sure they land.
+    scheduleCountRefresh();
+    // The panel is gone, so the notification is the only out-of-window report.
+    // "Looking" is measured differently per platform — both readings were taken
+    // from the running apps, not assumed:
     //
     // - A desktop window covered by others stays `visible` but loses focus,
     //   so desktop needs `hasFocus()`.
@@ -1745,20 +1740,10 @@ const refreshRunner = createRefreshRunner({
     const looking =
       document.visibilityState === "visible" &&
       (isAndroid() || document.hasFocus());
-    // The setting gates the channel: with it off (the default) a finished run
-    // reports through the badge and the panel only, however far away the
-    // reader is.
-    if (refreshNotification.value && !looking && summary.newEntries > 0) {
-      void notifyRefreshComplete(summary.newEntries);
+    if (refreshNotification.value && !looking && runAdded > 0) {
+      void notifyRefreshComplete(runAdded);
     }
   },
-});
-
-/** What the panel is showing, when it is showing anything. */
-const panelState = computed<RefreshPanelState | null>(() => {
-  if (refreshProgress.value) return { phase: "running", progress: refreshProgress.value };
-  if (refreshSummary.value) return { phase: "done", summary: refreshSummary.value };
-  return null;
 });
 
 /** The targets a selection's refresh covers. Starred is the only scope that
@@ -1795,29 +1780,6 @@ async function targetsFor(sel: Selection): Promise<RefreshTarget[]> {
   }
 }
 
-/** What the trigger behind the run in flight left alone, reported with its
- *  summary. A run only knows what it fetched, so the skipped count is kept
- *  here, and two triggers extending one run add up. */
-let scopeSkips: { skipped: number; nextDueAt: number | null } = {
-  skipped: 0,
-  nextDueAt: null,
-};
-
-/** Whether a reader-initiated trigger has joined the run in flight.
- *
- * A run only the schedule started leaves the loaded rows alone when it
- * finishes (`refreshAfterAutomaticRun`); any reader action — including a pull
- * while such a run is still going — claims the run, and the completion
- * reloads as an explicit refresh does. Reset only when a fresh run starts,
- * so a claim cannot leak into the next one. */
-let runManualTouched = false;
-
-function sooner(a: number | null, b: number | null): number | null {
-  if (a === null) return b;
-  if (b === null) return a;
-  return Math.min(a, b);
-}
-
 /**
  * Start a run for a scope.
  *
@@ -1825,17 +1787,14 @@ function sooner(a: number | null, b: number | null): number | null {
  * feed fetched ten minutes ago with an hour to wait would only spend the
  * reader's connection. `gate: false` lifts that, and is passed only where the
  * reader asked for it by name — a force item on a row's menu says "this scope,
- * now", while an ordinary refresh says "catch up". `quiet` suppresses the report
- * for a check that found nothing due, so the timer never announces its own
- * idleness. `origin` records what started the run: only the schedule's check
- * passes `auto`, and a run no reader has touched leaves the list alone when
- * it finishes (see `refreshAfterAutomaticRun`).
+ * now", while an ordinary refresh says "catch up".
  *
- * Returns whether a run started.
+ * Returns whether a run started. A trigger that finds nothing due returns false
+ * silently: the interface shows no refresh status at all.
  */
 async function refreshScope(
   sel: Selection,
-  options: { gate?: boolean; quiet?: boolean; origin?: "auto" | "manual" } = {},
+  options: { gate?: boolean } = {},
 ): Promise<boolean> {
   let targets: RefreshTarget[];
   try {
@@ -1844,79 +1803,30 @@ async function refreshScope(
     loadError.value = String(e);
     return false;
   }
-  const now = Date.now();
-  let skipped = 0;
-  let nextAt: number | null = null;
   if (options.gate !== false) {
-    const due = dueTargets(targets, now);
-    if (due.length < targets.length) {
-      skipped = targets.length - due.length;
-      nextAt = nextDueAt(targets, now);
-    }
-    targets = due;
+    targets = dueTargets(targets, Date.now());
   }
-  if (targets.length === 0) {
-    if (skipped > 0 && !options.quiet) reportNothingDue(skipped, nextAt);
-    return false;
-  }
-  // A fresh run starts with no skips of its own and carries only this
-  // trigger's claim on it; extending a live one keeps what the earlier
-  // trigger skipped and never gives up a reader's claim to the merged run.
-  if (!refreshRunner.isRunning()) {
-    scopeSkips = { skipped: 0, nextDueAt: null };
-    runManualTouched = options.origin !== "auto";
-  } else if (options.origin !== "auto") {
-    runManualTouched = true;
-  }
-  scopeSkips = {
-    skipped: scopeSkips.skipped + skipped,
-    nextDueAt: sooner(scopeSkips.nextDueAt, nextAt),
-  };
+  if (targets.length === 0) return false;
   refreshRunner.start(targets);
   return true;
 }
 
-/**
- * A bulk refresh in which every feed is inside its minimum interval.
- *
- * Nothing was fetched, so there is no run to report on — but the reader asked
- * for one, and a button that appears to do nothing is the worst answer. The
- * panel reports the skips and when the earliest of them becomes due.
- */
-function reportNothingDue(skipped: number, nextAt: number | null) {
-  clearPanelTimers();
-  refreshRunning.value = false;
-  refreshProgress.value = null;
-  refreshSummary.value = {
-    total: 0,
-    ok: 0,
-    failed: 0,
-    newEntries: 0,
-    stopped: false,
-    results: [],
-    skipped,
-    nextDueAt: nextAt,
-  };
-  panelOpen.value = true;
-  summaryTimer = setTimeout(() => {
-    summaryTimer = null;
-    closePanel();
-  }, NOTICE_LINGER_MS);
-}
-
 function doRefreshAll() {
+  flushPendingAtTop();
   return refreshScope({ kind: "all" });
 }
 
 /** The whole library regardless of its intervals, from the "All entries" row's
  *  force item. Every other route to a bulk refresh stays gated. */
 function doForceRefreshAll() {
+  flushPendingAtTop();
   return refreshScope({ kind: "all" }, { gate: false });
 }
 
 /** A subscription's own refresh, from its row menu: the menu offers both, and
  *  only the force item lifts the feed's minimum interval. */
 function doRefreshOne(feedId: number, force: boolean) {
+  flushPendingAtTop();
   return refreshScope(
     { kind: "feed", id: feedId },
     force ? { gate: false } : {},
@@ -1924,65 +1834,28 @@ function doRefreshOne(feedId: number, force: boolean) {
 }
 
 function doRefreshFolder(folderId: number, force: boolean) {
+  flushPendingAtTop();
   return refreshScope(
     { kind: "folder", id: folderId },
     force ? { gate: false } : {},
   );
 }
 
-/** How long a pull that found nothing to fetch still shows its own answer.
- *  Long enough to be seen, short enough not to look like a run that is coming. */
+/** How long a pull gesture's own acknowledgement stays up after release. */
 const PULL_ACK_MS = 600;
 
-/** The pull gesture: refresh what the list is showing. */
+/** The pull gesture: refresh what the list is showing. The list's indicator is
+ *  acknowledged on its own short timer — the run, if one starts, carries on in
+ *  the background and its entries arrive as they land. */
 async function refreshCurrentList() {
   clearPullAck();
   pullRefreshing.value = true;
-  const started = await refreshScope(selection.value);
-  // A run that already settled — the runner reuses a finished one when every
-  // target it covers was fetched by it — reports no start and no completion,
-  // so nothing would ever take the answer back down.
-  if (started && refreshRunner.isRunning()) return;
-  // Nothing was due, or there is nothing to fetch: the gesture still deserves
-  // an answer. The panel that explains the skips is a separate, slower one —
-  // and for an empty library there is no panel at all.
+  flushPendingAtTop();
+  await refreshScope(selection.value);
   pullAckTimer = setTimeout(() => {
     pullAckTimer = null;
     pullRefreshing.value = false;
   }, PULL_ACK_MS);
-}
-
-function stopRefresh() {
-  refreshRunner.cancel();
-}
-
-/** Fetch only the feeds the last run failed on. */
-async function retryFailedFeeds() {
-  const summary = refreshSummary.value;
-  if (!summary) return;
-  const failed = new Set(
-    summary.results.filter((result) => !result.ok).map((result) => result.feedId),
-  );
-  const targets = feeds.value
-    .filter((feed) => failed.has(feed.id) && !feed.is_paused)
-    .map<RefreshTarget>((feed) => ({
-      feedId: feed.id,
-      url: feed.url,
-      lastFetchedAt: feed.last_fetched_at,
-      minIntervalMinutes: feed.min_interval_minutes,
-    }));
-  if (targets.length === 0) {
-    closePanel();
-    return;
-  }
-  // A retry is not a bulk refresh: the attempt that just failed advanced these
-  // feeds' clocks, and waiting out their intervals is exactly what the reader
-  // is asking not to do.
-  scopeSkips = { skipped: 0, nextDueAt: null };
-  // The retry is a button the reader pressed, so the run it starts (or joins)
-  // is theirs: it reloads on completion like any explicit refresh.
-  runManualTouched = true;
-  refreshRunner.start(targets);
 }
 
 function onFeedSaved() {
@@ -2341,16 +2214,15 @@ function flushOnLeave() {
 
 /**
  * Run a check for the whole library, once at a time. The guard keeps two ticks
- * from starting two runs; it is cleared when the run reports its summary, and a
- * check that found nothing due has nothing to wait for.
+ * from starting two runs; it is cleared when the run settles, and a check that
+ * found nothing due has nothing to wait for.
  */
 async function dueRefresh(sel: Selection) {
   if (dueCheckRunning) return;
   dueCheckRunning = true;
-  // Quiet: a check that finds everything inside its interval says nothing. The
-  // reader did not ask for it, so there is nothing to answer — and the run it
-  // does start is the schedule's, which leaves the loaded rows alone.
-  const started = await refreshScope(sel, { quiet: true, origin: "auto" });
+  // A check that finds everything inside its interval says nothing: the reader
+  // did not ask for it, and no refresh status is shown anywhere.
+  const started = await refreshScope(sel);
   if (!started) dueCheckRunning = false;
 }
 
@@ -2456,7 +2328,7 @@ onBeforeUnmount(() => {
   document.removeEventListener("keydown", onKeydown);
   document.removeEventListener("visibilitychange", onVisibilityChange);
   stopTicking();
-  clearPanelTimers();
+  clearRefreshTimers();
   window.removeEventListener("blur", flushOnLeave);
   window.removeEventListener("beforeunload", flushOnLeave);
   clearPrefixTimer();
@@ -2483,7 +2355,6 @@ onBeforeUnmount(() => {
       :feeds="feeds"
       :folders="folders"
       :selection="selection"
-      :busy="busy"
       :all-badge-count="allBadgeCount"
       :starred-count="counts.starred_entries"
       :unread-count="counts.unread_entries"
@@ -2504,9 +2375,9 @@ onBeforeUnmount(() => {
       :selected-entry-id="selectedEntryId"
       :view="displayView"
       :unread-filter-available="selection.kind !== 'starred' && selection.kind !== 'search'"
+      :unread-total="selectionUnread"
       :starred-active="selection.kind === 'starred'"
       :starred-return-label="starredReturnLabel"
-      :busy="busy"
       :viewed-count="viewedCount"
       :total="total"
       :has-more="hasMore"
@@ -2574,7 +2445,6 @@ onBeforeUnmount(() => {
     />
     <SettingsDialog
       v-if="settingsOpen"
-      :busy="busy"
       :last-check="lastCheckAt"
       @close="settingsOpen = false"
       @changed="reload"
@@ -2607,17 +2477,9 @@ onBeforeUnmount(() => {
       :touch="touch"
       @close="closeGallery"
     />
-    <!-- One stacked region for both reports, so a batch mark's undo offer and
-         a refresh's progress can never cover each other. -->
+    <!-- One stacked region for the transient notices, so a batch mark's undo
+         offer and a sync report can never cover each other. -->
     <NoticeStack>
-      <RefreshPanel
-        v-if="panelOpen && panelState"
-        :state="panelState"
-        :titles="feedTitles"
-        @stop="stopRefresh"
-        @retry="retryFailedFeeds"
-        @dismiss="closePanel"
-      />
       <UndoBar
         v-if="pendingUndo"
         :count="pendingUndo.ids.length"

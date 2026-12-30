@@ -16,7 +16,6 @@ const props = defineProps<{
   feeds: Feed[];
   folders: Folder[];
   selection: Selection;
-  busy: boolean;
   /** The count the "All entries" row badges: the entries its list shows under
    *  the filter currently in effect — the library's unread entries, or every
    *  stored entry. Not the library size unconditionally. */
@@ -218,7 +217,6 @@ const items = computed<SidebarItem[]>(() => {
           :items="globalMenuItems()"
           trigger-title="All entries actions"
           :touch="props.narrow === true"
-          :disabled="busy"
           @select="onGlobalMenu"
         />
       </div>
@@ -280,7 +278,6 @@ const items = computed<SidebarItem[]>(() => {
             :items="folderMenuItems(item.folder)"
             trigger-title="Folder actions"
             :touch="props.narrow === true"
-            :disabled="busy"
             @select="(key) => onFolderMenu(key, item.folder)"
           />
         </div>
@@ -323,7 +320,6 @@ const items = computed<SidebarItem[]>(() => {
             :items="feedMenuItems(item.feed)"
             trigger-title="Feed actions"
             :touch="props.narrow === true"
-            :disabled="busy"
             @select="(key) => onFeedMenu(key, item.feed)"
           />
           <span

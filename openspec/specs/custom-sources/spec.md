@@ -30,6 +30,7 @@ The system SHALL accept a URL of the form `timeline://<source>/<path>` in the sa
 - **WHEN** the reader opens the edit dialog of a custom-source subscription
 - **THEN** it offers the same folder, custom title, and interval controls as for a feed, and shows the subscription's URL
 
+
 ### Requirement: The URL alone identifies the subscription
 
 A custom-source URL SHALL carry no fragment, and SHALL carry parameters only when the source it names accepts them. A source that accepts no parameters SHALL have a URL carrying one refused, with a message stating that the source takes no parameters and that a variant of a source is a path. A source that accepts parameters SHALL validate them, SHALL refuse a URL whose parameters it does not accept with a message naming what it does accept, and SHALL write the canonical form of the URL — its parameters included — so that the same subscription written differently is one subscription rather than two. The system SHALL store the canonical form of the URL rather than the text the reader typed, so that two spellings of one source are one subscription rather than two.
@@ -59,24 +60,6 @@ A custom-source URL SHALL carry no fragment, and SHALL carry parameters only whe
 - **WHEN** the reader subscribes to a source whose URL carries parameters and later submits the same subscription with its parameters in another order, or with a parameter the source drops when it writes the canonical form
 - **THEN** the existing subscription is selected and fetched, and no second subscription is created
 
-### Requirement: An unknown source is refused, and an uncollectable subscription fails visibly
-
-The system SHALL refuse to add a custom-source URL whose source or path this build does not provide, and the error SHALL name the sources this build provides. When a source's paths are open-ended — a path followed by a value the source accepts — the error SHALL state how such a path is written and which values are accepted, rather than list every path, and the accepted range SHALL be enforceable without asking the network. A subscription naming a source this build does not provide — for instance one created by a newer build and received through sync — SHALL stay in the library, SHALL fail its refresh with a message saying the source is unknown to this build, SHALL NOT be reported as a network failure, and SHALL NOT be removed. One such subscription SHALL NOT prevent other subscriptions in the same run from being fetched.
-
-#### Scenario: Unknown source at add time
-
-- **WHEN** the reader submits `timeline://example/news` and no source of that name exists in this build
-- **THEN** no subscription is created and the error names the sources this build provides
-
-#### Scenario: Unknown path at add time
-
-- **WHEN** the reader submits a URL whose source exists but whose path that source does not offer
-- **THEN** no subscription is created and the error names the paths that source offers, and how a further value after a path is written when the source accepts one
-
-#### Scenario: A synced subscription this build cannot collect
-
-- **WHEN** a refresh covers a subscription whose source is unknown to this build alongside subscriptions it does collect
-- **THEN** the refresh panel reports the unknown source as such, the other subscriptions are fetched, and the uncollectable subscription remains in the library
 
 ### Requirement: A source decides what identifies its entries
 
@@ -92,6 +75,7 @@ Each built-in source SHALL derive the identity of the entries it collects and SH
 - **WHEN** one collection reports the same article more than once
 - **THEN** the article is stored once and appears once in the entry list
 
+
 ### Requirement: BBC Chinese is provided as a built-in source
 
 The system SHALL provide the sources `timeline://bbc/zhongwen/simp` and `timeline://bbc/zhongwen/trad`, collecting BBC Chinese's current articles with their titles, article links, and publication times. The identity of an entry from these sources SHALL be the article's own address, independent of any positional marker the publisher attaches to an entry, so that the same article collected at different times remains the same stored entry.
@@ -105,6 +89,7 @@ The system SHALL provide the sources `timeline://bbc/zhongwen/simp` and `timelin
 
 - **WHEN** the publisher's entry carries tracking parameters on its article link, and those parameters change or disappear on a later collection
 - **THEN** the article is still recognized as the same entry
+
 
 ### Requirement: Douban's hot lists are provided as built-in sources
 
@@ -144,6 +129,7 @@ The system SHALL provide the source `douban` with the paths `movie_hot`, `tv_hot
 
 - **WHEN** the reader subscribes to `timeline://douban/tv_hot`
 - **THEN** every collected entry carries the cover art Douban publishes for that series, and its body names the series' region, genre and episode count as the list provides them
+
 
 ### Requirement: DXY's article list is provided as a built-in source
 
@@ -204,6 +190,7 @@ no entries.
   provide
 - **THEN** the error names `dxy` and its `articles` path among the sources this
   build provides
+
 
 ### Requirement: 财新's news and photo lists are provided as a built-in source
 
@@ -280,6 +267,7 @@ first collected.
   provide
 - **THEN** the error names `caixin` and its `news` path among the sources this
   build provides
+
 
 ### Requirement: 财新's author blog list is provided as a built-in source
 
@@ -388,6 +376,7 @@ when it was published rather than by when it was collected.
 - **THEN** the error names `caixin` among the sources this build provides, and
   an unknown path of `caixin` states the shape of its blog path alongside its
   `news` path
+
 
 ### Requirement: FitGirl's feed is provided as a built-in source
 
@@ -523,6 +512,7 @@ two skipped kinds, SHALL be a successful collection carrying no entries.
 - **THEN** the error names `fitgirl` and its `feed` path among the sources this
   build provides
 
+
 ### Requirement: CDT's feed is provided as a built-in source
 
 The system SHALL provide the source `cdt` with the path `news`, collecting
@@ -633,6 +623,7 @@ carrying no entries.
 - **THEN** the error names `cdt` and its `news` path among the sources this
   build provides
 
+
 ### Requirement: Gold price is provided as a built-in source
 
 The system SHALL provide the source `gold-price` with the path `new`,
@@ -714,6 +705,7 @@ refusal, and SHALL NOT be recorded as a collection that found nothing.
 - **THEN** the error names `gold-price` and its `new` path among the sources
   this build provides
 
+
 ### Requirement: A gold-price entry is identified by the reading's timestamp
 
 The identity of an entry from `gold-price` SHALL be the `updatedAt` the API
@@ -776,6 +768,7 @@ same reading SHALL pair their read and star marks for it through sync.
   later collection finds both quotes still stamped `08:41:48Z`
 - **THEN** no entry is added: that entry gains its gram figure in place, and
   its read and star state are unchanged
+
 
 ### Requirement: 联合早报's china article list is provided as a built-in source
 
@@ -916,6 +909,7 @@ collection carrying no entries.
 - **THEN** the error names `lianhezaobao` and its `china` path among the sources
   this build provides
 
+
 ### Requirement: X's home timeline is provided as a built-in source
 
 The system SHALL provide the source `x.com` with the path `home`, collecting the
@@ -975,6 +969,7 @@ found nothing.
 - **THEN** the collection fails with a message saying that no item was read, and
   the subscription is not reported as having collected nothing
 
+
 ### Requirement: The X source collects with a cookie the reader stores
 
 The X timeline is not readable anonymously, so the source SHALL collect with a
@@ -1014,6 +1009,7 @@ carries it.
 - **THEN** the document they exchange carries no cookie, and the other
   installation's X collections still fail for want of one
 
+
 ### Requirement: The X source recovers when X rotates what its endpoint requires
 
 The identifiers X's home-timeline endpoint requires change when X ships
@@ -1044,6 +1040,7 @@ SHALL fail the collection with the status the endpoint returned.
 - **THEN** the collection fails with the status the endpoint returned, and the
   failure is not reported as an empty timeline
 
+
 ### Requirement: An X entry is identified by the status address of the tweet it stands for
 
 Each entry's identity and link SHALL be the status address of the tweet the
@@ -1073,6 +1070,7 @@ of it SHALL be one stored entry rather than two rows carrying the same text.
 - **WHEN** the timeline carries two tweets with different ids
 - **THEN** each occupies its own row with its own read state
 
+
 ### Requirement: A source publishes the URLs a reader can subscribe to
 
 Each source SHALL make the subscription URLs it accepts available for suggestion, derived from the same name, paths and parameters it resolves, so a build's offered URLs cannot disagree with the URLs its resolver accepts. A source whose path space is open-ended SHALL be offered in a form it accepts without a further value; it SHALL NOT be offered as a template containing a placeholder. A source whose accepted URLs carry parameters SHALL be offered in a form that carries them. Every offered URL SHALL resolve to the source that offers it, in its canonical form.
@@ -1096,6 +1094,7 @@ Each source SHALL make the subscription URLs it accepts available for suggestion
 
 - **WHEN** the offered URLs are read for the source names they carry
 - **THEN** each name is one this build provides, and no source this build provides is missing from the offers
+
 
 ### Requirement: A tweet X delivers wrapped is read through the wrapper
 
@@ -1140,6 +1139,7 @@ fail the collection: the placeholder is one item's loss, not the timeline's.
   placeholder it will not hand over
 - **THEN** that item yields no entry, the collection succeeds, and the other
   items are unaffected
+
 
 ### Requirement: An X entry shows its text before its pictures and takes a cover only from its own picture
 
@@ -1235,6 +1235,7 @@ answer carries that address, so that a quote is never silently absent.
   its address
 - **THEN** the entry shows the quote as a link to that address, and the row
   carries no quoted text it does not have
+
 
 ### Requirement: SakuraFrp account status is provided as a built-in source
 
@@ -1378,6 +1379,7 @@ no image, and SHALL carry no author.
 - **THEN** the offers carry `timeline://natfrp/status` and that URL resolves to
   itself
 
+
 ### Requirement: A SakuraFrp entry is identified by its collection instant
 
 The identity of an entry from `natfrp` SHALL be the instant the collection ran,
@@ -1425,6 +1427,7 @@ pair them.
   ten minutes
 - **THEN** the entries already stored keep their identities and their read and
   star state, and only later snapshots are recorded at the finer rate
+
 
 ### Requirement: The SakuraFrp source collects with an access key the reader stores
 
@@ -1625,3 +1628,23 @@ icon, whichever variant it collects.
 - **THEN** one of them names `google.com` and carries a `url` parameter holding
   a complete Google News address, contains no placeholder text, and subscribing
   to that URL is accepted
+
+
+### Requirement: An unknown source is refused, and an uncollectable subscription fails without blocking the run
+
+The system SHALL refuse to add a custom-source URL whose source or path this build does not provide, and the error SHALL name the sources this build provides. When a source's paths are open-ended — a path followed by a value the source accepts — the error SHALL state how such a path is written and which values are accepted, rather than list every path, and the accepted range SHALL be enforceable without asking the network. A subscription naming a source this build does not provide — for instance one created by a newer build and received through sync — SHALL stay in the library, SHALL fail its refresh with a message saying the source is unknown to this build, SHALL NOT be reported as a network failure, and SHALL NOT be removed. One such subscription SHALL NOT prevent other subscriptions in the same run from being fetched.
+
+#### Scenario: Unknown source at add time
+
+- **WHEN** the reader submits `timeline://example/news` and no source of that name exists in this build
+- **THEN** no subscription is created and the error names the sources this build provides
+
+#### Scenario: Unknown path at add time
+
+- **WHEN** the reader submits a URL whose source exists but whose path that source does not offer
+- **THEN** no subscription is created and the error names the paths that source offers, and how a further value after a path is written when the source accepts one
+
+#### Scenario: A synced subscription this build cannot collect
+
+- **WHEN** a refresh covers a subscription whose source is unknown to this build alongside subscriptions it does collect
+- **THEN** the other subscriptions are still fetched, the uncollectable subscription fails without interrupting them, and it remains in the library

@@ -1262,13 +1262,14 @@ describe("pulling the list to refresh", () => {
     expect(backend.countCalls("refresh_feed")).toBe(before);
   });
 
-  it("reports the pull in the panel rather than refreshing silently", async () => {
+  it("refreshes without showing a progress panel", async () => {
     const wrapper = await mountApp();
     backend.defaultRefresh = { new_entries: 2 };
 
     await pullList(wrapper, 200);
 
-    expect(wrapper.find(".refresh-panel").exists()).toBe(true);
+    expect(backend.countCalls("refresh_feed")).toBeGreaterThan(0);
+    expect(wrapper.find(".refresh-panel").exists()).toBe(false);
   });
 
   it("does not start a second run while one is in flight", async () => {
@@ -1286,12 +1287,12 @@ describe("pulling the list to refresh", () => {
 });
 
 /**
- * The gesture's own answer. The list snapping back says nothing about whether
- * anything was heard, so it stays where the reader left it until the run it
- * asked for has settled.
+ * The gesture's own answer. It is a short bounded acknowledgement of the pull,
+ * not a progress indicator: the run it asked for carries on in the background.
  */
 describe("the pull's feedback", () => {
-  it("holds the refresh on screen until the run settles", async () => {
+  it("acknowledges the pull briefly without waiting for the run", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const wrapper = await mountApp();
     const gate = backend.holdNext("refresh_feed");
 
@@ -1302,13 +1303,15 @@ describe("the pull's feedback", () => {
       "translateY(56px)",
     );
 
-    gate.release();
-    await flush();
-
+    // The run is still in flight, yet the gesture's acknowledgement ends.
+    await vi.advanceTimersByTimeAsync(600);
     expect(wrapper.get(".pull-hint").text()).not.toContain("Refreshing…");
     expect(wrapper.get(".entries").attributes("style")).toContain(
       "translateY(0px)",
     );
+
+    gate.release();
+    await flush();
   });
 
   it("answers a pull that found nothing to fetch, then gets out of the way", async () => {

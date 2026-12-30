@@ -269,6 +269,76 @@ describe("narrow layout", () => {
     expect(list(wrapper).isVisible()).toBe(true);
   });
 
+  it("shows the list's total unread count on the narrow filter control", async () => {
+    // 300 entries, a third start read: 200 unread, and one batch of rows is
+    // loaded. The badge is the scope's total; the batch mark is the loaded rows.
+    backend = new FakeBackend({ entries: 300, feeds: 1 });
+    harness.backend = backend;
+    const wrapper = mount(App, { attachTo: document.body });
+    await flush();
+
+    expect(list(wrapper).props("unreadTotal")).toBe(200);
+    expect(wrapper.get(".filter-toggle .filter-badge").text()).toBe("200");
+    // All 50 loaded rows are unread in this scope.
+    expect(wrapper.get(".mark-rendered").text()).toContain("50");
+    // The drawer stays the place for per-scope figures; the badge is inside
+    // the filter control, not a new control in the bar.
+    expect(wrapper.findAll(".list-header .filter-toggle")).toHaveLength(1);
+  });
+
+  it("hides the badge where the selection has no unread figure", async () => {
+    const wrapper = await mountApp();
+
+    sidebar(wrapper).vm.$emit("select", { kind: "starred" });
+    await flush();
+
+    expect(wrapper.find(".filter-toggle").exists()).toBe(false);
+    expect(wrapper.find(".filter-badge").exists()).toBe(false);
+  });
+
+  it("shows pending rows when the reading screen closes onto the top of the list", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const wrapper = await mountApp();
+    const first = list(wrapper).props("entries")[0] as { id: number };
+    await wrapper.get(".entry").trigger("click");
+    await flush();
+    expect(pane(wrapper).isVisible()).toBe(true);
+    const loaded = (list(wrapper).props("entries") as { id: number }[]).map((r) => r.id);
+
+    // A run stores one new entry while the reader is reading it: counts move,
+    // rows stay, and the new row waits.
+    backend.entries.push({
+      id: 13,
+      feed_id: 1,
+      title: "Entry 13",
+      link: null,
+      content_html: "<p>Body 13</p>",
+      excerpt: "Body 13",
+      image_url: null,
+      published_at: "2026-01-02T00:00:00+00:00",
+      sort_key: "2026-01-02T00:00:00+00:00",
+      is_read: false,
+      is_starred: false,
+    });
+    backend.defaultRefresh = { new_entries: 1 };
+    wrapper.findComponent(Sidebar).vm.$emit("force-refresh-all");
+    await vi.advanceTimersByTimeAsync(250);
+    await flush();
+
+    expect((list(wrapper).props("entries") as { id: number }[]).map((r) => r.id)).toEqual(
+      loaded,
+    );
+    expect(pane(wrapper).props("entry")?.id).toBe(first.id);
+
+    // Back on the list, which is at its top: the pending row appears now.
+    await pane(wrapper).get(".back").trigger("click");
+    await flush();
+
+    const after = (list(wrapper).props("entries") as { id: number }[]).map((r) => r.id);
+    expect(after[0]).toBe(13);
+    expect(after.slice(1)).toEqual(loaded);
+  });
+
   it("passes the layout down so rows and header can adapt", async () => {
     const wrapper = await mountApp();
 

@@ -53,7 +53,7 @@ function backendWith(handlers: Handlers) {
 
 function mountDialog() {
   return mount(SettingsDialog, {
-    props: { busy: false, lastCheck: null },
+    props: { lastCheck: null },
     global: { stubs: { teleport: true } },
   });
 }
@@ -319,7 +319,7 @@ describe("automatic updating", () => {
   it("says when the last check ran", async () => {
     backendWith({ load_refresh_settings: () => ({ enabled: true }) });
     const wrapper = mount(SettingsDialog, {
-      props: { busy: false, lastCheck: "2026-11-28T10:00:00+00:00" },
+      props: { lastCheck: "2026-11-28T10:00:00+00:00" },
       global: { stubs: { teleport: true } },
     });
     await flush();

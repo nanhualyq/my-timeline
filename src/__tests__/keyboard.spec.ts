@@ -630,11 +630,11 @@ describe("reloads and paging", () => {
     const open = cursorId(wrapper)!;
     expect(cursorIndex(wrapper)).toBe(5);
 
-    // The entry is gone by the time the refresh re-reads it.
+    // The entry is gone by the time the list is reloaded.
     const stale = backend.entries.findIndex((e) => e.id === open);
     backend.entries.splice(stale, 1);
 
-    await wrapper.find(".refresh-all").trigger("click");
+    wrapper.findComponent(Sidebar).vm.$emit("changed");
     await flush();
 
     expect(cursorId(wrapper)).not.toBe(open);

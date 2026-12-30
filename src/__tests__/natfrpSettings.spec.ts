@@ -45,7 +45,7 @@ function natfrpBackend(stored: string | null) {
 
 function mountDialog() {
   return mount(SettingsDialog, {
-    props: { busy: false, lastCheck: null },
+    props: { lastCheck: null },
     global: { stubs: { teleport: true } },
   });
 }

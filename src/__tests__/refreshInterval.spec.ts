@@ -301,7 +301,7 @@ describe("the timer", () => {
 });
 
 describe("a bulk refresh and the minimum interval", () => {
-  it("skips a feed inside its interval and still reports the run", async () => {
+  it("skips a feed inside its interval and shows nothing about it", async () => {
     const justNow = new Date().toISOString();
     const wrapper = await mountApp({ lastFetchedAt: justNow, interval: 60 });
     const before = calls("refresh_feed").length;
@@ -310,12 +310,11 @@ describe("a bulk refresh and the minimum interval", () => {
     await flush();
 
     expect(calls("refresh_feed").length).toBe(before);
-    const panel = wrapper.find(".refresh-panel");
-    expect(panel.exists()).toBe(true);
-    expect(panel.text()).toContain("No new entries");
+    expect(wrapper.find(".refresh-panel").exists()).toBe(false);
+    expect(wrapper.find(".notice-stack").text()).toBe("");
   });
 
-  it("fetches the feeds that are due and leaves the rest out of the summary", async () => {
+  it("fetches only the feeds that are due", async () => {
     const stale = new Date(Date.now() - 3 * 60 * 60_000).toISOString();
     const justNow = new Date().toISOString();
     // The library must be stored this way before the app reads it: the app
@@ -335,7 +334,6 @@ describe("a bulk refresh and the minimum interval", () => {
     const fetched = calls("refresh_feed").slice(before);
     expect(fetched).toHaveLength(1);
     expect(fetched[0].args).toEqual({ feedId: 1 });
-    expect(wrapper.find(".refresh-panel").text()).not.toContain("skipped");
   });
 
   it("gates a single feed's ordinary refresh from its row menu", async () => {
@@ -347,7 +345,7 @@ describe("a bulk refresh and the minimum interval", () => {
     await flush();
 
     expect(calls("refresh_feed").length).toBe(before);
-    expect(wrapper.find(".refresh-panel").exists()).toBe(true);
+    expect(wrapper.find(".refresh-panel").exists()).toBe(false);
   });
 
   it("fetches a single feed whose force refresh names it, interval or not", async () => {
@@ -361,7 +359,6 @@ describe("a bulk refresh and the minimum interval", () => {
     const fetched = calls("refresh_feed").slice(before);
     expect(fetched).toHaveLength(1);
     expect(fetched[0].args).toEqual({ feedId: 2 });
-    expect(wrapper.find(".refresh-panel").text()).not.toContain("skipped");
   });
 
   it("fetches a folder's feeds on its force refresh, interval or not", async () => {
@@ -379,7 +376,6 @@ describe("a bulk refresh and the minimum interval", () => {
     const fetched = calls("refresh_feed").slice(before);
     expect(fetched).toHaveLength(1);
     expect(fetched[0].args).toEqual({ feedId: 1 });
-    expect(wrapper.find(".refresh-panel").text()).not.toContain("skipped");
   });
 
   it("fetches the whole library on the All entries force refresh, interval or not", async () => {
@@ -392,24 +388,26 @@ describe("a bulk refresh and the minimum interval", () => {
 
     const fetched = calls("refresh_feed").slice(before);
     expect(fetched).toHaveLength(2);
-    expect(wrapper.find(".refresh-panel").text()).not.toContain("skipped");
   });
 
-  it("retries a failed feed without waiting for its interval", async () => {
+  it("keeps a failed run silent and advances the feed's clock", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const wrapper = await mountApp({ feeds: 1, lastFetchedAt: null, interval: 60 });
     backend.defaultRefresh = { error: "HTTP 500 Internal Server Error", http_status: 500 };
 
     await wrapper.find(".refresh-all").trigger("click");
+    await vi.advanceTimersByTimeAsync(250);
     await flush();
-    // The failed attempt advanced the feed's clock, so a second bulk refresh
-    // would skip it; the retry action must not.
+
+    // The failed attempt advanced the feed's clock, a second bulk refresh is
+    // gated on it, and nothing in the application mentions the failure.
     expect(backend.feeds[0].last_fetched_at).not.toBeNull();
+    expect(wrapper.find(".refresh-panel").exists()).toBe(false);
+    expect(wrapper.find(".notice-stack").text()).toBe("");
     const before = calls("refresh_feed").length;
-
-    await wrapper.find(".panel-foot .panel-action").trigger("click");
+    await wrapper.find(".refresh-all").trigger("click");
     await flush();
-
-    expect(calls("refresh_feed").length).toBe(before + 1);
+    expect(calls("refresh_feed").length).toBe(before);
   });
 });
 
@@ -460,27 +458,6 @@ describe("paused feeds take part in no refresh", () => {
     await flush();
 
     expect(calls("refresh_feed").length).toBe(before);
-  });
-
-  it("leaves a paused feed out of a retry of failed feeds", async () => {
-    const b = pausedLibrary([]);
-    b.defaultRefresh = { error: "HTTP 500 Internal Server Error", http_status: 500 };
-    const wrapper = mount(App, { attachTo: document.body });
-    await flush();
-
-    await wrapper.find(".refresh-all").trigger("click");
-    await flush();
-    // Pause the second failed feed before retrying the run's failures.
-    b.feeds[1].is_paused = true;
-    wrapper.findComponent(Sidebar).vm.$emit("changed");
-    await flush();
-    const before = calls("refresh_feed").length;
-
-    await wrapper.find(".panel-foot .panel-action").trigger("click");
-    await flush();
-
-    const fetched = calls("refresh_feed").slice(before);
-    expect(fetched.map((c) => c.args.feedId).sort()).toEqual([1, 3]);
   });
 
   it("leaves a paused feed out of a folder refresh", async () => {

@@ -44,7 +44,7 @@ function backend(urls: string[]): { calls: Call[] } {
 function mountDialog() {
   // The dialog teleports to <body>; the stub keeps it inside the wrapper.
   return mount(SettingsDialog, {
-    props: { busy: false, lastCheck: null },
+    props: { lastCheck: null },
     global: { stubs: { teleport: true } },
   });
 }

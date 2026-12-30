@@ -317,7 +317,7 @@ describe("the translation cycle", () => {
     expect(listCalls()).toHaveLength(1); // none for the batch
   });
 
-  it("catches up after a run only the schedule started", async () => {
+  it("catches up after a run the schedule started stores a new entry", async () => {
     vi.useFakeTimers();
     try {
       backend = new FakeBackend({ entries: 6, feeds: 1 });
@@ -337,18 +337,32 @@ describe("the translation cycle", () => {
       backend.translationWrites = [
         { id: 5, title_zh: "条目五", excerpt_zh: "摘要五" },
       ];
+      // The scheduled run stores one new entry; the first arrival merges it
+      // into the top of the list and the translation queue catches up.
+      backend.defaultRefresh = { new_entries: 1 };
+      backend.entries.push({
+        id: 7,
+        feed_id: 1,
+        title: "Entry 7",
+        link: null,
+        content_html: "<p>Body 7</p>",
+        excerpt: "Body 7",
+        image_url: null,
+        published_at: "2026-01-02T00:00:00+00:00",
+        sort_key: "2026-01-02T00:00:00+00:00",
+        is_read: false,
+        is_starred: false,
+      });
       await vi.advanceTimersByTimeAsync(60_000);
       await vi.advanceTimersByTimeAsync(0);
 
       expect(
         translateCalls(),
-        "one round for the run's batch, then `pending: false` ends it",
+        "one round for the arrival's rows, then `pending: false` ends it",
       ).toHaveLength(2);
-      expect(
-        listCalls().length,
-        "a run the reader did not start still must not move the list",
-      ).toBe(loadsBefore);
-      expect(wrapper.findAll(".entry-title")[0].text()).toBe("条目五");
+      // The only list query is the merge of the rows that arrived.
+      expect(listCalls().length).toBe(loadsBefore + 1);
+      expect(wrapper.findAll(".entry-title")[1].text()).toBe("条目五");
       wrapper.unmount();
     } finally {
       vi.useRealTimers();

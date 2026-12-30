@@ -265,7 +265,7 @@ describe("selection and refresh", () => {
     expect(list(wrapper).props("hasMore"), "feed 2 still has more").toBe(true);
   });
 
-  it("reports a folder refresh in the panel instead of a dialog", async () => {
+  it("refreshes a folder without a panel or a dialog", async () => {
     const wrapper = await mountApp({ entries: 12, feeds: 2, view: "all" });
     backend.folders.push({ id: 1, name: "Tech", unread_count: 0, feeds: [] });
     backend.feeds[1].folder_id = 1;
@@ -276,26 +276,23 @@ describe("selection and refresh", () => {
     wrapper.findComponent(Sidebar).vm.$emit("refreshFolder", 1);
     await flush();
 
-    // Only the folder's feed was fetched, and the outcome is a notice rather
-    // than a modal the reader has to dismiss.
+    // Only the folder's feed was fetched, and nothing is shown about the run.
     expect(backend.countCalls("refresh_feed")).toBe(1);
-    expect(wrapper.find(".refresh-panel").exists()).toBe(true);
+    expect(wrapper.find(".refresh-panel").exists()).toBe(false);
     expect(dialog.message).not.toHaveBeenCalled();
   });
 
-  it("re-reads the whole loaded window on refresh instead of one batch", async () => {
+  it("does not re-query the loaded window on refresh", async () => {
     const wrapper = await mountApp({ entries: 120, feeds: 1, view: "all" });
     list(wrapper).vm.$emit("loadMore");
     await flush();
     expect(rows(wrapper)).toHaveLength(100);
+    const before = listCalls().length;
 
     list(wrapper).vm.$emit("refreshAll");
     await flush();
 
-    const calls = listCalls();
-    const last = calls[calls.length - 1];
-    expect(last.args.limit, "re-reads what is loaded, not a page").toBe(100);
-    expect(last.args.after).toBeNull();
+    expect(listCalls().length, "a run never re-queries the list").toBe(before);
     expect(rows(wrapper), "the reader's place is kept").toHaveLength(100);
     expect(list(wrapper).props("hasMore"), "20 entries still below").toBe(true);
   });
@@ -467,6 +464,7 @@ describe("the icon badge", () => {
   });
 
   it("follows a refresh run that adds entries", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const wrapper = await mountApp({ entries: 6, feeds: 1, view: "all" });
     expect(badge.setUnreadBadge).toHaveBeenLastCalledWith(4);
 
@@ -489,6 +487,7 @@ describe("the icon badge", () => {
     backend.defaultRefresh = { new_entries: 2 };
 
     list(wrapper).vm.$emit("refreshAll");
+    await vi.advanceTimersByTimeAsync(250);
     await flush();
 
     expect(badge.setUnreadBadge).toHaveBeenLastCalledWith(6);
@@ -1543,24 +1542,27 @@ describe("the retention schedule", () => {
   });
 });
 
-describe("an automatic run and the loaded rows", () => {
-  /** One stored entry newer than everything the seeded library holds. */
-  function newerEntry(id: number): StoredEntry {
-    return {
-      id,
-      feed_id: 1,
-      title: `Entry ${id}`,
-      link: `https://example.test/${id}`,
-      content_html: `<p>Body ${id}</p>`,
-      excerpt: `Body ${id}`,
-      image_url: null,
-      published_at: "2026-01-01T03:00:00+00:00",
-      sort_key: "2026-01-01T03:00:00+00:00",
-      is_read: false,
-      is_starred: false,
-    };
-  }
+function newerEntry(
+  id: number,
+  feedId = 1,
+  sort = "2026-01-01T03:00:00+00:00",
+): StoredEntry {
+  return {
+    id,
+    feed_id: feedId,
+    title: `Entry ${id}`,
+    link: `https://example.test/${id}`,
+    content_html: `<p>Body ${id}</p>`,
+    excerpt: `Body ${id}`,
+    image_url: null,
+    published_at: sort,
+    sort_key: sort,
+    is_read: false,
+    is_starred: false,
+  };
+}
 
+describe("an automatic run and the loaded rows", () => {
   it("leaves the loaded rows alone while the counts catch up", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const wrapper = await mountApp({ entries: 150, feeds: 1, refreshEnabled: true });
@@ -1572,8 +1574,9 @@ describe("an automatic run and the loaded rows", () => {
       const stored = backend.entries.find((e) => e.id === row.id);
       if (stored) stored.is_read = true;
     }
-    // The entry opens as read already, so opening it writes no counts of its
-    // own: what the figures hold below is exactly what the tick must fix.
+    // Opening an entry marks the reader as reading: arrivals must not move
+    // the rows behind it. The entry opens as read already, so opening it
+    // writes no counts of its own.
     list(wrapper).vm.$emit("select", rows(wrapper)[0]);
     await flush();
     expect(pane(wrapper).props("entry")?.id).toBe(rows(wrapper)[0].id);
@@ -1591,8 +1594,10 @@ describe("an automatic run and the loaded rows", () => {
 
     // The scheduled fetch stores one more entry for this scope.
     backend.entries.push(newerEntry(151));
+    backend.defaultRefresh = { new_entries: 1 };
 
     await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(250);
     await flush();
 
     expect(rows(wrapper).map((r) => r.id), "not one row moves").toEqual(before.rows);
@@ -1611,15 +1616,55 @@ describe("an automatic run and the loaded rows", () => {
     expect(rows(wrapper)).toHaveLength(0);
 
     backend.entries.push(newerEntry(1));
+    backend.defaultRefresh = { new_entries: 1 };
 
     await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(250);
     await flush();
 
     expect(rows(wrapper), "an empty list has nothing to disturb").toHaveLength(1);
     expect(list(wrapper).props("total")).toBe(1);
   });
 
-  it("reloads when the reader refreshes while a scheduled run is in flight", async () => {
+  it("merges the first arrival and leaves later ones to the counts", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const wrapper = await mountApp({ entries: 120, feeds: 2, view: "all" });
+    const loaded = rows(wrapper).map((r) => r.id);
+    expect(loaded).toHaveLength(50);
+
+    backend.refreshAnswers.set(1, { new_entries: 1 });
+    backend.refreshAnswers.set(2, { new_entries: 1 });
+    // The runner dispatches feed 1 first; holding it lets feed 2 answer first
+    // and be this run's first arrival.
+    const gate = backend.holdNext("refresh_feed");
+    backend.entries.push(newerEntry(121, 2));
+
+    list(wrapper).vm.$emit("refreshAll");
+    await flush();
+
+    // Feed 2 answered with a new entry: it is readable at once, while feed 1
+    // is still in flight.
+    expect(rows(wrapper).map((r) => r.id)[0]).toBe(121);
+    expect(rows(wrapper)).toHaveLength(loaded.length + 1);
+
+    // The second feed arrives later with its own new entry: counts move, rows
+    // do not.
+    backend.entries.push(newerEntry(122, 1));
+    gate.release();
+    await vi.advanceTimersByTimeAsync(250);
+    await flush();
+
+    expect(rows(wrapper).map((r) => r.id)).not.toContain(122);
+    expect(list(wrapper).props("total")).toBe(122);
+    expect(wrapper.findComponent(Sidebar).props("unreadCount")).toBe(80 + 2);
+
+    // An explicit refresh at the top shows what arrived since.
+    list(wrapper).vm.$emit("refreshAll");
+    await flush();
+    expect(rows(wrapper).map((r) => r.id).slice(0, 2)).toEqual([122, 121]);
+  });
+
+  it("does not re-query the list when a reader joins a scheduled run", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const wrapper = await mountApp({ entries: 150, feeds: 1, refreshEnabled: true });
     const gate = backend.holdNext("refresh_feed");
@@ -1630,12 +1675,13 @@ describe("an automatic run and the loaded rows", () => {
     const listsBefore = listCalls().length;
 
     gate.release();
+    await vi.advanceTimersByTimeAsync(250);
     await flush();
 
-    expect(listCalls().length, "the merged run reloads").toBeGreaterThan(listsBefore);
+    expect(listCalls().length, "the run does not re-query the list").toBe(listsBefore);
   });
 
-  it("keeps reloading when the schedule joins a run the reader started", async () => {
+  it("does not re-query the list when the schedule joins a run the reader started", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const wrapper = await mountApp({ entries: 150, feeds: 1, refreshEnabled: true });
     const gate = backend.holdNext("refresh_feed");
@@ -1646,12 +1692,14 @@ describe("an automatic run and the loaded rows", () => {
 
     await vi.advanceTimersByTimeAsync(30_000); // ...and the schedule joins it
     gate.release();
+    await vi.advanceTimersByTimeAsync(250);
     await flush();
 
-    expect(listCalls().length, "the merged run still reloads").toBeGreaterThan(listsBefore);
+    expect(listCalls().length, "the merged run still does not re-query").toBe(listsBefore);
   });
 
-  it("still re-applies the unread filter on a reader's own refresh", async () => {
+  it("keeps a read row in the window on a refresh, and only navigation drops it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const wrapper = await mountApp({ entries: 60, feeds: 1 });
     const loaded = rows(wrapper);
     expect(loaded, "40 of 60 start unread").toHaveLength(40);
@@ -1662,34 +1710,62 @@ describe("an automatic run and the loaded rows", () => {
     const listsBefore = listCalls().length;
 
     list(wrapper).vm.$emit("refreshAll");
+    await vi.advanceTimersByTimeAsync(250);
     await flush();
 
-    expect(listCalls().length, "the reader's refresh re-queries").toBeGreaterThan(listsBefore);
-    expect(rows(wrapper), "the filter applies again").toHaveLength(0);
-    expect(list(wrapper).props("total")).toBe(0);
+    expect(listCalls().length, "the refresh does not re-query").toBe(listsBefore);
+    expect(rows(wrapper), "the loaded rows stay, read ones included").toHaveLength(40);
+    expect(list(wrapper).props("total"), "the count follows the reads").toBe(0);
+
+    // Changing the view starts over, where the filter applies to every row.
+    list(wrapper).vm.$emit("setView", "all");
+    await flush();
+    list(wrapper).vm.$emit("setView", "unread");
+    await flush();
+    expect(rows(wrapper), "the filter applies again on a fresh read").toHaveLength(0);
+  });
+});
+
+describe("the list's total unread count", () => {
+  it("follows arrivals and reads without changing the loaded rows", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const wrapper = await mountApp({ entries: 60, feeds: 1 });
+    expect(list(wrapper).props("unreadTotal")).toBe(40);
+    const loaded = rows(wrapper).map((r) => r.id);
+    expect(loaded).toHaveLength(40);
+
+    // Opening a row marks it read: the figure drops, the row stays loaded.
+    list(wrapper).vm.$emit("select", rows(wrapper)[0]);
+    await flush();
+    expect(list(wrapper).props("unreadTotal")).toBe(39);
+    expect(rows(wrapper).map((r) => r.id)).toEqual(loaded);
+
+    // A background arrival raises it while the reader is reading, with no row
+    // moving.
+    backend.entries.push(newerEntry(61));
+    backend.defaultRefresh = { new_entries: 1 };
+    list(wrapper).vm.$emit("refreshAll");
+    await vi.advanceTimersByTimeAsync(250);
+    await flush();
+    expect(list(wrapper).props("unreadTotal")).toBe(40);
+    expect(rows(wrapper).map((r) => r.id)).toEqual(loaded);
+
+    // Reading everything clears it.
+    const trigger = wrapper
+      .findAll(".row-menu-trigger")
+      .find((b) => b.attributes("title") === "All entries actions");
+    if (!trigger) throw new Error("the All entries row has no menu");
+    await trigger.trigger("click");
+    clickMenuItemStartingWith("Mark all as read");
+    await vi.advanceTimersByTimeAsync(250);
+    await flush();
+    expect(list(wrapper).props("unreadTotal")).toBe(0);
   });
 });
 
 /* --- Reloading a list the reader is not at the top of -------------------- */
 
 describe("a refresh away from the top of the list", () => {
-  /** One stored entry newer than everything the seeded library holds. */
-  function newerEntry(id: number): StoredEntry {
-    return {
-      id,
-      feed_id: 1,
-      title: `Entry ${id}`,
-      link: `https://example.test/${id}`,
-      content_html: `<p>Body ${id}</p>`,
-      excerpt: `Body ${id}`,
-      image_url: null,
-      published_at: "2026-01-01T03:00:00+00:00",
-      sort_key: "2026-01-01T03:00:00+00:00",
-      is_read: false,
-      is_starred: false,
-    };
-  }
-
   /** Put the list where a reader who has paged down would be, and report the
    *  scroll the browser would report. jsdom lays nothing out, so the position
    *  is set on the scroll port itself and the scroll event that follows is
@@ -1711,6 +1787,7 @@ describe("a refresh away from the top of the list", () => {
 
     await scrollListTo(wrapper, 500);
     backend.entries.push(newerEntry(121));
+    backend.defaultRefresh = { new_entries: 1 };
 
     list(wrapper).vm.$emit("refreshAll");
     await flush();
@@ -1721,8 +1798,8 @@ describe("a refresh away from the top of the list", () => {
     ).toEqual(loaded);
     expect(
       backend.countCalls("list_window"),
-      "re-read from the window's own first row, not from the newest entry",
-    ).toBe(1);
+      "the window is not re-read either",
+    ).toBe(0);
   });
 
   it("loads what arrived once the reader is back at the top", async () => {
@@ -1731,6 +1808,7 @@ describe("a refresh away from the top of the list", () => {
 
     await scrollListTo(wrapper, 500);
     backend.entries.push(newerEntry(121));
+    backend.defaultRefresh = { new_entries: 1 };
     list(wrapper).vm.$emit("refreshAll");
     await flush();
     expect(rows(wrapper).map((r) => r.id)).toEqual(loaded);
@@ -1746,6 +1824,7 @@ describe("a refresh away from the top of the list", () => {
   it("still shows what arrived when the reader refreshes at the top", async () => {
     const wrapper = await mountApp({ entries: 120, feeds: 1, view: "all" });
     backend.entries.push(newerEntry(121));
+    backend.defaultRefresh = { new_entries: 1 };
 
     list(wrapper).vm.$emit("refreshAll");
     await flush();
@@ -1753,7 +1832,7 @@ describe("a refresh away from the top of the list", () => {
     expect(
       rows(wrapper).map((r) => r.id),
       "at the top of the list, a refresh is the reader asking for what arrived",
-    ).toEqual(Array.from({ length: 50 }, (_, i) => 121 - i));
+    ).toEqual([121, ...Array.from({ length: 50 }, (_, i) => 120 - i)]);
     expect(backend.countCalls("list_window")).toBe(0);
   });
 
@@ -1765,6 +1844,7 @@ describe("a refresh away from the top of the list", () => {
     // Sixty arrivals: more than one batch, so stopping after the first would
     // leave a hole between them and the window.
     for (let id = 121; id <= 180; id++) backend.entries.push(newerEntry(id));
+    backend.defaultRefresh = { new_entries: 60 };
     list(wrapper).vm.$emit("refreshAll");
     await flush();
     expect(rows(wrapper).map((r) => r.id)).toEqual(loaded);
@@ -1797,7 +1877,7 @@ describe("a refresh away from the top of the list", () => {
     expect(rows(wrapper).map((r) => r.id)).toEqual(loaded);
   });
 
-  it("re-applies the view's filter to a window re-read deep in the list", async () => {
+  it("keeps a read row in the window and inserts nothing from above when deep", async () => {
     const wrapper = await mountApp({ entries: 120, feeds: 1 });
     const loaded = rows(wrapper).map((r) => r.id);
     expect(loaded, "the unread view is what opens").toHaveLength(50);
@@ -1805,16 +1885,14 @@ describe("a refresh away from the top of the list", () => {
     await scrollListTo(wrapper, 500);
     backend.entries.push(newerEntry(121));
     // The reader reads the row the window starts at while they are deep in
-    // the list: it no longer belongs to this view.
+    // the list: it no longer belongs to this view, but stays where it was.
     backend.entries.find((e) => e.id === loaded[0])!.is_read = true;
 
     list(wrapper).vm.$emit("refreshAll");
     await flush();
 
     const after = rows(wrapper).map((r) => r.id);
-    expect(after, "the window keeps its depth").toHaveLength(50);
-    expect(after[0], "a row the view no longer matches leaves it").toBe(loaded[1]);
-    expect(after.slice(0, 49)).toEqual(loaded.slice(1, 50));
+    expect(after, "the window keeps its depth").toEqual(loaded);
     expect(after, "and nothing arrives from above").not.toContain(121);
   });
 });

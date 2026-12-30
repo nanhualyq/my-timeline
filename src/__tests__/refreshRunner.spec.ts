@@ -12,8 +12,7 @@ import {
   jitterFor,
   jitterWindowMs,
   nextDueAt,
-  type RefreshProgress,
-  type RefreshSummary,
+  type FeedResult,
   type RefreshTarget,
 } from "../lib/refresh";
 import type { FeedRefresh } from "../api";
@@ -51,18 +50,24 @@ function harness(options: {
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
 }) {
-  const progress: RefreshProgress[] = [];
-  let settle!: (summary: RefreshSummary) => void;
-  const done = new Promise<RefreshSummary>((resolve) => (settle = resolve));
+  const results: FeedResult[] = [];
+  const onRunStart = vi.fn();
+  const onSettled = vi.fn();
+  let settle!: () => void;
+  const done = new Promise<void>((resolve) => (settle = resolve));
   const runner = createRefreshRunner({
     refreshFeed: options.refreshFeed,
     concurrency: () => options.concurrency ?? DEFAULT_CONCURRENCY,
     now: options.now,
     sleep: options.sleep ?? (async () => {}),
-    onProgress: (p) => progress.push(p),
-    onDone: (s) => settle(s),
+    onRunStart,
+    onFeedResult: (result) => results.push(result),
+    onSettled: () => {
+      onSettled();
+      settle();
+    },
   });
-  return { runner, progress, done };
+  return { runner, results, onRunStart, onSettled, done };
 }
 
 describe("host grouping", () => {
@@ -200,49 +205,67 @@ describe("due eligibility", () => {
 });
 
 describe("a run", () => {
-  it("reports every feed, its added entries, and a summary", async () => {
-    const { runner, progress, done } = harness({
+  it("reports each feed as it lands and settles once", async () => {
+    const { runner, results, onRunStart, onSettled, done } = harness({
       refreshFeed: async (feedId) => ok(feedId, feedId === 1 ? 3 : 0),
     });
 
     runner.start([target(1, "https://a.example/1"), target(2, "https://b.example/1")]);
-    const summary = await done;
+    await done;
 
-    expect(summary).toMatchObject({ total: 2, ok: 2, failed: 0, newEntries: 3 });
-    expect(summary.stopped).toBe(false);
-    expect(progress[progress.length - 1].done).toBe(2);
+    expect(onRunStart).toHaveBeenCalledTimes(1);
+    expect(onSettled).toHaveBeenCalledTimes(1);
+    expect(results).toHaveLength(2);
+    expect(results.map((r) => r.feedId).sort()).toEqual([1, 2]);
+    expect(results.find((r) => r.feedId === 1)).toEqual({
+      feedId: 1,
+      ok: true,
+      newEntries: 3,
+      error: null,
+      status: null,
+    });
+    expect(results.find((r) => r.feedId === 2)?.newEntries).toBe(0);
   });
 
-  it("counts a failed feed without failing the run", async () => {
-    const { runner, done } = harness({
+  it("reports a failed feed without failing the run", async () => {
+    const { runner, results, done } = harness({
       refreshFeed: async (feedId) => (feedId === 2 ? failed(feedId) : ok(feedId)),
     });
 
     runner.start([target(1, "https://a.example/1"), target(2, "https://b.example/1")]);
-    const summary = await done;
+    await done;
 
-    expect(summary).toMatchObject({ total: 2, ok: 1, failed: 1 });
-    expect(summary.results.find((r) => r.feedId === 2)?.error).toBe("offline");
+    expect(results).toHaveLength(2);
+    const bad = results.find((r) => r.feedId === 2);
+    expect(bad?.ok).toBe(false);
+    expect(bad?.error).toBe("offline");
   });
 
   it("treats a command that throws as a failed feed", async () => {
-    const { runner, done } = harness({
+    const { runner, results, done } = harness({
       refreshFeed: async () => {
         throw new Error("bridge is gone");
       },
     });
 
     runner.start([target(1, "https://a.example/1")]);
-    const summary = await done;
+    await done;
 
-    expect(summary.failed).toBe(1);
-    expect(summary.results[0].error).toContain("bridge is gone");
+    expect(results).toHaveLength(1);
+    expect(results[0].ok).toBe(false);
+    expect(results[0].error).toContain("bridge is gone");
   });
 
   it("reports an empty target list as an empty run", async () => {
-    const { runner, done } = harness({ refreshFeed: async (feedId) => ok(feedId) });
+    const { runner, results, onRunStart, onSettled, done } = harness({
+      refreshFeed: async (feedId) => ok(feedId),
+    });
     runner.start([]);
-    await expect(done).resolves.toMatchObject({ total: 0, ok: 0, failed: 0 });
+    await done;
+
+    expect(results).toHaveLength(0);
+    expect(onRunStart).toHaveBeenCalledTimes(1);
+    expect(onSettled).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -351,7 +374,7 @@ describe("a refusal", () => {
     let clock = 0;
     let attempts = 0;
     const slept: number[] = [];
-    const { runner, done } = harness({
+    const { runner, results, done } = harness({
       now: () => clock,
       sleep: async (ms) => {
         slept.push(ms);
@@ -364,18 +387,19 @@ describe("a refusal", () => {
     });
 
     runner.start([target(1, "https://one.example/1")]);
-    const summary = await done;
+    await done;
 
     expect(attempts, "the run does not dispatch it again").toBe(1);
     expect(slept, "the run does not wait on the host").toEqual([]);
-    expect(summary).toMatchObject({ total: 1, ok: 0, failed: 1 });
-    expect(summary.results[0].status).toBe(429);
+    expect(results).toHaveLength(1);
+    expect(results[0].ok).toBe(false);
+    expect(results[0].status).toBe(429);
   });
 
   it("does not hold the host's other feeds, which keep their spacing", async () => {
     let clock = 0;
     const slept: number[] = [];
-    const { runner, done } = harness({
+    const { runner, results, done } = harness({
       now: () => clock,
       sleep: async (ms) => {
         slept.push(ms);
@@ -392,18 +416,19 @@ describe("a refusal", () => {
       target(2, "https://two.example/1"),
       target(3, "https://one.example/2"),
     ]);
-    const summary = await done;
+    await done;
 
     // The refused feed is one failure, its host's next feed still runs, and
     // the gap between that host's two requests is the ordinary one.
     expect(slept).toEqual([HOST_GAP_MS]);
-    expect(summary).toMatchObject({ total: 3, ok: 2, failed: 1 });
-    expect(summary.results.find((result) => result.feedId === 1)?.status).toBe(429);
+    expect(results).toHaveLength(3);
+    expect(results.filter((result) => !result.ok)).toHaveLength(1);
+    expect(results.find((result) => result.feedId === 1)?.status).toBe(429);
   });
 
-  it("advances the count the panel reads on every attempt", async () => {
+  it("reports every attempt as it lands", async () => {
     let clock = 0;
-    const { runner, progress, done } = harness({
+    const { runner, results, done } = harness({
       now: () => clock,
       sleep: async (ms) => {
         clock += ms;
@@ -412,17 +437,17 @@ describe("a refusal", () => {
     });
 
     runner.start([target(1, "https://one.example/1"), target(2, "https://one.example/2")]);
-    const summary = await done;
+    await done;
 
-    expect(progress[progress.length - 1].done).toBe(2);
-    expect(summary).toMatchObject({ total: 2, ok: 0, failed: 2 });
+    expect(results).toHaveLength(2);
+    expect(results.every((result) => !result.ok && result.status === 429)).toBe(true);
   });
 });
 
 describe("single flight", () => {
   it("does not dispatch a feed twice when triggered again", async () => {
     const calls: number[] = [];
-    const { runner, done } = harness({
+    const { runner, onRunStart, done } = harness({
       refreshFeed: async (feedId) => {
         calls.push(feedId);
         await new Promise((resolve) => setTimeout(resolve, 1));
@@ -436,13 +461,14 @@ describe("single flight", () => {
     await done;
 
     expect(calls.sort()).toEqual([1, 2]);
+    expect(onRunStart, "extending a live run is not a new run").toHaveBeenCalledTimes(1);
   });
 
   it("adds feeds a narrow trigger asked for while the run is in flight", async () => {
     const seen: number[] = [];
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
-    const { runner, done } = harness({
+    const { runner, results, done } = harness({
       refreshFeed: async (feedId) => {
         seen.push(feedId);
         if (feedId === 1) await gate;
@@ -458,13 +484,13 @@ describe("single flight", () => {
       target(3, "https://c.example/1"),
     ]);
     release();
-    const summary = await done;
+    await done;
 
     expect(seen.sort()).toEqual([1, 2, 3]);
-    expect(summary.total).toBe(3);
+    expect(results).toHaveLength(3);
   });
 
-  it("reports itself as running until the summary lands", async () => {
+  it("reports itself as running until the run settles", async () => {
     const { runner, done } = harness({
       refreshFeed: async (feedId) => {
         await new Promise((resolve) => setTimeout(resolve, 1));
@@ -480,94 +506,48 @@ describe("single flight", () => {
   });
 });
 
-describe("stopping", () => {
-  it("fetches nothing more once stopped, and keeps what finished", async () => {
-    const calls: number[] = [];
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => (release = resolve));
-    let settle!: (summary: RefreshSummary) => void;
-    const done = new Promise<RefreshSummary>((resolve) => (settle = resolve));
-    const runner = createRefreshRunner({
-      concurrency: () => 1,
+describe("run boundaries", () => {
+  it("announces a fresh run once per run, not per trigger", async () => {
+    const gates: Array<() => void> = [];
+    const { runner, onRunStart, onSettled } = harness({
       refreshFeed: async (feedId) => {
-        calls.push(feedId);
-        await gate;
-        return ok(feedId, 2);
-      },
-      onDone: (s) => settle(s),
-    });
-
-    runner.start([
-      target(1, "https://a.example/1"),
-      target(2, "https://b.example/1"),
-      target(3, "https://c.example/1"),
-    ]);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    runner.cancel();
-    release();
-    const summary = await done;
-
-    expect(calls).toEqual([1]);
-    expect(summary.stopped).toBe(true);
-    expect(summary.newEntries).toBe(calls.length * 2);
-  });
-
-  it("keeps the result of a feed that was in flight when the reader stopped", async () => {
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => (release = resolve));
-    const { runner, done } = harness({
-      refreshFeed: async (feedId) => {
-        await gate;
-        return ok(feedId, 4);
-      },
-    });
-
-    runner.start([target(1, "https://a.example/1")]);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    runner.cancel();
-    release();
-    const summary = await done;
-
-    expect(summary.stopped).toBe(true);
-    expect(summary.results).toHaveLength(1);
-    expect(summary.newEntries).toBe(4);
-  });
-
-  it("reports the stop as soon as it is asked for", async () => {
-    const progress: RefreshProgress[] = [];
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => (release = resolve));
-    const runner = createRefreshRunner({
-      refreshFeed: async (feedId) => {
-        await gate;
+        await new Promise<void>((resolve) => gates.push(resolve));
         return ok(feedId);
       },
-      onProgress: (p) => progress.push(p),
     });
 
     runner.start([target(1, "https://a.example/1")]);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    runner.cancel();
+    runner.start([target(1, "https://a.example/1"), target(2, "https://b.example/1")]);
+    expect(onRunStart).toHaveBeenCalledTimes(1);
+    while (gates.length > 0 || runner.isRunning()) {
+      gates.splice(0).forEach((release) => release());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(onSettled).toHaveBeenCalledTimes(1);
 
-    // The feed is still in flight, but the panel must already say so.
-    expect(progress[progress.length - 1].stopping).toBe(true);
-    release();
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    runner.start([target(1, "https://a.example/1")]);
+    while (gates.length > 0 || runner.isRunning()) {
+      gates.splice(0).forEach((release) => release());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(onRunStart, "a second run is a fresh run").toHaveBeenCalledTimes(2);
+    expect(onSettled).toHaveBeenCalledTimes(2);
   });
 
-  it("does not call back after a run has completed", async () => {
-    const onDone = vi.fn();
+  it("calls back nothing after a run has settled", async () => {
+    const onFeedResult = vi.fn();
+    const onSettled = vi.fn();
     const runner = createRefreshRunner({
       refreshFeed: async (feedId) => ok(feedId),
-      onDone,
+      onFeedResult,
+      onSettled,
     });
 
     runner.start([target(1, "https://a.example/1")]);
     await new Promise((resolve) => setTimeout(resolve, 5));
-    runner.cancel();
-    await new Promise((resolve) => setTimeout(resolve, 5));
 
-    expect(onDone).toHaveBeenCalledTimes(1);
+    expect(onFeedResult).toHaveBeenCalledTimes(1);
+    expect(onSettled).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -575,7 +555,7 @@ describe("a host that refuses every feed", () => {
   it("fails them all on one attempt each, and ends the run", async () => {
     let clock = 0;
     let attempts = 0;
-    const { runner, done } = harness({
+    const { runner, results, done } = harness({
       now: () => clock,
       sleep: async (ms) => {
         clock += ms;
@@ -591,10 +571,10 @@ describe("a host that refuses every feed", () => {
       target(2, "https://one.example/2"),
       target(3, "https://one.example/3"),
     ]);
-    const summary = await done;
+    await done;
 
     expect(attempts, "one attempt per feed, no retries").toBe(3);
-    expect(summary).toMatchObject({ total: 3, ok: 0, failed: 3 });
-    expect(summary.results.every((result) => result.status === 429)).toBe(true);
+    expect(results).toHaveLength(3);
+    expect(results.every((result) => !result.ok && result.status === 429)).toBe(true);
   });
 });

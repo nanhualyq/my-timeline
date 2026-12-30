@@ -35,6 +35,7 @@ On a touch layout, dragging an entry row leftward SHALL claim the drag and toggl
 - **WHEN** a row is displayed where a pointer can hover
 - **THEN** no horizontal drag acts on the row, and the row's actions remain available through its controls and its actions menu
 
+
 ### Requirement: A leftward drag shows what a release would commit
 
 While a leftward drag on a row is in progress, the row SHALL follow the drag and SHALL reveal the action the release would commit. The revealed action SHALL distinguish the state in which releasing would commit from the state in which it would restore the row, and SHALL disappear if the drag is cancelled. A rightward drag SHALL reveal nothing.
@@ -58,6 +59,7 @@ While a leftward drag on a row is in progress, the row SHALL follow the drag and
 
 - **WHEN** the reader drags a row rightward and holds the finger down
 - **THEN** no action is revealed on that row
+
 
 ### Requirement: A gesture commits at an effort that matches what it costs
 
@@ -83,6 +85,7 @@ The distance a gesture must travel to commit SHALL follow what the action does r
 - **WHEN** the reader scrolls the list with a movement that is mostly vertical
 - **THEN** the list scrolls and no gesture commits, as before
 
+
 ### Requirement: A gesture claims the drag only after locking its direction
 
 A horizontal gesture on a row SHALL take over the drag only once the movement has locked its direction as horizontal; until then the movement SHALL remain available to the list for vertical scrolling, except at the top of the entry list, where a downward movement past the movement slop belongs to the pull that refreshes the current scope. A touch that moves less than the gesture's movement slop SHALL be treated as a tap and SHALL open the entry as a tap does.
@@ -107,19 +110,20 @@ A horizontal gesture on a row SHALL take over the drag only once the movement ha
 - **WHEN** the reader drags downwards past the movement slop while the list is at its top
 - **THEN** the movement becomes a pull and starts no row action
 
+
 ### Requirement: A downward pull at the top of the list refreshes the current scope
 
-On a touch layout, a downward drag that begins while the entry list is scrolled to its top SHALL become a pull: the list SHALL follow the finger with resistance up to a limit, and releasing past the commit threshold SHALL refresh the scope the list is currently showing — the selected feed, the selected folder, the starred entries' feeds, or every feed when the list is showing all entries. Releasing before the threshold SHALL return the list to rest and refresh nothing. The pull SHALL report itself through the same refresh panel as every other trigger, and SHALL carry an indicator of its own: while the finger is down, the gap the pull opens SHALL say what the gesture is doing and SHALL change to say that releasing would refresh once the travel has reached the commit distance; after a release that refreshes, the list SHALL stay where the gesture left it, showing that the refresh is running, until that refresh settles. Where the gesture starts no run at all — nothing is due, or the library holds no feeds — the indicator SHALL still be shown for a short bounded time and SHALL then disappear. The indicator SHALL NOT be visible while the list is at rest, and it SHALL NOT replace the panel's report of the run.
+On a touch layout, a downward drag that begins while the entry list is scrolled to its top SHALL become a pull: the list SHALL follow the finger with resistance up to a limit, and releasing past the commit threshold SHALL refresh the scope the list is currently showing — the selected feed, the selected folder, the starred entries' feeds, or every feed when the list is showing all entries. Releasing before the threshold SHALL return the list to rest and refresh nothing. The pull SHALL carry an indicator of its own: while the finger is down, the gap the pull opens SHALL say what the gesture is doing and SHALL change to say that releasing would refresh once the travel has reached the commit distance. After a release, the list SHALL stay open below its resting position for a short bounded acknowledgement and SHALL then return to rest, without waiting for the run it asked for to finish — the run continues in the background and its entries arrive under the list's own refresh rules. Where the gesture starts no run at all — nothing is due, or the library holds no feeds — the indicator SHALL be shown for that same short bounded time and SHALL then disappear. The indicator SHALL NOT be visible while the list is at rest.
 
 #### Scenario: Pulling the list refreshes what it shows
 
 - **WHEN** the reader pulls down at the top of a list showing one feed's entries
-- **THEN** that feed is fetched and the panel reports the run
+- **THEN** that feed is fetched by the same shared run as any other refresh trigger
 
 #### Scenario: Pulling the all-entries list refreshes every feed
 
 - **WHEN** the reader pulls down at the top of the list showing all entries
-- **THEN** every feed is fetched and the panel reports the run
+- **THEN** every eligible feed is fetched
 
 #### Scenario: A short pull refreshes nothing
 
@@ -129,7 +133,7 @@ On a touch layout, a downward drag that begins while the entry list is scrolled 
 #### Scenario: A pull does not restart a run in flight
 
 - **WHEN** the reader pulls while a run is already fetching the same feeds
-- **THEN** no second run starts and the in-flight run's summary covers those feeds once
+- **THEN** no second run starts and each feed is fetched once
 
 #### Scenario: The pull says what it is doing while the finger is down
 
@@ -143,8 +147,13 @@ On a touch layout, a downward drag that begins while the entry list is scrolled 
 
 #### Scenario: The refresh the pull asked for stays on screen
 
-- **WHEN** the reader releases past the commit threshold and a run starts
-- **THEN** the list stays open below its resting position showing that the refresh is running until that run settles, while the panel still reports the run as it does for every other trigger
+- **WHEN** the reader releases past the commit threshold and a run starts over many feeds
+- **THEN** the list stays open below its resting position for a short bounded time and then returns to rest while the run continues in the background, with no progress report shown
+
+#### Scenario: A pull at the top shows what arrived
+
+- **WHEN** the reader pulls down at the top of the list and a feed answers with new entries before the gesture's acknowledgement has finished
+- **THEN** the new entries merge into the top of the list as any refresh arrival does
 
 #### Scenario: A pull that finds nothing to fetch still answers
 
@@ -155,6 +164,8 @@ On a touch layout, a downward drag that begins while the entry list is scrolled 
 
 - **WHEN** the entry list is at rest
 - **THEN** no part of the pull's indicator is visible anywhere in the list
+
+
 ### Requirement: The pull is claimed only where it is a pull
 
 The pull SHALL be recognized only for a downward movement that begins with the entry list already at its top, and SHALL NOT be claimed for a movement that begins while the list is scrolled, inside the reading pane, or during a stationary hold that the row menu owns. A movement the pull does not claim SHALL stay available to the browser for scrolling and to the row gestures.
@@ -179,6 +190,7 @@ The pull SHALL be recognized only for a downward movement that begins with the e
 - **WHEN** the reader drags a row at the top of the list horizontally
 - **THEN** the row action commits and no refresh is triggered
 
+
 ### Requirement: Refresh stays reachable without the pull
 
 Because the one-pane layout no longer shows a refresh button, the refresh actions SHALL remain reachable from the sidebar's feed and folder menus, and the scheduled refresh SHALL keep the library current on its own, so the pull is never the only way to fetch.
@@ -186,7 +198,8 @@ Because the one-pane layout no longer shows a refresh button, the refresh action
 #### Scenario: Refreshing a feed without the pull
 
 - **WHEN** a reader who does not know about the pull opens a feed's menu in the sidebar
-- **THEN** a refresh action is offered there and running it reports through the panel
+- **THEN** a refresh action is offered there and running it fetches the feed
+
 
 ### Requirement: Row gestures stay clear of the system's edge gestures
 
@@ -196,6 +209,7 @@ A horizontal row gesture SHALL NOT be claimed when the touch begins within the g
 
 - **WHEN** the reader begins a leftward drag inside the reserved edge gutter
 - **THEN** the row does not toggle its star and the system's own gesture keeps the touch
+
 
 ### Requirement: A long press on an entry row opens the row's actions menu
 
@@ -231,6 +245,7 @@ On a touch layout, a long press on an entry row SHALL open the row's actions men
 - **WHEN** an assistive technology consumes horizontal drags on the entry list
 - **THEN** the row's actions remain reachable through the long-press menu
 
+
 ### Requirement: Horizontal swipes in the reading pane switch entries
 
 On a touch layout, the reading pane SHALL switch to the next entry on a leftward swipe and to the previous entry on a rightward swipe, using the same movement the pointer layout's next and previous commands use, including marking the entry it opens as read and continuing into the next batch of entries when the swipe walks past the loaded rows. A swipe at either end of the available entries SHALL leave the open entry unchanged.
@@ -254,6 +269,7 @@ On a touch layout, the reading pane SHALL switch to the next entry on a leftward
 
 - **WHEN** the reader swipes to the next entry while the open entry is the last one available
 - **THEN** the open entry stays open and no error is reported
+
 
 ### Requirement: A swipe in the reading pane shows its direction before it commits
 
@@ -284,6 +300,7 @@ On a touch layout, a horizontal swipe in the reading pane SHALL indicate the dir
 - **WHEN** the reader scrolls the article vertically
 - **THEN** no switching direction is indicated and the open entry does not change
 
+
 ### Requirement: A swipe in the reading pane leaves article content usable
 
 The reading pane's entry swipe SHALL NOT claim vertical movement, so the article still scrolls, and SHALL preserve the ability to select text in the article.
@@ -297,6 +314,7 @@ The reading pane's entry swipe SHALL NOT claim vertical movement, so the article
 
 - **WHEN** the reader long-presses inside an article to select text
 - **THEN** text selection starts and the open entry does not change
+
 
 ### Requirement: The swipe vocabulary is taught where it cannot be discovered
 

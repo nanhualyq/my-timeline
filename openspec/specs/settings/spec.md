@@ -65,6 +65,7 @@ The system SHALL provide a Settings dialog containing an add-feed-by-URL input, 
 - **WHEN** the user inspects the Settings dialog
 - **THEN** it offers no Import OPML or Export OPML control
 
+
 ### Requirement: Settings dialog presents its sections as tabs
 
 The Settings dialog SHALL group its sections into five tabs — "Feeds" (add feed, new folder), "Sync" (sync-document import/export, WebDAV sync), "Behavior" (automatic updating, retention), "Sources" (X credentials), and "Translation" (translation provider) — and SHALL show only the selected tab's sections at a time. The dialog SHALL open on the Feeds tab on every invocation, without remembering a previously selected tab. A dialog-level notice SHALL remain visible above the tab bar from every tab. The tab controls SHALL be plain buttons: the dialog SHALL NOT require a tab-list assistive pattern or arrow-key navigation, and switching tabs SHALL NOT close the dialog, alter the current selection, or change any data.
@@ -94,6 +95,7 @@ The Settings dialog SHALL group its sections into five tabs — "Feeds" (add fee
 - **WHEN** a non-default tab is selected and the reader presses Escape or clicks the overlay
 - **THEN** the dialog closes and the current selection and data are unchanged
 
+
 ### Requirement: Single settings entry point in the sidebar
 
 The system SHALL expose exactly one settings control in the sidebar, and activating it SHALL open the Settings dialog. The dialog SHALL be dismissible via the Escape key and via clicking the overlay, and opening or closing it SHALL NOT alter the current selection or any feed, folder, or entry data. A click means a press that both starts and ends on the overlay: a text-selection drag that begins inside a field and is released on the overlay SHALL NOT dismiss the dialog or discard what was typed.
@@ -108,6 +110,7 @@ The system SHALL expose exactly one settings control in the sidebar, and activat
 - **WHEN** the user presses Escape while the Settings dialog is open
 - **THEN** the dialog closes and the current selection and data are unchanged
 
+
 ### Requirement: Sidebar first screen is dedicated to navigation
 
 The sidebar SHALL NOT display an add-feed URL form or a new-folder button in its body. Below the settings control, the sidebar's first screen SHALL begin with the global views (All entries, Starred), followed by the folders and feeds list, and the "Folders" group header SHALL carry no action control.
@@ -121,6 +124,7 @@ The sidebar SHALL NOT display an add-feed URL form or a new-folder button in its
 
 - **WHEN** the user wants to add a feed while looking at the sidebar
 - **THEN** the add-feed input is available by opening the Settings dialog rather than being present in the sidebar body
+
 
 ### Requirement: Settings dialog hosts the automatic-updating control
 
@@ -153,6 +157,7 @@ The section SHALL NOT offer an interval for the whole library, and SHALL NOT rep
 - **WHEN** the reader looks for a way to make one subscription refresh less often
 - **THEN** the refresh section points to the subscription's own edit dialog
 
+
 ### Requirement: Settings dialog hosts the retention control
 
 The Settings dialog SHALL contain a retention section offering the retention window choices "90 days", "1 year", and "Never", showing the current choice and defaulting to "1 year" for a library that has saved no choice. The section SHALL state plainly that starred entries are never removed. Editing the choice SHALL persist immediately, SHALL be reported inside the dialog, and SHALL take effect at the next cleanup without a restart.
@@ -176,6 +181,7 @@ The Settings dialog SHALL contain a retention section offering the retention win
 
 - **WHEN** the reader inspects the retention section
 - **THEN** it states that starred entries are never removed
+
 
 ### Requirement: The add-feed input suggests the sources this build provides
 
@@ -205,6 +211,7 @@ The add-feed input SHALL offer, as autocomplete candidates, the subscription URL
 
 - **WHEN** the running build provides no custom sources
 - **THEN** the add-feed input offers no candidates and its hint text does not imply that a source subscription is available
+
 
 ### Requirement: Settings dialog hosts the X credentials control
 
@@ -245,6 +252,7 @@ installation carries no cookie.
 - **THEN** the document carries no cookie, and importing it into another
   installation does not give that installation the ability to collect X
 
+
 ### Requirement: Settings dialog hosts the translation control
 
 The Settings dialog SHALL contain a translation section on the "Translation"
@@ -276,6 +284,7 @@ rather than failing silently later.
 - **THEN** the dialog shows an error naming the missing field inside the
   translation section
 
+
 ### Requirement: Settings dialog hosts the refresh-notification control
 
 The Settings dialog SHALL contain a refresh-notification section offering a
@@ -286,8 +295,8 @@ the dialog, and SHALL take effect for the next finished run without a
 restart. Enabling the toggle SHALL request the platform's notification
 permission while the reader is looking at the application; a refused or
 unavailable permission SHALL NOT be reported as an error and SHALL NOT block
-the toggle — with permission missing, the in-app panel remains the report of
-a finished run.
+the toggle — with permission missing, a finished run simply raises no
+notification and the sidebar and list counts remain the report.
 
 #### Scenario: The default is shown before any choice is saved
 
@@ -321,7 +330,8 @@ a finished run.
 - **WHEN** the reader enables the toggle but the platform refuses the
   notification permission
 - **THEN** the dialog reports the toggle as on, no error is raised, and
-  finished runs fall back to the in-app panel
+  finished runs raise no notification
+
 
 ### Requirement: Settings dialog hosts the SakuraFrp credentials control
 

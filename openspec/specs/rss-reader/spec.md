@@ -30,6 +30,7 @@ The system SHALL accept a URL from the user and, when the URL points directly to
 - **WHEN** the user submits a URL that is neither a valid feed, a page linking to one, nor a source the application collects itself
 - **THEN** no feed is created and the user sees an error message
 
+
 ### Requirement: User can remove a feed
 
 The system SHALL allow the user to remove a subscription, and removal SHALL also remove its stored entries. Removal SHALL be offered from a feed's own menu in the sidebar and from the actions menu of any entry row whose entry came from that feed, so a feed whose folder is collapsed can still be removed from its entries. Both routes SHALL ask for confirmation naming the feed and SHALL proceed only when the reader confirms. When the list is scoped to the removed feed, the selection SHALL fall back to "All entries", and an open entry that belonged to the removed feed SHALL close.
@@ -54,52 +55,21 @@ The system SHALL allow the user to remove a subscription, and removal SHALL also
 - **WHEN** the user removes the feed whose entries the list is scoped to
 - **THEN** the list falls back to "All entries" and any open entry of that feed closes
 
-### Requirement: User can refresh all feeds manually
-
-The system SHALL provide a manual action that fetches all subscribed feeds and stores new or updated entries, and the run SHALL complete in a bounded time with per-request timeouts. The run SHALL report its progress while it is in flight and SHALL end with a summary stating how many feeds were fetched, how many entries were added, and which feeds failed, so that a run with failures is never silent.
-
-#### Scenario: Refreshing all feeds
-
-- **WHEN** the user triggers a full refresh and the feeds respond successfully
-- **THEN** new entries appear in the entry list ordered by publication time, each feed's last-fetched timestamp is updated, and the summary reports the entries added
-
-#### Scenario: A full refresh is not silent
-
-- **WHEN** the user triggers a full refresh
-- **THEN** the panel shows progress before the refresh finishes and a summary after it does
-
-#### Scenario: Partial failure is reported
-
-- **WHEN** a full refresh runs and some feeds fail while others succeed
-- **THEN** the successful feeds' entries are stored and the summary names the feeds that failed
-
-### Requirement: User can refresh a single feed manually
-
-The system SHALL provide a manual per-feed refresh action that fetches only the selected feed and stores its entries. The run SHALL be the same kind of run as a full refresh, reported and summarized the same way, and it SHALL NOT refetch feeds that a run already in flight has fetched.
-
-#### Scenario: Refreshing one feed
-
-- **WHEN** the user triggers refresh on one feed
-- **THEN** only that feed is fetched and its entries are updated; other feeds' data is unchanged
-
-#### Scenario: A per-feed refresh is reported
-
-- **WHEN** the user refreshes one feed that fails
-- **THEN** the panel names that feed and shows the reason it failed
 
 ### Requirement: User can refresh a folder
 
-The system SHALL provide a refresh action for a folder that fetches only the feeds assigned to it, and SHALL report the outcome of each feed in the refresh panel rather than in a dialog the reader has to dismiss.
+The system SHALL provide a refresh action for a folder that fetches only the feeds assigned to it, and SHALL NOT open a dialog or otherwise interrupt the reader while it runs.
 
 #### Scenario: Refreshing a folder
 
 - **WHEN** the user refreshes a folder holding four feeds
-- **THEN** only those four feeds are fetched, the panel reports each result, and feeds outside the folder are unchanged
+- **THEN** only those four feeds are fetched and feeds outside the folder are unchanged
 
 #### Scenario: A folder refresh does not block the application
 
 - **WHEN** a folder refresh runs
 - **THEN** the reader can still open entries and change the selection while it proceeds
+
 
 ### Requirement: Feed row actions live in a menu
 
@@ -134,6 +104,7 @@ activatable.
 
 - **WHEN** a feed has an icon URL set or discovered
 - **THEN** the feed row displays the icon (or a letter avatar when none is set) beside the title
+
 
 ### Requirement: User can edit a feed in a dialog
 
@@ -245,6 +216,7 @@ remain the ways to dismiss it.
 - **WHEN** the user enters a value of zero, a fraction, or a number outside the representable range and saves
 - **THEN** the dialog reports the problem and the stored interval is unchanged
 
+
 ### Requirement: Feed failures are isolated and visible
 
 A feed that fails to fetch or parse SHALL record a visible error on that feed without blocking or failing the refresh of other feeds. A subsequent successful refresh SHALL clear the recorded error.
@@ -258,6 +230,7 @@ A feed that fails to fetch or parse SHALL record a visible error on that feed wi
 
 - **WHEN** a feed that previously failed is refreshed and succeeds
 - **THEN** its entries are stored and its error indicator is cleared
+
 
 ### Requirement: Stored entries carry a plain-text excerpt and a cover image URL
 
@@ -308,6 +281,7 @@ For each entry it stores, the system SHALL persist a short plain-text excerpt an
 - **WHEN** a fetched entry carries no image material at all
 - **THEN** the entry is stored successfully with no cover image URL
 
+
 ### Requirement: Entries stored before row details existed are backfilled
 
 The system SHALL, once, derive an excerpt and a cover image URL for entries stored before this data was captured, using their already-stored content, so the list gains row details without re-fetching every feed. The backfill SHALL NOT alter entry identity, read state, starred state, stored content, or publication times, and SHALL NOT need to run again once it has completed for an entry.
@@ -321,6 +295,7 @@ The system SHALL, once, derive an excerpt and a cover image URL for entries stor
 
 - **WHEN** the application starts again after a completed backfill
 - **THEN** a backfilled entry is not processed a second time
+
 
 ### Requirement: Entries are deduplicated per feed
 
@@ -340,6 +315,7 @@ The system SHALL store each entry at most once per feed, using the entry's GUID 
 
 - **WHEN** a feed is refreshed and an already-stored entry now carries an image where it previously had none
 - **THEN** that entry's stored cover image URL and excerpt are updated in place without creating a new entry
+
 
 ### Requirement: User can browse and filter entries
 
@@ -380,6 +356,7 @@ The system SHALL list stored entries newest first and SHALL offer an all-entries
 - **WHEN** the Starred view is selected
 - **THEN** every starred entry is listed, read or unread, and no unread filter is offered
 
+
 ### Requirement: User can toggle read state
 
 The system SHALL let the user mark an entry as read or unread, persist the state across restarts, and reflect it in the unread counts and unread filter.
@@ -393,6 +370,7 @@ The system SHALL let the user mark an entry as read or unread, persist the state
 
 - **WHEN** the user marks a read entry as unread
 - **THEN** the entry reappears in the unread view with an incremented unread count
+
 
 ### Requirement: Entry content is sanitized before rendering
 
@@ -415,6 +393,7 @@ The allowlist SHALL permit the media an entry may carry — `video`, `audio`, `s
 - **WHEN** an entry's video element declares `autoplay`
 - **THEN** the stored HTML carries the element without that attribute, so nothing starts playing or downloading on its own
 
+
 ### Requirement: Entry body text wraps within the reading pane
 
 The reading pane SHALL render an entry's stored body so that a long link or any other unspaced run of characters never forces the article to scroll sideways: it SHALL break anywhere within the column instead of overflowing it, and the pane SHALL stay free of a horizontal scrollbar caused by the body text itself.
@@ -429,6 +408,7 @@ The reading pane SHALL render an entry's stored body so that a long link or any 
 - **WHEN** an entry's stored HTML carries a word with no break opportunities that is longer than the pane
 - **THEN** it breaks to fit the pane's width and the rest of the article still scrolls vertically without horizontal movement
 
+
 ### Requirement: Entry media plays in the reading pane
 
 The reading pane SHALL render a `video` or `audio` element carried by an entry as a control the reader can start: every such element SHALL be shown with playback controls enabled, inline rather than full-screen on a touch device, and SHALL NOT begin playing or downloading the whole file before the reader asks for it. An embedded element wider than the pane SHALL be fitted to the pane's width rather than forcing the article to scroll sideways.
@@ -442,6 +422,7 @@ The reading pane SHALL render a `video` or `audio` element carried by an entry a
 
 - **WHEN** an embedded video or audio element is wider than the reading pane
 - **THEN** it is scaled down to the pane's width and the article's text still wraps inside it without horizontal scrolling
+
 
 ### Requirement: Remote resources are requested over https
 
@@ -469,6 +450,7 @@ The upgrade SHALL apply to the URL derived as an entry's cover image as well as 
 - **WHEN** the application opens a database holding an entry stored before this policy
 - **THEN** that entry's stored HTML and cover URL are upgraded to `https`, and opening the entry again does not repeat the work
 
+
 ### Requirement: The reading pane's title opens the original article
 
 The reading pane SHALL render the open entry's title as the link to that entry's original article, and activating it SHALL open the article in the external browser while the application stays on the entry. The link SHALL carry the entry's URL as its target, so the platform's own link affordances — copying the link address, following it from a context menu — keep working. Where the entry has no link, the title SHALL be plain text and SHALL NOT be interactive. The pane SHALL NOT present a separate control whose purpose is to open the original article.
@@ -487,6 +469,7 @@ The reading pane SHALL render the open entry's title as the link to that entry's
 
 - **WHEN** the open entry has no link
 - **THEN** its title is displayed as plain text that does nothing when activated, and the pane offers no other way to open an original article
+
 
 ### Requirement: The reading pane's read toggle is an icon control
 
@@ -511,6 +494,7 @@ The reading pane SHALL present its read/unread toggle as an icon-only control wi
 
 - **WHEN** a touch layout shows the read toggle with no button box around it
 - **THEN** its tappable area is at least 44 by 44 CSS pixels
+
 
 ### Requirement: The reading pane header is a compact single block
 
@@ -551,6 +535,7 @@ The reading pane's header SHALL present its contents as one block rather than as
 - **WHEN** the reader scrolls the open article
 - **THEN** on both layouts the header, its title link, and its controls stay in place above the article while the article scrolls beneath them
 
+
 ### Requirement: Reader UI presents three panes
 
 The application SHALL present a three-pane layout: a feed sidebar with unread counts and per-feed refresh actions, an entry list, and a reading pane showing the selected entry with a read/unread toggle. On a layout wide enough for the three panes the entry list SHALL offer a refresh action as a control in its header; on the one-pane layout that control SHALL NOT be shown and a downward pull at the top of the entry list SHALL refresh the current list's scope instead.
@@ -569,6 +554,7 @@ The application SHALL present a three-pane layout: a feed sidebar with unread co
 
 - **WHEN** the application is displayed on the one-pane layout
 - **THEN** the entry list shows no refresh control of its own and a downward pull at the top of the list refreshes the current scope
+
 
 ### Requirement: Sidebar All entries badge follows the current filter
 
@@ -614,6 +600,7 @@ The system SHALL show a count badge on the "All entries" row in the sidebar cont
 - **WHEN** the reader marks one unread entry read while the unread filter is active
 - **THEN** the "All entries" badge decreases by one
 
+
 ### Requirement: The reading pane shows an entry's cover when its body carries no media
 
 The entry a reader opens carries its cover image URL alongside its stored body, and the reading pane SHALL present that cover as a lead image at the top of the article when the entry's body carries no media of its own. The lead image SHALL be drawn below the pane's header, inside the article, so it scrolls with the text and the header stays in place.
@@ -657,6 +644,7 @@ The lead image SHALL be the entry's cover URL as stored, SHALL be fitted to the 
 - **WHEN** the reader moves from a text-only entry with a cover to one whose body carries its own image
 - **THEN** the next entry renders without a lead image and the previous entry's cover is not left behind
 
+
 ### Requirement: Feed carries an icon URL
 
 The system SHALL attempt to discover an icon URL for each feed when it is fetched, from the feed's own declared icon or image, and SHALL store it as an absolute URL. The system SHALL NOT overwrite a stored icon URL when a later fetch discovers a different one. The user SHALL be able to set or clear a feed's icon URL from the feed's edit dialog; once set, the value SHALL be treated as user-owned and SHALL NOT be replaced by later automatic discovery. Feeds without an icon SHALL be shown with a letter avatar derived from the feed title.
@@ -685,6 +673,7 @@ The system SHALL attempt to discover an icon URL for each feed when it is fetche
 
 - **WHEN** a feed has no icon URL stored
 - **THEN** its row, list label, and reading-pane meta line show a letter avatar derived from the feed title
+
 
 ### Requirement: Stored entries carry an author name and an author avatar URL
 
@@ -745,6 +734,7 @@ NOT be carried in the sync document.
   fields
 - **THEN** those entries carry no author until their feed is fetched again
 
+
 ### Requirement: A feed keeps only its configured number of entries per fetch
 
 Every subscription SHALL carry an optional per-fetch entry limit, absent by
@@ -775,3 +765,38 @@ previously discarded entries on that fetch.
 
 - **WHEN** a feed with a limit of 10 stored its first 10 entries and the limit is raised to 20 before the next fetch
 - **THEN** the next fetch stores the entries from 11 through 20 as well
+
+
+### Requirement: User can refresh all feeds manually without waiting for the run
+
+The system SHALL provide a manual action that fetches the subscribed feeds that are due and stores new or updated entries, and the run SHALL complete in a bounded time with per-request timeouts. The run SHALL NOT hold the reader until every feed has answered: entries stored by the first feed that added any SHALL become visible and readable as soon as that feed finishes, and the remaining feeds SHALL continue in the background without progress, a completion summary, or a failure notice appearing in the application.
+
+#### Scenario: Refreshing all feeds
+
+- **WHEN** the user triggers a full refresh and the feeds respond successfully
+- **THEN** new entries appear in the entry list ordered by publication time and each feed's last-fetched timestamp is updated
+
+#### Scenario: A full refresh does not hold the list
+
+- **WHEN** the user triggers a full refresh covering many feeds
+- **THEN** the reader can open and read entries stored by the first feed that added any without waiting for the remaining feeds
+
+#### Scenario: A failing feed does not hold the successful ones
+
+- **WHEN** a full refresh runs and some feeds fail while others succeed
+- **THEN** the successful feeds' entries are stored and become readable, and the run continues with the remaining feeds
+
+
+### Requirement: User can refresh a single feed without disturbing reading
+
+The system SHALL provide a manual per-feed refresh action that fetches only the selected feed and stores its entries. The run SHALL be the same kind of run as a full refresh, obeying the same rules, and it SHALL NOT refetch feeds that a run already in flight has fetched.
+
+#### Scenario: Refreshing one feed
+
+- **WHEN** the user triggers refresh on one feed
+- **THEN** only that feed is fetched and its entries are updated; other feeds' data is unchanged
+
+#### Scenario: A per-feed refresh leaves reading untouched
+
+- **WHEN** the user refreshes one feed while an entry is open
+- **THEN** the open entry and the loaded rows stay as they are, and any entries the feed added wait until the reader returns to the top of the list

@@ -46,8 +46,6 @@ import {
 } from "../lib/sync-file";
 
 const props = defineProps<{
-  /** True while a background refresh runs; disables the actions below. */
-  busy: boolean;
   /** When the last automatic check ran, or null if none has yet. */
   lastCheck: string | null;
 }>();
@@ -612,14 +610,14 @@ onBeforeUnmount(() => {
               type="url"
               list="add-feed-urls"
               placeholder="Feed or timeline:// URL…"
-              :disabled="busy || addBusy"
+              :disabled="addBusy"
             />
             <!-- The candidates are this build's own custom sources, so the
                  dropdown can only offer a URL that submitting it accepts. -->
             <datalist id="add-feed-urls">
               <option v-for="url in sourceUrls" :key="url" :value="url" />
             </datalist>
-            <button type="submit" :disabled="busy || addBusy || !newUrl.trim()">
+            <button type="submit" :disabled="addBusy || !newUrl.trim()">
               Add
             </button>
           </form>
@@ -633,9 +631,9 @@ onBeforeUnmount(() => {
               v-model="folderName"
               type="text"
               placeholder="Folder name"
-              :disabled="busy || folderBusy"
+              :disabled="folderBusy"
             />
-            <button type="submit" :disabled="busy || folderBusy">
+            <button type="submit" :disabled="folderBusy">
               Create
             </button>
           </form>
@@ -647,7 +645,7 @@ onBeforeUnmount(() => {
           <div class="row sync">
             <button
               type="button"
-              :disabled="busy"
+              
               title="Merge a sync document exported from another device"
               @click="doSyncImport"
             >
@@ -655,7 +653,7 @@ onBeforeUnmount(() => {
             </button>
             <button
               type="button"
-              :disabled="busy"
+              
               title="Write this library's shared state to a sync document"
               @click="doSyncExport"
             >
@@ -671,7 +669,7 @@ onBeforeUnmount(() => {
             <input
               type="checkbox"
               :checked="schedule.enabled"
-              :disabled="busy"
+              
               @change="setScheduleEnabled"
             />
             <span>Update feeds automatically</span>
@@ -690,7 +688,7 @@ onBeforeUnmount(() => {
             <input
               type="checkbox"
               :checked="refreshNotification"
-              :disabled="busy"
+              
               @change="setRefreshNotification"
             />
             <span>Notify when a refresh finishes</span>
@@ -717,7 +715,7 @@ onBeforeUnmount(() => {
               name="retention"
               :value="choice.value"
               :checked="retention === choice.value"
-              :disabled="busy"
+              
               @change="setRetention(choice.value)"
             />
             <span>{{ choice.label }}</span>
@@ -739,10 +737,10 @@ onBeforeUnmount(() => {
               type="password"
               placeholder="Cookie — auth_token=…; ct0=…"
               autocomplete="off"
-              :disabled="busy"
+              
             />
             <div class="row">
-              <button type="submit" :disabled="busy">Save</button>
+              <button type="submit" >Save</button>
             </div>
           </form>
           <p class="schedule-hint">
@@ -761,10 +759,10 @@ onBeforeUnmount(() => {
               type="password"
               placeholder="Access key — 访问密钥"
               autocomplete="off"
-              :disabled="busy"
+              
             />
             <div class="row">
-              <button type="submit" :disabled="busy">Save</button>
+              <button type="submit" >Save</button>
             </div>
           </form>
           <p class="schedule-hint">
@@ -788,41 +786,41 @@ onBeforeUnmount(() => {
               v-model="config.url"
               type="url"
               placeholder="Server URL — https://dav.example/dav"
-              :disabled="busy || syncBusy || syncing"
+              :disabled="syncBusy || syncing"
             />
             <input
               v-model="config.path"
               type="text"
               placeholder="Remote path — my-timeline-sync.json"
-              :disabled="busy || syncBusy || syncing"
+              :disabled="syncBusy || syncing"
             />
             <input
               v-model="config.username"
               type="text"
               placeholder="Username"
-              :disabled="busy || syncBusy || syncing"
+              :disabled="syncBusy || syncing"
             />
             <input
               v-model="config.password"
               type="password"
               placeholder="Password"
-              :disabled="busy || syncBusy || syncing"
+              :disabled="syncBusy || syncing"
             />
             <label class="checkbox">
               <input
                 v-model="config.accept_invalid_certs"
                 type="checkbox"
-                :disabled="busy || syncBusy || syncing"
+                :disabled="syncBusy || syncing"
               />
               Accept an invalid certificate (self-signed server)
             </label>
             <div class="row sync-actions">
-              <button type="submit" :disabled="busy || syncBusy || syncing || !configured">
+              <button type="submit" :disabled="syncBusy || syncing || !configured">
                 Save
               </button>
               <button
                 type="button"
-                :disabled="busy || syncBusy || syncing || !configured"
+                :disabled="syncBusy || syncing || !configured"
                 title="Check the server, the credentials, and whether the document exists"
                 @click="testConnection"
               >
@@ -830,7 +828,7 @@ onBeforeUnmount(() => {
               </button>
               <button
                 type="button"
-                :disabled="busy || syncBusy || syncing || !configured"
+                :disabled="syncBusy || syncing || !configured"
                 title="Sync now, ignoring the focus throttle"
                 @click="startSync"
               >
@@ -849,7 +847,7 @@ onBeforeUnmount(() => {
               <input
                 v-model="translation.enabled"
                 type="checkbox"
-                :disabled="busy"
+                
               />
               <span>Translate titles and excerpts</span>
             </label>
@@ -858,24 +856,24 @@ onBeforeUnmount(() => {
               type="url"
               placeholder="Base URL — https://openrouter.ai/api/v1"
               autocomplete="off"
-              :disabled="busy"
+              
             />
             <input
               v-model="translation.api_key"
               type="password"
               placeholder="API key"
               autocomplete="off"
-              :disabled="busy"
+              
             />
             <input
               v-model="translation.model"
               type="text"
               placeholder="Model — deepseek/deepseek-chat-v3"
               autocomplete="off"
-              :disabled="busy"
+              
             />
             <div class="row">
-              <button type="submit" :disabled="busy">Save</button>
+              <button type="submit" >Save</button>
             </div>
           </form>
           <p class="schedule-hint">

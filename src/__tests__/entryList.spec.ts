@@ -40,8 +40,8 @@ function render(overrides: Partial<Record<string, unknown>> = {}): VueWrapper {
       entries: [makeRow(2), makeRow(1)],
       selectedEntryId: null,
       view: "all",
-      busy: false,
       unreadFilterAvailable: true,
+      unreadTotal: null,
       starredActive: false,
       starredReturnLabel: null,
       viewedCount: 2,
@@ -241,6 +241,52 @@ describe("control row toggles", () => {
 
     expect(filter.attributes("aria-label")).toBe("Show unread entries only");
     expect(filter.attributes("aria-pressed")).toBe("false");
+  });
+
+  it("carries the scope's total unread count as a narrow-only badge", () => {
+    const wrapper = render({ narrow: true, unreadTotal: 45 });
+
+    const badge = wrapper.get(".filter-toggle .filter-badge");
+    expect(badge.text()).toBe("45");
+    expect(badge.attributes("aria-hidden")).toBe("true");
+    // The accessible name states the figure too, since the badge is hidden.
+    expect(wrapper.get(".filter-toggle").attributes("aria-label")).toContain(
+      "45 unread",
+    );
+    // The batch-mark control keeps its own loaded-rows count: the two rows in
+    // the seeded list are unread.
+    expect(wrapper.get(".mark-rendered").text()).toContain("2");
+  });
+
+  it("shows no badge for zero unread, or where the list has no unread concept", () => {
+    expect(render({ narrow: true, unreadTotal: 0 }).find(".filter-badge").exists()).toBe(
+      false,
+    );
+    expect(
+      render({ narrow: true, unreadTotal: null }).find(".filter-badge").exists(),
+    ).toBe(false);
+    expect(
+      render({ narrow: true, unreadTotal: null, unreadFilterAvailable: false })
+        .find(".filter-badge")
+        .exists(),
+    ).toBe(false);
+  });
+
+  it("shows the badge on the narrow layout only", () => {
+    const wide = render({ narrow: false, unreadTotal: 45 });
+    expect(wide.find(".filter-badge").exists()).toBe(false);
+    // The wide header still names the count on the control.
+    expect(wide.get(".filter-toggle").attributes("aria-label")).toContain("45 unread");
+  });
+
+  it("keeps the refresh control enabled with a fixed label", () => {
+    const wrapper = render();
+    const button = wrapper.get(".refresh-all");
+
+    expect(button.attributes("disabled")).toBeUndefined();
+    expect(button.attributes("aria-busy")).toBeUndefined();
+    expect(button.attributes("aria-label")).toBe("Refresh all feeds");
+    expect(button.get(".glyph").classes()).not.toContain("spinning");
   });
 
   it("offers no filter control where the list has no unread filter", () => {
@@ -568,9 +614,9 @@ describe("the sync control in the header", () => {
     syncState.value = { configured: true, pending: false, last: null };
   };
 
-  it("is part of the header, not hidden behind the busy flag", () => {
+  it("is part of the header on both layouts", () => {
     configured();
-    const wrapper = render({ busy: true, narrow: true });
+    const wrapper = render({ narrow: true });
     expect(wrapper.find(".list-header").findComponent(SyncControl).exists()).toBe(
       true,
     );
@@ -674,10 +720,10 @@ describe("the empty list", () => {
     expect(wrapper.find(".empty-action").exists()).toBe(false);
   });
 
-  it("cannot start a second check while one is running", () => {
-    const wrapper = render({ entries: [], busy: true });
+  it("offers its action while a refresh runs in the background", () => {
+    const wrapper = render({ entries: [] });
 
-    expect(wrapper.get(".empty-action").attributes("disabled")).toBeDefined();
+    expect(wrapper.get(".empty-action").attributes("disabled")).toBeUndefined();
   });
 });
 

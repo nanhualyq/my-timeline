@@ -65,7 +65,6 @@ function render(
       feeds: [feed()],
       folders: [],
       selection: globalSelection,
-      busy: false,
       allBadgeCount: 6,
       starredCount: 0,
       unreadCount: 4,

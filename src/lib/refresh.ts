@@ -5,9 +5,11 @@ import type { FeedRefresh } from "../api";
  *
  * Every trigger — the list's action, its keystroke, the pull gesture, the
  * schedule's timer, and a folder's or feed's own refresh — starts or extends a
- * run here, so there is exactly one queue, one concurrency policy, and one
- * progress story. The backend fetches one feed per call and knows nothing about
- * ordering, so all of that is decided in this file.
+ * run here, so there is exactly one queue and one concurrency policy. The
+ * backend fetches one feed per call and knows nothing about ordering, so all
+ * of that is decided in this file. The runner reports each finished feed as it
+ * lands (`onFeedResult`); what the application does with it — counts, rows,
+ * notifications — is the caller's business.
  *
  * Two constraints apply to every dispatch:
  *
@@ -68,43 +70,16 @@ export interface FeedResult {
   status: number | null;
 }
 
-export interface RefreshProgress {
-  /** Feeds this run covers. */
-  total: number;
-  /** Feeds finished so far. */
-  done: number;
-  results: FeedResult[];
-  /** The reader stopped the run: nothing more is dispatched, and whatever is
-   *  already in flight is still on its way back. */
-  stopping: boolean;
-}
-
-export interface RefreshSummary {
-  total: number;
-  ok: number;
-  failed: number;
-  newEntries: number;
-  stopped: boolean;
-  results: FeedResult[];
-  /** Feeds the trigger left alone because their minimum interval had not
-   *  passed. Filled in by the caller: a run only knows what it fetched. */
-  skipped: number;
-  /** When the earliest skipped feed becomes due, in epoch milliseconds. */
-  nextDueAt: number | null;
-}
-
-/** What the panel is showing: a run in flight, or the last run's summary. */
-export type RefreshPanelState =
-  | { phase: "running"; progress: RefreshProgress }
-  | { phase: "done"; summary: RefreshSummary };
-
 export interface RefreshDeps {
   /** One fetch. Injected so the runner is testable without IPC. */
   refreshFeed: (feedId: number) => Promise<FeedRefresh>;
-  /** A run started with this many feeds. */
-  onStart?: (total: number) => void;
-  onProgress?: (progress: RefreshProgress) => void;
-  onDone?: (summary: RefreshSummary) => void;
+  /** A fresh run was created (the first `start` after the previous settled).
+   *  Extending a live run does not call this again. */
+  onRunStart?: () => void;
+  /** One feed finished, successfully or not. Called as each result lands. */
+  onFeedResult?: (result: FeedResult) => void;
+  /** The run drained: nothing is queued or in flight any more. */
+  onSettled?: () => void;
   /** Requests in flight at once. Read per run, so it follows the viewport. */
   concurrency?: () => number;
   now?: () => number;
@@ -119,8 +94,6 @@ export interface RefreshRunner {
    * cover yet. Never starts a second concurrent run.
    */
   start(targets: RefreshTarget[]): void;
-  /** Stop dispatching. Feeds already in flight finish and keep their results. */
-  cancel(): void;
 }
 
 /** A target's host group. Unparseable URLs group under their own text, so two
@@ -218,8 +191,6 @@ class Run {
   private readonly busyHosts = new Set<string>();
   /** When this host's last request finished, for the inter-request gap. */
   private readonly lastRequestAt = new Map<string, number>();
-  private readonly results: FeedResult[] = [];
-  private stopped = false;
   private finished = false;
   private readonly concurrency: number;
   private readonly now: () => number;
@@ -239,8 +210,8 @@ class Run {
   add(targets: RefreshTarget[]): number {
     const fresh = targets.filter((target) => !this.covered.has(target.feedId));
     if (fresh.length === 0) {
-      // A trigger with nothing new still settles the run, so an empty library
-      // reports an empty summary instead of hanging.
+      // A trigger with nothing new still settles the run, so an empty target
+      // list drains instead of hanging.
       this.pump();
       return 0;
     }
@@ -255,33 +226,20 @@ class Run {
     return fresh.length;
   }
 
-  cancel(): void {
-    this.stopped = true;
-    // Whatever has not been dispatched yet is abandoned; the feeds already in
-    // flight still finish and keep their results.
-    for (const host of [...this.queues.keys()]) this.queues.delete(host);
-    // Say so at once: an in-flight request cannot be recalled, and a stop that
-    // only takes effect a timeout later must not look like a dead button.
-    this.report();
-    this.pump();
-  }
-
   /**
    * Start every host chain the limits allow, then report or finish. One chain
    * holds one request at a time, so the busy hosts are the in-flight requests.
    */
   private pump() {
     if (this.finished) return;
-    if (!this.stopped) {
-      for (const host of [...this.queues.keys()]) {
-        if (this.busyHosts.size >= this.concurrency) break;
-        if (this.busyHosts.has(host)) continue;
-        if ((this.queues.get(host)?.length ?? 0) === 0) {
-          this.queues.delete(host);
-          continue;
-        }
-        void this.drainHost(host);
+    for (const host of [...this.queues.keys()]) {
+      if (this.busyHosts.size >= this.concurrency) break;
+      if (this.busyHosts.has(host)) continue;
+      if ((this.queues.get(host)?.length ?? 0) === 0) {
+        this.queues.delete(host);
+        continue;
       }
+      void this.drainHost(host);
     }
     if (this.busyHosts.size === 0 && this.queues.size === 0) this.finish();
   }
@@ -290,7 +248,7 @@ class Run {
   private async drainHost(host: string) {
     this.busyHosts.add(host);
     try {
-      while (!this.stopped) {
+      while (true) {
         const queue = this.queues.get(host);
         const target = queue?.shift();
         if (target === undefined) break;
@@ -300,16 +258,13 @@ class Run {
         const last = this.lastRequestAt.get(host);
         const wait = last === undefined ? 0 : HOST_GAP_MS - (this.now() - last);
         if (wait > 0) await this.sleep(wait);
-        if (this.stopped) break;
 
         const result = await this.fetchOne(target);
         this.lastRequestAt.set(host, this.now());
 
-        // A result that landed is kept even when the reader stopped meanwhile:
-        // the feed was fetched, so its entries are in the library. A refusal is
-        // this feed's failure like any other answer — the run records it and
-        // moves on, and the summary's retry action is how the reader asks for
-        // it again.
+        // A refusal is this feed's failure like any other answer — the run
+        // records it and moves on. The caller decides what, if anything, to
+        // show the reader; the runner only reports the result.
         this.record(result);
       }
     } finally {
@@ -343,36 +298,13 @@ class Run {
   }
 
   private record(result: FeedResult) {
-    this.results.push(result);
-    this.report();
-  }
-
-  private report() {
-    const progress: RefreshProgress = {
-      total: this.covered.size,
-      done: this.results.length,
-      results: [...this.results],
-      stopping: this.stopped,
-    };
-    this.deps.onProgress?.(progress);
+    this.deps.onFeedResult?.(result);
   }
 
   private finish() {
     if (this.finished) return;
     this.finished = true;
-    const failed = this.results.filter((result) => !result.ok).length;
-    this.deps.onDone?.({
-      total: this.covered.size,
-      ok: this.results.length - failed,
-      failed,
-      newEntries: this.results.reduce((n, result) => n + result.newEntries, 0),
-      stopped: this.stopped,
-      results: [...this.results],
-      // What was skipped is the trigger's business, not the run's: the run
-      // only ever saw the targets it was handed.
-      skipped: 0,
-      nextDueAt: null,
-    });
+    this.deps.onSettled?.();
   }
 
 }
@@ -388,14 +320,15 @@ export function createRefreshRunner(deps: RefreshDeps): RefreshRunner {
     isRunning: () => live !== null && live.isRunning,
     start(targets) {
       const startingFresh = live === null || !live.isRunning;
-      if (startingFresh) live = new Run(deps);
-      const added = live!.add(targets);
-      // Extending a live run is not a new run: the panel keeps reporting the
-      // one it is already showing.
-      if (startingFresh && added > 0) deps.onStart?.(added);
-    },
-    cancel() {
-      live?.cancel();
+      if (startingFresh) {
+        live = new Run(deps);
+        // Announced before the first dispatch, so whatever the caller resets
+        // per run is already reset when the first result lands.
+        deps.onRunStart?.();
+      }
+      // Extending a live run is not a new run: it keeps the caller's per-run
+      // state and the de-duplication set it already holds.
+      live!.add(targets);
     },
   };
 }

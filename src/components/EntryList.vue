@@ -17,9 +17,11 @@ const props = defineProps<{
   entries: EntryListItem[];
   selectedEntryId: number | null;
   view: "all" | "unread";
-  busy: boolean;
   /** False while the Starred view is selected: that view has no unread filter. */
   unreadFilterAvailable: boolean;
+  /** The current scope's total unread count, for the narrow filter control's
+   *  badge; null where the selection has no unread concept (Starred, search). */
+  unreadTotal: number | null;
   /** True while the Starred view is selected, so the star toggle can show it. */
   starredActive: boolean;
   /** The selection the star toggle returns to, named for its accessible name.
@@ -475,9 +477,13 @@ const renderedUnread = computed(
 /** The filter toggle's name: the action it performs. Which action is offered
  *  already says which filter is in effect — "Show all entries" can only be
  *  offered while the unread filter is the one applied. */
-const filterLabel = computed(() =>
-  props.view === "unread" ? "Show all entries" : "Show unread entries only",
-);
+const filterLabel = computed(() => {
+  const action =
+    props.view === "unread" ? "Show all entries" : "Show unread entries only";
+  const total = props.unreadTotal;
+  if (total === null || total <= 0) return action;
+  return `${action} (${total} unread)`;
+});
 
 /* --- The empty list ------------------------------------------------------- */
 
@@ -592,6 +598,15 @@ function plural(count: number, one: string, many: string): string {
           @click="emit('setView', view === 'unread' ? 'all' : 'unread')"
         >
           <span aria-hidden="true">{{ view === "unread" ? "●" : "○" }}</span>
+          <!-- The scope's total unread count, on the narrow layout where the
+               sidebar is not beside the list. Absolutely positioned inside the
+               control, so the one-line control row does not grow. -->
+          <span
+            v-if="narrow && unreadTotal !== null && unreadTotal > 0"
+            class="filter-badge"
+            aria-hidden="true"
+            >{{ unreadTotal }}</span
+          >
         </button>
         <button
           type="button"
@@ -622,24 +637,22 @@ function plural(count: number, one: string, many: string): string {
         </button>
         <!-- The one-pane layout refreshes by pulling the list instead, so the
              control is not offered there. -->
-        <!-- Icon only, with the busy state off the label: a label that changes
-             text is what made this row wrap. `aria-busy` and the title carry the
-             state the word "Refreshing…" used to. -->
+        <!-- Icon only: a label that changes text is what made this row wrap.
+             No busy state — a refresh runs in the background and shows no
+             progress, so the control never spins or disables itself. -->
         <button
           v-if="!narrow"
           class="refresh-all"
-          :disabled="busy"
-          :aria-busy="busy"
-          :title="busy ? 'Refreshing…' : 'Refresh all feeds'"
-          :aria-label="busy ? 'Refreshing…' : 'Refresh all feeds'"
+          title="Refresh all feeds"
+          aria-label="Refresh all feeds"
           @click="emit('refreshAll')"
         >
-          <span class="glyph" :class="{ spinning: busy }" aria-hidden="true">⟳</span>
+          <span class="glyph" aria-hidden="true">⟳</span>
         </button>
         <button
           v-if="batchActionsAvailable"
           class="mark-rendered"
-          :disabled="busy || renderedUnread === 0"
+          :disabled="renderedUnread === 0"
           :title="`Mark ${plural(renderedUnread, 'unread entry', 'unread entries')} on this page as read`"
           :aria-label="`Mark ${plural(renderedUnread, 'unread entry', 'unread entries')} on this page as read`"
           @click="emit('markRendered')"
@@ -857,7 +870,6 @@ function plural(count: number, one: string, many: string): string {
             v-if="emptyAction"
             type="button"
             class="empty-action"
-            :disabled="busy"
             @click="emptyAction.run()"
           >
             {{ emptyAction.label }}
@@ -939,6 +951,7 @@ function plural(count: number, one: string, many: string): string {
 /* The two toggles are icon-only, so they draw a box the way every other
    control in this row does: a bare glyph has no edge to read as a button. */
 .view-toggles button {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -949,6 +962,23 @@ function plural(count: number, one: string, many: string): string {
   cursor: pointer;
   line-height: 1;
   font-size: 1rem;
+}
+/* Narrow only: the scope's total unread count on the unread filter control.
+   Absolute, so the control's box and the row's one-line fit are unchanged. */
+.filter-badge {
+  position: absolute;
+  top: -0.4rem;
+  right: -0.4rem;
+  min-width: 1.05rem;
+  padding: 0 0.2rem;
+  border-radius: 999px;
+  background: #2d7ff9;
+  color: #fff;
+  font-size: 0.65rem;
+  line-height: 1.05rem;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
 }
 /* A touch layout has no pointer to hover with, and a tap leaves the
    last-touched row stuck in its hover state on Android. Every hover rule in
