@@ -10,8 +10,7 @@ CREATE TABLE IF NOT EXISTS feeds (
     url TEXT NOT NULL UNIQUE,
     title TEXT NOT NULL,
     site_url TEXT,
-    last_fetched_at TEXT,
-    last_error TEXT
+    last_fetched_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS entries (
@@ -114,6 +113,43 @@ pub const DEFAULT_MIN_INTERVAL_MINUTES: i64 = 60;
 /// is not representable, so it is refused rather than rounded up.
 pub const MIN_MIN_INTERVAL_MINUTES: i64 = 1;
 
+/// Columns that have been retired from a table and are dropped on open.
+///
+/// Kept apart from `COLUMN_MIGRATIONS` because the two tolerate opposite
+/// errors: an added column that already exists is fine, and a dropped column
+/// that is already gone is fine. A fresh database never created these, so
+/// its drop reports "no such column" and is skipped.
+const RETIRED_COLUMNS: &[&str] = &[
+    // The last failure reason used to live on the feed row, overwritten by
+    // every attempt and cleared by the next success. It now lives in
+    // `refresh_log`, where the history is, and nothing maintains this column.
+    "ALTER TABLE feeds DROP COLUMN last_error",
+];
+
+/// One row per refresh attempt, successful or failed. Device-local on purpose:
+/// this is a log of what this installation did, never part of the sync
+/// document, and a row goes with the feed it belongs to.
+///
+/// `attempted_at` is RFC3339 in UTC, the same format `feeds.last_fetched_at`
+/// carries, so the two compare and prune the same way. On success
+/// `new_entries` is what the attempt added and `http_status`/`error` are NULL;
+/// on failure `new_entries` is 0 and the other two carry what went wrong (the
+/// status only when the server answered).
+pub const REFRESH_LOG_TABLE: &str = "
+CREATE TABLE IF NOT EXISTS refresh_log (
+    id INTEGER PRIMARY KEY,
+    feed_id INTEGER NOT NULL REFERENCES feeds(id) ON DELETE CASCADE,
+    attempted_at TEXT NOT NULL,
+    ok INTEGER NOT NULL,
+    new_entries INTEGER NOT NULL DEFAULT 0,
+    http_status INTEGER,
+    error TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_refresh_log_time ON refresh_log(attempted_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_refresh_log_feed ON refresh_log(feed_id, attempted_at DESC, id DESC);
+";
+
 /// Indexes that depend on migrated columns.
 const POST_MIGRATION: &str = "
 CREATE INDEX IF NOT EXISTS idx_entries_starred ON entries(is_starred, published_at DESC);
@@ -215,7 +251,15 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
         "UPDATE entries SET created_at = datetime('now') WHERE created_at IS NULL",
         [],
     )?;
+    for sql in RETIRED_COLUMNS {
+        match conn.execute_batch(sql) {
+            Ok(()) => {}
+            Err(e) if e.to_string().contains("no such column") => {}
+            Err(e) => return Err(e),
+        }
+    }
     conn.execute_batch(POST_MIGRATION)?;
+    conn.execute_batch(REFRESH_LOG_TABLE)?;
     conn.execute_batch(SYNC_TABLES)?;
     for sql in SYNC_COLUMN_MIGRATIONS {
         match conn.execute_batch(sql) {
@@ -1229,7 +1273,8 @@ pub fn prune_next_batch(conn: &Connection) -> Result<usize, String> {
 
 /// The full cleanup: repeats batches until fewer than a batch comes back.
 /// With retention set to "never" the first batch reports zero and nothing is
-/// deleted at all.
+/// deleted at all. The refresh log is pruned on the same pass, independently
+/// of the entry window: its own limits always apply.
 pub fn prune_with_retention(conn: &Connection) -> Result<usize, String> {
     let mut total = 0usize;
     loop {
@@ -1239,6 +1284,7 @@ pub fn prune_with_retention(conn: &Connection) -> Result<usize, String> {
             break;
         }
     }
+    prune_refresh_log(conn)?;
     Ok(total)
 }
 
@@ -1464,7 +1510,6 @@ pub struct FeedDto {
     pub title: String,
     pub site_url: Option<String>,
     pub last_fetched_at: Option<String>,
-    pub last_error: Option<String>,
     /// NULL means uncategorized.
     pub folder_id: Option<i64>,
     /// The shortest gap allowed between two fetches of this feed.
@@ -1755,7 +1800,7 @@ pub fn list_feeds(conn: &Connection) -> Result<Vec<FeedDto>, rusqlite::Error> {
 
 /// The columns `FeedDto` is read from, in `map_feed_dto`'s order. Shared by the
 /// full list and the search so the two cannot drift apart.
-const FEED_COLUMNS: &str = "f.id, f.url, COALESCE(f.custom_title, f.title), f.site_url, f.last_fetched_at, f.last_error, f.folder_id,
+const FEED_COLUMNS: &str = "f.id, f.url, COALESCE(f.custom_title, f.title), f.site_url, f.last_fetched_at, f.folder_id,
                 (SELECT COUNT(*) FROM entries e WHERE e.feed_id = f.id AND e.is_read = 0),
                 f.min_interval_minutes, f.icon_url, f.is_paused, f.max_entries_per_fetch";
 
@@ -1766,13 +1811,12 @@ fn map_feed_dto(r: &rusqlite::Row<'_>) -> rusqlite::Result<FeedDto> {
         title: r.get(2)?,
         site_url: r.get(3)?,
         last_fetched_at: r.get(4)?,
-        last_error: r.get(5)?,
-        folder_id: r.get(6)?,
-        min_interval_minutes: r.get(8)?,
-        icon_url: r.get(9)?,
-        is_paused: r.get::<_, i64>(10)? != 0,
-        max_entries_per_fetch: r.get(11)?,
-        unread_count: r.get(7)?,
+        folder_id: r.get(5)?,
+        min_interval_minutes: r.get(7)?,
+        icon_url: r.get(8)?,
+        is_paused: r.get::<_, i64>(9)? != 0,
+        max_entries_per_fetch: r.get(10)?,
+        unread_count: r.get(6)?,
     })
 }
 
@@ -2423,43 +2467,167 @@ pub fn delete_feed(conn: &Connection, feed_id: i64) -> Result<(), String> {
     tx.commit().map_err(|e| e.to_string())
 }
 
-/// Record the outcome of a refresh attempt for one feed.
-pub fn set_feed_fetch_result(
+/// Record the outcome of a refresh attempt for one feed: the feed's last
+/// fetch time and one `refresh_log` row, in one transaction so the interval
+/// gate and the log can never disagree about whether an attempt happened.
+///
+/// `attempted_at` is RFC3339 in UTC. On success `new_entries` is what the
+/// attempt added and `status`/`error` are `None`; on failure `new_entries` is
+/// 0 and the other two carry the reason (the status only when the server
+/// answered).
+pub fn record_refresh_attempt(
     conn: &Connection,
     feed_id: i64,
-    fetched_at: &str,
+    attempted_at: &str,
+    new_entries: u32,
+    status: Option<u16>,
     error: Option<&str>,
 ) -> Result<(), rusqlite::Error> {
-    conn.execute(
-        "UPDATE feeds SET last_fetched_at = ?1, last_error = ?2 WHERE id = ?3",
-        params![fetched_at, error, feed_id],
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "UPDATE feeds SET last_fetched_at = ?1 WHERE id = ?2",
+        params![attempted_at, feed_id],
     )?;
-    Ok(())
+    tx.execute(
+        "INSERT INTO refresh_log (feed_id, attempted_at, ok, new_entries, http_status, error)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            feed_id,
+            attempted_at,
+            error.is_none() as i64,
+            new_entries,
+            status,
+            error,
+        ],
+    )?;
+    tx.commit()
+}
+
+/// How long the refresh log keeps attempts.
+pub const REFRESH_LOG_KEEP_DAYS: i64 = 30;
+
+/// How many of a feed's own attempts the refresh log keeps at most.
+pub const REFRESH_LOG_PER_FEED_CAP: i64 = 50;
+
+/// One recorded refresh attempt, with the feed's current display title.
+#[derive(Debug, Clone, Serialize)]
+pub struct RefreshLogDto {
+    pub id: i64,
+    pub feed_id: i64,
+    pub feed_title: String,
+    pub attempted_at: String,
+    pub ok: bool,
+    pub new_entries: u32,
+    pub http_status: Option<u16>,
+    pub error: Option<String>,
+}
+
+/// The largest page the log read hands back, whatever the caller asks for.
+pub const REFRESH_LOG_MAX_PAGE: u32 = 200;
+
+/// Recorded attempts, newest first, keyset-paged so a row arriving while the
+/// reader pages cannot shift a page.
+///
+/// `before_id` is the id of the last row the caller already holds: the page
+/// continues strictly after it in `(attempted_at DESC, id DESC)` order. A
+/// cursor row that no longer exists (pruned, or its feed removed) ends the
+/// list rather than restarting it.
+pub fn list_refresh_log(
+    conn: &Connection,
+    feed_id: Option<i64>,
+    failures_only: bool,
+    before_id: Option<i64>,
+    limit: u32,
+) -> Result<Vec<RefreshLogDto>, rusqlite::Error> {
+    let limit = limit.clamp(1, REFRESH_LOG_MAX_PAGE);
+    let cursor: Option<(String, i64)> = match before_id {
+        Some(id) => conn
+            .query_row(
+                "SELECT attempted_at, id FROM refresh_log WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get::<_, i64>(1)?)),
+            )
+            .optional()?,
+        None => None,
+    };
+    if before_id.is_some() && cursor.is_none() {
+        return Ok(Vec::new());
+    }
+    let (cursor_at, cursor_id) = match &cursor {
+        Some((at, id)) => (Some(at.as_str()), Some(*id)),
+        None => (None, None),
+    };
+    let mut stmt = conn.prepare(
+        "SELECT r.id, r.feed_id, COALESCE(f.custom_title, f.title), r.attempted_at,
+                r.ok, r.new_entries, r.http_status, r.error
+         FROM refresh_log r JOIN feeds f ON f.id = r.feed_id
+         WHERE (?1 IS NULL OR r.feed_id = ?1)
+           AND (?2 = 0 OR r.ok = 0)
+           AND (?3 IS NULL OR r.attempted_at < ?3
+                OR (r.attempted_at = ?3 AND r.id < ?4))
+         ORDER BY r.attempted_at DESC, r.id DESC
+         LIMIT ?5",
+    )?;
+    let rows = stmt.query_map(
+        params![
+            feed_id,
+            failures_only as i64,
+            cursor_at,
+            cursor_id,
+            limit
+        ],
+        |r| {
+            Ok(RefreshLogDto {
+                id: r.get(0)?,
+                feed_id: r.get(1)?,
+                feed_title: r.get(2)?,
+                attempted_at: r.get(3)?,
+                ok: r.get::<_, i64>(4)? != 0,
+                new_entries: r.get(5)?,
+                http_status: r.get(6)?,
+                error: r.get(7)?,
+            })
+        },
+    )?;
+    rows.collect()
+}
+
+/// Drop log rows past the retention window and past each feed's own cap.
+///
+/// Two cuts, whichever keeps fewer: everything older than 30 days, and every
+/// feed's attempts beyond its 50 newest. One feed's overflow never costs
+/// another feed a row. Returns how many rows were removed.
+pub fn prune_refresh_log(conn: &Connection) -> Result<usize, String> {
+    let cutoff = (Utc::now() - chrono::Duration::days(REFRESH_LOG_KEEP_DAYS)).to_rfc3339();
+    let mut deleted = conn
+        .execute(
+            "DELETE FROM refresh_log WHERE attempted_at < ?1",
+            params![cutoff],
+        )
+        .map_err(|e| e.to_string())?;
+    deleted += conn
+        .execute(
+            "DELETE FROM refresh_log WHERE id IN (
+                 SELECT id FROM (
+                     SELECT id,
+                            ROW_NUMBER() OVER (
+                                PARTITION BY feed_id
+                                ORDER BY attempted_at DESC, id DESC
+                            ) AS rank
+                     FROM refresh_log
+                 ) WHERE rank > ?1
+             )",
+            params![REFRESH_LOG_PER_FEED_CAP],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(deleted)
 }
 
 pub fn get_feed(conn: &Connection, feed_id: i64) -> Result<Option<FeedDto>, rusqlite::Error> {
     conn.query_row(
-        "SELECT f.id, f.url, COALESCE(f.custom_title, f.title), f.site_url, f.last_fetched_at, f.last_error, f.folder_id,
-                (SELECT COUNT(*) FROM entries e WHERE e.feed_id = f.id AND e.is_read = 0),
-                f.min_interval_minutes, f.icon_url, f.is_paused, f.max_entries_per_fetch
-         FROM feeds f WHERE f.id = ?1",
+        &format!("SELECT {FEED_COLUMNS} FROM feeds f WHERE f.id = ?1"),
         params![feed_id],
-        |r| {
-            Ok(FeedDto {
-                id: r.get(0)?,
-                url: r.get(1)?,
-                title: r.get(2)?,
-                site_url: r.get(3)?,
-                last_fetched_at: r.get(4)?,
-                last_error: r.get(5)?,
-                folder_id: r.get(6)?,
-                min_interval_minutes: r.get(8)?,
-                icon_url: r.get(9)?,
-                is_paused: r.get::<_, i64>(10)? != 0,
-                max_entries_per_fetch: r.get(11)?,
-                unread_count: r.get(7)?,
-            })
-        },
+        map_feed_dto,
     )
     .optional()
 }
@@ -3314,6 +3482,82 @@ mod tests {
     }
 
     #[test]
+    fn refresh_log_table_has_its_indexes_and_cascades_with_its_feed() {
+        let conn = open_memory().unwrap();
+
+        let columns: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT name FROM pragma_table_info('refresh_log') ORDER BY cid")
+                .unwrap();
+            let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+            rows.collect::<Result<_, _>>().unwrap()
+        };
+        assert_eq!(
+            columns,
+            vec![
+                "id",
+                "feed_id",
+                "attempted_at",
+                "ok",
+                "new_entries",
+                "http_status",
+                "error"
+            ]
+        );
+
+        let indexes: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'refresh_log' ORDER BY name")
+                .unwrap();
+            let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+            rows.collect::<Result<_, _>>().unwrap()
+        };
+        assert_eq!(indexes, vec!["idx_refresh_log_feed", "idx_refresh_log_time"]);
+
+        let cascades: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_foreign_key_list('refresh_log')
+                 WHERE \"table\" = 'feeds' AND on_delete = 'CASCADE'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(cascades, 1);
+    }
+
+    #[test]
+    fn a_database_holding_the_retired_last_error_column_loses_it_once() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(
+            "CREATE TABLE feeds (id INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE,
+                                 title TEXT NOT NULL, site_url TEXT,
+                                 last_fetched_at TEXT, last_error TEXT);
+             INSERT INTO feeds (url, title, last_error)
+                 VALUES ('https://a.example/feed', 'A', 'timeout');",
+        )
+        .unwrap();
+
+        // The drop runs on the first open; the second must not choke on a
+        // column that is already gone.
+        init_schema(&conn).unwrap();
+        init_schema(&conn).unwrap();
+
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('feeds') WHERE name = 'last_error'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0, "the retired column is gone");
+        let kept: i64 = conn
+            .query_row("SELECT COUNT(*) FROM feeds", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, 1, "the feed row itself survives the drop");
+    }
+
+    #[test]
     fn upsert_updates_row_detail_in_place() {
         let conn = open_memory().unwrap();
         let f = insert_feed(&conn, "row-detail");
@@ -3786,6 +4030,108 @@ mod tests {
     }
 
     #[test]
+    fn deleting_a_feed_removes_its_recorded_attempts_only() {
+        let conn = open_memory().unwrap();
+        let a = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
+        let b = insert_or_update_feed(&conn, "https://b.example/feed", "B", None, None).unwrap();
+        record_refresh_attempt(&conn, a, "2026-01-01T00:00:00+00:00", 1, None, None).unwrap();
+        record_refresh_attempt(&conn, a, "2026-01-02T00:00:00+00:00", 0, Some(500), Some("boom"))
+            .unwrap();
+        record_refresh_attempt(&conn, b, "2026-01-01T00:00:00+00:00", 2, None, None).unwrap();
+
+        delete_feed(&conn, a).unwrap();
+
+        let rows = list_refresh_log(&conn, None, false, None, 10).unwrap();
+        assert_eq!(rows.len(), 1, "the deleted feed's attempts go with it");
+        assert_eq!(rows[0].feed_id, b);
+        assert_eq!(rows[0].new_entries, 2);
+    }
+
+    #[test]
+    fn refresh_log_pages_newest_first_and_filters() {
+        let conn = open_memory().unwrap();
+        let a = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
+        let b = insert_or_update_feed(&conn, "https://b.example/feed", "B", None, None).unwrap();
+        for i in 0..5 {
+            let at = format!("2026-01-0{}T00:00:00+00:00", i + 1);
+            if i % 2 == 0 {
+                record_refresh_attempt(&conn, a, &at, 0, Some(503), Some("boom")).unwrap();
+            } else {
+                record_refresh_attempt(&conn, b, &at, i as u32, None, None).unwrap();
+            }
+        }
+
+        let all = list_refresh_log(&conn, None, false, None, 10).unwrap();
+        assert_eq!(all.len(), 5);
+        assert_eq!(all[0].attempted_at, "2026-01-05T00:00:00+00:00");
+        assert_eq!(all[0].feed_title, "A", "the feed's current title is shown");
+        assert_eq!(all[4].attempted_at, "2026-01-01T00:00:00+00:00");
+
+        let page1 = list_refresh_log(&conn, None, false, None, 2).unwrap();
+        assert_eq!(page1.len(), 2);
+        let page2 = list_refresh_log(&conn, None, false, Some(page1[1].id), 2).unwrap();
+        assert_eq!(page2.len(), 2);
+        let chained: Vec<i64> = page1.iter().chain(page2.iter()).map(|r| r.id).collect();
+        assert_eq!(chained, vec![all[0].id, all[1].id, all[2].id, all[3].id]);
+
+        let failures = list_refresh_log(&conn, None, true, None, 10).unwrap();
+        assert_eq!(failures.len(), 3);
+        assert!(failures.iter().all(|r| !r.ok));
+
+        let only_b = list_refresh_log(&conn, Some(b), false, None, 10).unwrap();
+        assert_eq!(only_b.len(), 2);
+        assert!(only_b.iter().all(|r| r.feed_id == b));
+
+        let clamped = list_refresh_log(&conn, None, false, None, 0).unwrap();
+        assert_eq!(clamped.len(), 1, "the page size is at least one row");
+    }
+
+    #[test]
+    fn pruning_the_refresh_log_keeps_thirty_days_and_fifty_per_feed() {
+        let conn = open_memory().unwrap();
+        let a = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
+        let b = insert_or_update_feed(&conn, "https://b.example/feed", "B", None, None).unwrap();
+        let stale = (Utc::now() - chrono::Duration::days(31)).to_rfc3339();
+        record_refresh_attempt(&conn, a, &stale, 1, None, None).unwrap();
+        for i in 0..60u32 {
+            let at = (Utc::now() - chrono::Duration::minutes(i as i64)).to_rfc3339();
+            record_refresh_attempt(&conn, a, &at, i, None, None).unwrap();
+        }
+        for i in 0..3u32 {
+            let at = (Utc::now() - chrono::Duration::minutes(i as i64)).to_rfc3339();
+            record_refresh_attempt(&conn, b, &at, i, None, None).unwrap();
+        }
+
+        prune_with_retention(&conn).unwrap();
+
+        let a_rows = list_refresh_log(&conn, Some(a), false, None, 100).unwrap();
+        assert_eq!(a_rows.len(), 50, "the newest fifty of one feed survive");
+        assert!(
+            a_rows.iter().all(|r| r.attempted_at != stale),
+            "the attempt from thirty-one days ago is gone"
+        );
+        assert_eq!(a_rows[0].new_entries, 0, "newest first");
+        assert_eq!(a_rows[49].new_entries, 49, "the ten oldest were dropped");
+
+        let b_rows = list_refresh_log(&conn, Some(b), false, None, 100).unwrap();
+        assert_eq!(b_rows.len(), 3, "one feed's overflow never costs another");
+    }
+
+    #[test]
+    fn pruning_the_refresh_log_reports_the_rows_it_removed() {
+        let conn = open_memory().unwrap();
+        let a = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
+        let stale = (Utc::now() - chrono::Duration::days(31)).to_rfc3339();
+        record_refresh_attempt(&conn, a, &stale, 0, None, None).unwrap();
+        assert_eq!(prune_refresh_log(&conn).unwrap(), 1);
+        assert_eq!(
+            prune_refresh_log(&conn).unwrap(),
+            0,
+            "a second pass has nothing left to remove"
+        );
+    }
+
+    #[test]
     fn list_entries_filters_and_orders_newest_first() {
         let conn = open_memory().unwrap();
         let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
@@ -4201,18 +4547,36 @@ mod tests {
     }
 
     #[test]
-    fn fetch_result_records_error_and_clears_it() {
+    fn recording_an_attempt_updates_the_fetch_time_and_logs_one_row() {
         let conn = open_memory().unwrap();
         let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
 
-        set_feed_fetch_result(&conn, f, "2026-01-01T00:00:00Z", Some("timeout")).unwrap();
+        record_refresh_attempt(&conn, f, "2026-01-01T00:00:00+00:00", 0, Some(429), Some("slow down"))
+            .unwrap();
         let feed = get_feed(&conn, f).unwrap().unwrap();
-        assert_eq!(feed.last_error.as_deref(), Some("timeout"));
-        assert_eq!(feed.last_fetched_at.as_deref(), Some("2026-01-01T00:00:00Z"));
+        assert_eq!(
+            feed.last_fetched_at.as_deref(),
+            Some("2026-01-01T00:00:00+00:00")
+        );
 
-        set_feed_fetch_result(&conn, f, "2026-01-02T00:00:00Z", None).unwrap();
+        record_refresh_attempt(&conn, f, "2026-01-02T00:00:00+00:00", 3, None, None).unwrap();
         let feed = get_feed(&conn, f).unwrap().unwrap();
-        assert!(feed.last_error.is_none(), "successful refresh clears the error");
+        assert_eq!(
+            feed.last_fetched_at.as_deref(),
+            Some("2026-01-02T00:00:00+00:00"),
+            "the latest attempt stamps the fetch time"
+        );
+
+        let log = list_refresh_log(&conn, None, false, None, 10).unwrap();
+        assert_eq!(log.len(), 2, "both attempts are kept, not overwritten");
+        assert!(log[0].ok, "newest first");
+        assert_eq!(log[0].new_entries, 3);
+        assert_eq!(log[0].http_status, None);
+        assert_eq!(log[0].error, None);
+        assert!(!log[1].ok);
+        assert_eq!(log[1].new_entries, 0);
+        assert_eq!(log[1].http_status, Some(429));
+        assert_eq!(log[1].error.as_deref(), Some("slow down"));
     }
 
     #[test]

@@ -6,6 +6,7 @@ import type {
   Feed,
   FeedRefresh,
   Folder,
+  RefreshLogEntry,
   RefreshSettings,
   SyncConfig,
   SyncStatus,
@@ -65,6 +66,9 @@ export class FakeBackend {
   readonly entries: StoredEntry[] = [];
   readonly feeds: Feed[] = [];
   readonly folders: Folder[] = [];
+  /** The recorded refresh attempts, oldest first — the order they are
+   *  appended in; `list_refresh_log` reverses it like the real query. */
+  readonly refreshLog: RefreshLogEntry[] = [];
   readonly calls: { cmd: string; args: Args }[] = [];
 
   /** The saved WebDAV connection; null means it was never configured. */
@@ -126,7 +130,6 @@ export class FakeBackend {
         title: `Feed ${f}`,
         site_url: null,
         last_fetched_at: null,
-        last_error: null,
         folder_id: null,
         min_interval_minutes: 60,
         icon_url: null,
@@ -274,12 +277,38 @@ export class FakeBackend {
           ...this.defaultRefresh,
           ...(answer ?? {}),
         };
+        let title = `Feed ${feedId}`;
         this.feeds.forEach((feed) => {
           if (feed.id !== feedId) return;
           feed.last_fetched_at = new Date().toISOString();
-          feed.last_error = merged.error;
+          title = feed.title;
+        });
+        // Mirrors `db::record_refresh_attempt`: every attempt lands in the
+        // log, newest last in storage and newest first when read.
+        this.refreshLog.push({
+          id: this.refreshLog.length + 1,
+          feed_id: feedId,
+          feed_title: title,
+          attempted_at: new Date().toISOString(),
+          ok: merged.error === null,
+          new_entries: merged.new_entries,
+          http_status: merged.http_status,
+          error: merged.error,
         });
         return merged;
+      }
+      case "list_refresh_log": {
+        const feedId = args.feedId as number | null;
+        const failuresOnly = args.failuresOnly === true;
+        const beforeId = args.beforeId as number | null;
+        const limit = (args.limit as number) ?? 50;
+        return this.refreshLog
+          .filter((row) => feedId === null || row.feed_id === feedId)
+          .filter((row) => !failuresOnly || !row.ok)
+          .filter((row) => beforeId === null || row.id < beforeId)
+          .sort((a, b) => b.id - a.id)
+          .slice(0, limit)
+          .map((row) => ({ ...row }));
       }
       case "starred_feed_ids":
         return [...new Set(

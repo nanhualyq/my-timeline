@@ -158,7 +158,6 @@ describe("settings tabs", () => {
           title: "Example",
           site_url: null,
           last_fetched_at: null,
-          last_error: null,
           folder_id: null,
           min_interval_minutes: 60,
           icon_url: null,

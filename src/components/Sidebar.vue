@@ -40,6 +40,7 @@ const emit = defineEmits<{
   forceRefreshAll: [];
   edit: [feed: Feed];
   openSettings: [];
+  openRefreshLog: [];
 }>();
 
 const actionError = ref<string | null>(null);
@@ -198,6 +199,16 @@ const items = computed<SidebarItem[]>(() => {
       <span aria-hidden="true">&#9881;</span>
       <span>Settings</span>
     </button>
+    <button
+      type="button"
+      class="settings-btn"
+      title="Refresh log"
+      aria-label="Refresh log"
+      @click="emit('openRefreshLog')"
+    >
+      <span aria-hidden="true">&#9201;</span>
+      <span>Refresh log</span>
+    </button>
     <p v-if="actionError" class="error">{{ actionError }}</p>
 
     <nav class="feed-list">
@@ -322,11 +333,6 @@ const items = computed<SidebarItem[]>(() => {
             :touch="props.narrow === true"
             @select="(key) => onFeedMenu(key, item.feed)"
           />
-          <span
-            v-if="item.feed.last_error"
-            class="error-dot"
-            :title="item.feed.last_error"
-          ></span>
         </div>
       </template>
     </nav>
@@ -503,13 +509,5 @@ const items = computed<SidebarItem[]>(() => {
   font-weight: 600;
   padding: 0 0.45rem;
   border-radius: 10px;
-}
-.error-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #e74c3c;
-  flex-shrink: 0;
-  margin-right: 2px;
 }
 </style>

@@ -384,10 +384,11 @@ mod tests {
         assert_eq!(worked.new_entries, 1);
 
         let guard = conn.lock().unwrap();
-        let feed = db::get_feed(&guard, unknown_id).unwrap().unwrap();
+        let log = db::list_refresh_log(&guard, Some(unknown_id), false, None, 10).unwrap();
+        assert_eq!(log.len(), 1);
         assert!(
-            feed.last_error.unwrap_or_default().contains("unknown source"),
-            "the reason is on the row the reader can open"
+            log[0].error.as_deref().unwrap_or_default().contains("unknown source"),
+            "the reason is in the log the reader can open"
         );
     }
 
@@ -402,6 +403,33 @@ mod tests {
         let guard = conn.lock().unwrap();
         assert_eq!(db::list_feeds(&guard).unwrap().len(), 1);
         assert_eq!(db::list_all_entries(&guard, "all", db::EntryScope::All).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn adding_a_feed_records_no_attempt_until_it_is_refreshed() {
+        let base = serve(vec![("/feed.xml", FEED_A.to_string())]);
+        let conn = shared();
+        let url = format!("{base}/feed.xml");
+        let id = match add_feed(conn.clone(), &url).await.unwrap() {
+            AddFeedResult::Added(feed) => feed.id,
+            AddFeedResult::Existing(_) => panic!("expected a new subscription"),
+        };
+        {
+            let guard = conn.lock().unwrap();
+            assert!(
+                db::list_refresh_log(&guard, Some(id), false, None, 10)
+                    .unwrap()
+                    .is_empty(),
+                "adding records no attempt"
+            );
+        }
+
+        refresh_feed(conn.clone(), id).await.unwrap();
+
+        let guard = conn.lock().unwrap();
+        let log = db::list_refresh_log(&guard, Some(id), false, None, 10).unwrap();
+        assert_eq!(log.len(), 1, "the first refresh records the first attempt");
+        assert!(log[0].ok);
     }
 
     #[tokio::test]
@@ -425,8 +453,13 @@ mod tests {
 
         let guard = conn.lock().unwrap();
         let good = db::get_feed(&guard, good_id).unwrap().unwrap();
-        assert!(good.last_error.is_none());
         assert_eq!(good.unread_count, 1);
+        let log = db::list_refresh_log(&guard, Some(good_id), false, None, 10).unwrap();
+        assert_eq!(log.len(), 2, "both attempts are recorded");
+        assert!(log[0].ok, "newest first");
+        assert_eq!(log[0].new_entries, 0, "the unchanged feed added nothing");
+        assert!(log[1].ok);
+        assert_eq!(log[1].new_entries, 1, "the first fetch added its one entry");
     }
 
     #[tokio::test]
@@ -442,8 +475,15 @@ mod tests {
             let id =
                 db::insert_or_update_feed(&guard, "http://127.0.0.1:9/other.xml", "Other", None, None)
                     .unwrap();
-            db::set_feed_fetch_result(&guard, id, "2026-01-01T00:00:00Z", Some("old error"))
-                .unwrap();
+            db::record_refresh_attempt(
+                &guard,
+                id,
+                "2026-01-01T00:00:00+00:00",
+                0,
+                Some(500),
+                Some("old error"),
+            )
+            .unwrap();
             id
         };
 
@@ -451,14 +491,27 @@ mod tests {
 
         let guard = conn.lock().unwrap();
         let good = db::get_feed(&guard, good_id).unwrap().unwrap();
-        assert!(good.last_error.is_none());
         assert_eq!(good.unread_count, 1);
+        assert_eq!(
+            db::list_refresh_log(&guard, Some(good_id), false, None, 10)
+                .unwrap()
+                .len(),
+            1,
+            "the fetched feed records its own attempt"
+        );
         let other = db::get_feed(&guard, other_id).unwrap().unwrap();
         assert_eq!(
-            other.last_error.as_deref(),
-            Some("old error"),
+            other.last_fetched_at.as_deref(),
+            Some("2026-01-01T00:00:00+00:00"),
             "untouched feed keeps its previous state"
         );
+        let other_log = db::list_refresh_log(&guard, Some(other_id), false, None, 10).unwrap();
+        assert_eq!(
+            other_log.len(),
+            1,
+            "the untouched feed's own attempts are unchanged"
+        );
+        assert_eq!(other_log[0].error.as_deref(), Some("old error"));
     }
 
     #[tokio::test]
@@ -478,8 +531,12 @@ mod tests {
         assert_eq!(outcome.http_status, None, "no response, so no status");
 
         let guard = conn.lock().unwrap();
-        let bad = db::get_feed(&guard, bad_id).unwrap().unwrap();
-        assert!(bad.last_error.is_some(), "the failure is recorded on the feed");
+        let log = db::list_refresh_log(&guard, Some(bad_id), false, None, 10).unwrap();
+        assert_eq!(log.len(), 1);
+        assert!(!log[0].ok, "the failure is recorded in the refresh log");
+        assert_eq!(log[0].new_entries, 0);
+        assert_eq!(log[0].http_status, None, "nothing answered, so no status");
+        assert!(log[0].error.is_some(), "the reason is recorded too");
     }
 
     /// A refusal has to be distinguishable from a broken feed, because the run
@@ -502,6 +559,14 @@ mod tests {
 
         assert_eq!(outcome.http_status, Some(429));
         assert!(outcome.error.is_some(), "the reader still sees why");
+
+        let guard = conn.lock().unwrap();
+        let log = db::list_refresh_log(&guard, Some(id), false, None, 10).unwrap();
+        assert_eq!(log.len(), 1);
+        assert!(!log[0].ok);
+        assert_eq!(log[0].http_status, Some(429), "the refusal's status is recorded");
+        let reason = log[0].error.clone().unwrap_or_default();
+        assert!(reason.contains("slow down"), "the response's reason is recorded: {reason}");
     }
 
     #[tokio::test]

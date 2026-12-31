@@ -35,7 +35,6 @@ The section SHALL state plainly whether automatic updating is on or off, and SHA
 - **WHEN** the reader inspects the refresh section
 - **THEN** it offers a switch and the time of the last check, and no control that sets one interval for every feed
 
-
 ### Requirement: Force refresh is an explicit menu choice
 
 The folder row's menu SHALL offer a force refresh beside its ordinary refresh, a feed row's menu SHALL offer a force refresh beside its ordinary refresh, and the "All entries" row's menu SHALL offer a force refresh covering the whole library. Choosing a force refresh SHALL fetch every feed in that scope regardless of each feed's own minimum interval, while the ordinary refresh items on the same menus remain gated. The "All entries" row's menu SHALL be offered whether or not the library holds any unread entries, so the force refresh stays reachable with nothing unread.
@@ -69,7 +68,6 @@ A forced run SHALL remain subject to the same concurrency limit, per-host reques
 - **WHEN** the reader has just force-refreshed the library, feeds are fetched and inside their intervals, and the next scheduled check runs
 - **THEN** the check fetches nothing, exactly as it would have without the forced run
 
-
 ### Requirement: The schedule runs only while the application is visible
 
 A check SHALL run on the application's own timer and SHALL NOT fetch anything while the application is hidden or in the background. The timer's period SHALL be shorter than the shortest minimum interval a subscription may carry, so an interval of one minute is noticed within the minute it elapses. There SHALL be no fetch triggered by arriving at the application: neither returning to the foreground nor starting it fetches anything, and the feeds that went overdue while the application was away are fetched by the following check.
@@ -94,7 +92,6 @@ A check SHALL run on the application's own timer and SHALL NOT fetch anything wh
 - **WHEN** automatic updating is on, the application is visible, and a feed's minimum interval is one minute
 - **THEN** the check that follows its due time is at most one timer period later
 
-
 ### Requirement: One refresh runs at a time and no feed is fetched twice
 
 Every trigger — the list's refresh action, its keyboard shortcut, a folder's or feed's own refresh, the pull gesture, and the automatic check — SHALL be served by one shared run. While a run is in flight, a further trigger SHALL NOT start a second concurrent run and SHALL NOT fetch a feed the in-flight run has already dispatched or completed. A trigger asking for feeds the in-flight run does not cover SHALL add those feeds to it.
@@ -114,7 +111,6 @@ Every trigger — the list's refresh action, its keyboard shortcut, a folder's o
 - **WHEN** a run for one folder is in flight and the reader triggers a refresh of all feeds
 - **THEN** the feeds outside that folder are added to the same run
 
-
 ### Requirement: Feeds on the same host are fetched one at a time
 
 A run SHALL fetch feeds from different hosts in parallel, bounded by a concurrency limit, and SHALL NEVER have more than one request in flight to the same host at a time. Two consecutive requests to the same host SHALL be separated by a delay, and the run's dispatch order SHALL spread its first requests across the distinct hosts it has targets for rather than exhausting one host first. Feeds are grouped by hostname for this purpose.
@@ -133,7 +129,6 @@ A run SHALL fetch feeds from different hosts in parallel, bounded by a concurren
 
 - **WHEN** a run's targets are spread across several hosts
 - **THEN** several requests are in flight at the same time, up to the concurrency limit
-
 
 ### Requirement: A run finishing while the reader is not looking is reported with a system notification
 
@@ -185,10 +180,9 @@ Enabling or disabling the setting SHALL take effect for the next finished run, w
 - **WHEN** the reader turns the refresh-notification setting off and a later run finishes while they are not looking
 - **THEN** no system notification is shown, without a restart
 
-
 ### Requirement: A refresh run is silent in the interface
 
-The application SHALL NOT present refresh progress, a completed count, per-feed outcomes, a completion summary, a stop control, a retry control, or a report for a trigger that found nothing due. The refresh control SHALL NOT spin or become disabled while a run is in flight, and controls elsewhere in the application SHALL NOT be disabled because a run is in flight. A trigger that starts no run SHALL produce no interface feedback. A run's failures SHALL be recorded by the run only and SHALL surface in no notice, badge, or notification; surfacing them belongs to a separate refresh-log capability.
+The application SHALL NOT present refresh progress, a completed count, per-feed outcomes, a completion summary, a stop control, a retry control, or a report for a trigger that found nothing due. The refresh control SHALL NOT spin or become disabled while a run is in flight, and controls elsewhere in the application SHALL NOT be disabled because a run is in flight. A trigger that starts no run SHALL produce no interface feedback. A run's attempts — successful and failed alike — SHALL be recorded in the refresh log, and a run's failures SHALL surface in no notice, badge, dot, or notification: the log is read only where the reader opens it from the sidebar (see `refresh-log`).
 
 The reader learns that a run worked from the library itself: the first feed that brought new entries becomes readable as soon as it finishes (see `entry-list-pagination`), and the counts follow every arrival.
 
@@ -210,8 +204,7 @@ The reader learns that a run worked from the library itself: the first feed that
 #### Scenario: A failing feed shows nothing
 
 - **WHEN** a run finishes with a feed that failed
-- **THEN** the application shows no notice naming the feed or the reason, and no retry control
-
+- **THEN** the application shows no notice naming the feed or the reason, no dot or badge on the feed's sidebar row, and no retry control, while the failed attempt is present in the refresh log
 
 ### Requirement: Feeds are fetched only when their own minimum interval has passed
 
@@ -266,15 +259,14 @@ The gap a check actually leaves between two fetches of a feed SHALL NOT exceed t
 - **WHEN** a feed was fetched ten minutes ago with a one-hour interval, and the reader chooses its ordinary refresh from the feed's row menu
 - **THEN** that feed is left alone rather than reached for
 
-
 ### Requirement: A refusal fails the feed at once and is not retried by the run
 
-When a host answers a fetch with a rate-limit or temporary-unavailable status, the run SHALL record that feed as failed on that attempt, carrying the status and the reason the response gave, exactly as it records any other error answer. The run SHALL NOT wait before continuing, SHALL NOT defer the host's other feeds, and SHALL NOT retry the refused feed of its own accord. A refused feed SHALL be fetched again only by a later trigger that covers it — the schedule once its interval has passed, a manual refresh, or a force refresh.
+When a host answers a fetch with a rate-limit or temporary-unavailable status, the run SHALL record that feed as failed on that attempt in the refresh log, carrying the status and the reason the response gave, exactly as it records any other error answer. The run SHALL NOT wait before continuing, SHALL NOT defer the host's other feeds, and SHALL NOT retry the refused feed of its own accord. A refused feed SHALL be fetched again only by a later trigger that covers it — the schedule once its interval has passed, a manual refresh, or a force refresh.
 
 #### Scenario: A refused feed fails on the first attempt
 
 - **WHEN** a run fetches a feed whose host answers with a rate-limit status
-- **THEN** that feed is recorded as failed with that status and the run moves on without waiting
+- **THEN** that feed's attempt is recorded as failed in the refresh log with that status, and the run moves on without waiting
 
 #### Scenario: A refusal does not hold the host's other feeds
 
@@ -285,7 +277,6 @@ When a host answers a fetch with a rate-limit or temporary-unavailable status, t
 
 - **WHEN** a feed is refused
 - **THEN** the application shows no notice about it and no line saying the host is refusing requests or that feeds are waiting
-
 
 ### Requirement: A paused feed takes part in no refresh scope
 

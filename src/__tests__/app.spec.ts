@@ -8,6 +8,7 @@ import SettingsDialog from "../components/SettingsDialog.vue";
 import UndoBar from "../components/UndoBar.vue";
 import TouchMenu from "../components/TouchMenu.vue";
 import FeedEditDialog from "../components/FeedEditDialog.vue";
+import RefreshLogDialog from "../components/RefreshLogDialog.vue";
 import { nextTick } from "vue";
 import { saveRetention, type EntryListItem, type EntryScope } from "../api";
 import { NOTICE_LINGER_MS } from "../lib/notice";
@@ -1246,7 +1247,6 @@ describe("manual sync", () => {
       title: "From the other installation",
       site_url: null,
       last_fetched_at: null,
-      last_error: null,
       folder_id: null,
       min_interval_minutes: 60,
       icon_url: null,
@@ -2098,5 +2098,74 @@ describe("library search", () => {
       wrapper.findComponent(Sidebar).props("selection"),
     ).toEqual({ kind: "starred" });
     expect(wrapper.find(".search-row").exists()).toBe(false);
+  });
+});
+
+/* --- The refresh log ------------------------------------------------------ */
+
+describe("the refresh log", () => {
+  it("opens from the sidebar and lists the attempts the backend recorded", async () => {
+    const wrapper = await mountApp({ entries: 3, feeds: 1 });
+    backend.refreshLog.push({
+      id: 1,
+      feed_id: 1,
+      feed_title: "Feed 1",
+      attempted_at: new Date(Date.now() - 60_000).toISOString(),
+      ok: true,
+      new_entries: 4,
+      http_status: null,
+      error: null,
+    });
+
+    const button = wrapper
+      .findAll("button")
+      .find((b) => b.text().includes("Refresh log"));
+    expect(button, "the sidebar offers the entry").toBeTruthy();
+    await button!.trigger("click");
+    await flush();
+
+    expect(wrapper.findComponent(RefreshLogDialog).exists()).toBe(true);
+    const rows = document.body.querySelectorAll(".log-row");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain("Feed 1");
+    expect(rows[0].textContent).toContain("+4 added");
+  });
+
+  it("closes on Escape without touching the selection or the list", async () => {
+    const wrapper = await mountApp({ entries: 6, feeds: 1 });
+    const before = rows(wrapper).map((r) => r.id);
+    const selectedBefore = list(wrapper).props("selectedEntryId");
+
+    const button = wrapper
+      .findAll("button")
+      .find((b) => b.text().includes("Refresh log"));
+    await button!.trigger("click");
+    await flush();
+    expect(wrapper.findComponent(RefreshLogDialog).exists()).toBe(true);
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await flush();
+
+    expect(wrapper.findComponent(RefreshLogDialog).exists()).toBe(false);
+    expect(rows(wrapper).map((r) => r.id)).toEqual(before);
+    expect(list(wrapper).props("selectedEntryId")).toBe(selectedBefore);
+  });
+
+  it("shows no error mark or notice when a refresh fails, while the log records it", async () => {
+    const wrapper = await mountApp({ entries: 2, feeds: 1 });
+    backend.refreshAnswers.set(1, {
+      error: "HTTP 429: slow down",
+      http_status: 429,
+    });
+
+    wrapper.findComponent(Sidebar).vm.$emit("refreshOne", 1, true);
+    await flush();
+
+    expect(backend.countCalls("refresh_feed")).toBe(1);
+    expect(wrapper.find(".error-dot").exists()).toBe(false);
+    expect(document.body.textContent).not.toContain("slow down");
+    expect(backend.refreshLog).toHaveLength(1);
+    expect(backend.refreshLog[0].ok).toBe(false);
+    expect(backend.refreshLog[0].error).toBe("HTTP 429: slow down");
   });
 });

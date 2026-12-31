@@ -241,8 +241,6 @@ onBeforeUnmount(() => {
           <dd class="next-fetch">
             {{ paused ? "paused" : (nextFetch ?? "due when checked") }}
           </dd>
-          <dt>Last error</dt>
-          <dd>{{ feed.last_error ?? "—" }}</dd>
         </dl>
 
         <p v-if="error" class="dialog-error">{{ error }}</p>

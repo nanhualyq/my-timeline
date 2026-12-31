@@ -1734,6 +1734,45 @@ mod tests {
         assert_eq!((read, starred), (1, 1));
     }
 
+    #[test]
+    fn the_refresh_log_is_device_local() {
+        let source = db::open_memory().unwrap();
+        let feed = db::insert_or_update_feed(&source, "https://a.example/feed", "A", None, None).unwrap();
+        db::record_refresh_attempt(&source, feed, "2026-03-04T05:06:07+00:00", 5, None, None)
+            .unwrap();
+
+        let text = export(&source).unwrap().text;
+        assert!(!text.contains("2026-03-04"), "an attempt does not travel: {text}");
+        assert!(!text.contains("attempted_at"), "{text}");
+
+        // A second installation keeps its own log for the same subscription.
+        let target = db::open_memory().unwrap();
+        import(&target, &text).unwrap();
+        let target_feed = db::feed_id_by_url(&target, "https://a.example/feed")
+            .unwrap()
+            .unwrap();
+        db::record_refresh_attempt(
+            &target,
+            target_feed,
+            "2026-03-05T00:00:00+00:00",
+            1,
+            None,
+            None,
+        )
+        .unwrap();
+
+        // Syncing back neither adds, alters, nor removes an attempt on either.
+        let back = export(&target).unwrap().text;
+        import(&source, &back).unwrap();
+        let source_rows = db::list_refresh_log(&source, None, false, None, 10).unwrap();
+        assert_eq!(source_rows.len(), 1);
+        assert_eq!(source_rows[0].attempted_at, "2026-03-04T05:06:07+00:00");
+        assert_eq!(source_rows[0].new_entries, 5);
+        let target_rows = db::list_refresh_log(&target, None, false, None, 10).unwrap();
+        assert_eq!(target_rows.len(), 1);
+        assert_eq!(target_rows[0].attempted_at, "2026-03-05T00:00:00+00:00");
+    }
+
     /// The interval is shared state; when a feed was last fetched is not. A
     /// document written before the interval existed carries neither field and
     /// must still parse.
@@ -1742,7 +1781,8 @@ mod tests {
         let conn = db::open_memory().unwrap();
         let feed = db::insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
         db::set_feed_interval(&conn, feed, 1440).unwrap();
-        db::set_feed_fetch_result(&conn, feed, "2026-03-04T05:06:07+00:00", None).unwrap();
+        db::record_refresh_attempt(&conn, feed, "2026-03-04T05:06:07+00:00", 0, None, None)
+            .unwrap();
 
         let document = project(&conn).unwrap();
         assert_eq!(document.feeds[0].min_interval_minutes, Some(1440));

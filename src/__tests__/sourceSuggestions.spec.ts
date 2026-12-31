@@ -113,7 +113,6 @@ describe("the offer the reader gets before typing", () => {
           title: "Example",
           folder_id: null,
           last_fetched_at: null,
-          last_error: null,
           min_interval_minutes: 60,
           icon_url: null,
           is_paused: false,

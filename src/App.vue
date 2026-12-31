@@ -7,6 +7,7 @@ import type { ArticleMediaItem } from "./components/ReadingPane.vue";
 import MediaGallery from "./components/MediaGallery.vue";
 import FeedEditDialog from "./components/FeedEditDialog.vue";
 import SettingsDialog from "./components/SettingsDialog.vue";
+import RefreshLogDialog from "./components/RefreshLogDialog.vue";
 import KeyboardHelp from "./components/KeyboardHelp.vue";
 import UndoBar from "./components/UndoBar.vue";
 import TouchMenu from "./components/TouchMenu.vue";
@@ -175,6 +176,7 @@ const menuRow = ref<{ entry: EntryListItem; index: number } | null>(null);
  *  the platform's back action. */
 const paneMenu = ref(false);
 const settingsOpen = ref(false);
+const refreshLogOpen = ref(false);
 const helpOpen = ref(false);
 
 /** The published viewport: `layout` decides the columns, `input` decides how
@@ -226,10 +228,19 @@ let flushTimer: ReturnType<typeof setTimeout> | null = null;
 /** Rows to advance once the batch the cursor walked off has landed. */
 let pendingAdvance = 0;
 
-// The two modals are mutually exclusive — never stack them.
+// The modals are mutually exclusive — never stack them.
 function openSettings() {
   editingFeed.value = null;
+  refreshLogOpen.value = false;
   settingsOpen.value = true;
+}
+
+/** The refresh log opens over whatever the reader was looking at, and closing
+ *  it leaves that view alone. */
+function openRefreshLog() {
+  editingFeed.value = null;
+  settingsOpen.value = false;
+  refreshLogOpen.value = true;
 }
 
 /* --- Narrow layout navigation -------------------------------------------- */
@@ -570,7 +581,7 @@ const openLayers = computed<string[]>(() => {
   if (narrow.value && readerOpen.value) layers.push("reader");
   if (gallery.value !== null) layers.push("gallery");
   if (menuRow.value || paneMenu.value) layers.push("menu");
-  if (settingsOpen.value || editingFeed.value !== null || helpOpen.value) {
+  if (settingsOpen.value || editingFeed.value !== null || refreshLogOpen.value || helpOpen.value) {
     layers.push("dialog");
   }
   return layers;
@@ -578,9 +589,10 @@ const openLayers = computed<string[]>(() => {
 
 /** Close exactly one layer, topmost first: what the system back action asks. */
 function closeTopLayer() {
-  if (settingsOpen.value || editingFeed.value !== null || helpOpen.value) {
+  if (settingsOpen.value || editingFeed.value !== null || refreshLogOpen.value || helpOpen.value) {
     settingsOpen.value = false;
     editingFeed.value = null;
+    refreshLogOpen.value = false;
     helpOpen.value = false;
     return;
   }
@@ -613,6 +625,7 @@ watch(
 
 function startEdit(feed: Feed) {
   settingsOpen.value = false;
+  refreshLogOpen.value = false;
   editingFeed.value = feed;
 }
 
@@ -2367,6 +2380,7 @@ onBeforeUnmount(() => {
       @force-refresh-all="doForceRefreshAll"
       @edit="startEdit"
       @open-settings="openSettings"
+      @open-refresh-log="openRefreshLog"
     />
     <EntryList
       v-show="!narrow || !readerOpen"
@@ -2452,6 +2466,10 @@ onBeforeUnmount(() => {
       @notification="refreshNotification = $event"
     />
     <KeyboardHelp v-if="helpOpen" @close="helpOpen = false" />
+    <RefreshLogDialog
+      v-if="refreshLogOpen"
+      @close="refreshLogOpen = false"
+    />
     <TouchMenu
       v-if="menuRow"
       :title="menuRow.entry.title"

@@ -540,8 +540,8 @@ async fn parsed_from(url: &str) -> Result<ParsedFeed, FetchError> {
     }
 }
 
-/// Fetch + parse + store for one feed, recording success/failure on the feed
-/// row. Returns how many entries the store added.
+/// Fetch + parse + store for one feed, recording the attempt on the feed row
+/// and in the refresh log. Returns how many entries the store added.
 pub async fn fetch_and_store(
     conn: &std::sync::Mutex<Connection>,
     feed_id: i64,
@@ -559,9 +559,12 @@ pub async fn fetch_and_store(
     .await;
 
     let now = Utc::now().to_rfc3339();
-    let error = result.as_ref().err().map(|e| e.message.clone());
     if let Ok(guard) = conn.lock() {
-        let _ = db::set_feed_fetch_result(&guard, feed_id, &now, error.as_deref());
+        let (new_entries, status, error) = match &result {
+            Ok(added) => (*added, None, None),
+            Err(e) => (0, e.status, Some(e.message.as_str())),
+        };
+        let _ = db::record_refresh_attempt(&guard, feed_id, &now, new_entries, status, error);
     }
     result
 }
@@ -1048,12 +1051,17 @@ mod tests {
         let guard = conn.lock().unwrap();
         assert_eq!(db::count_feed_entries(&guard, feed_id).unwrap(), 2);
         let feed = db::get_feed(&guard, feed_id).unwrap().unwrap();
-        assert!(feed.last_error.is_none(), "{:?}", feed.last_error);
         assert!(feed.last_fetched_at.is_some(), "a collection counts as a fetch");
+        let log = db::list_refresh_log(&guard, Some(feed_id), false, None, 10).unwrap();
+        assert_eq!(log.len(), 1);
+        assert!(log[0].ok);
+        assert_eq!(log[0].new_entries, 2, "the attempt records what it added");
+        assert_eq!(log[0].http_status, None);
+        assert_eq!(log[0].error, None);
     }
 
     #[tokio::test]
-    async fn a_failed_collection_is_recorded_on_the_feed_row() {
+    async fn a_failed_collection_is_recorded_in_the_refresh_log() {
         let conn = std::sync::Mutex::new(open_memory().unwrap());
         let url = crate::sources::fixture::BROKEN_URL;
         let feed_id = {
@@ -1066,8 +1074,12 @@ mod tests {
         assert!(error.message.contains("fixture source is broken"), "{}", error.message);
         assert_eq!(error.status, None, "no response was involved");
         let guard = conn.lock().unwrap();
-        let feed = db::get_feed(&guard, feed_id).unwrap().unwrap();
-        assert_eq!(feed.last_error.as_deref(), Some("fixture source is broken"));
+        let log = db::list_refresh_log(&guard, Some(feed_id), false, None, 10).unwrap();
+        assert_eq!(log.len(), 1);
+        assert!(!log[0].ok);
+        assert_eq!(log[0].new_entries, 0);
+        assert_eq!(log[0].error.as_deref(), Some("fixture source is broken"));
+        assert_eq!(log[0].http_status, None, "nothing answered, so no status");
         assert_eq!(db::count_feed_entries(&guard, feed_id).unwrap(), 0);
     }
 

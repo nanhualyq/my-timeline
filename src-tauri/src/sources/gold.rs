@@ -644,10 +644,19 @@ mod tests {
             None,
         )
         .unwrap();
-        db::set_feed_fetch_result(&conn, feed_id, "2026-12-10T13:08:17Z", Some(&error.message))
-            .unwrap();
-        let feed = db::get_feed(&conn, feed_id).unwrap().unwrap();
-        assert!(feed.last_error.is_some(), "the failure is on the feed row");
+        db::record_refresh_attempt(
+            &conn,
+            feed_id,
+            "2026-12-10T13:08:17Z",
+            0,
+            error.status,
+            Some(&error.message),
+        )
+        .unwrap();
+        let log = db::list_refresh_log(&conn, Some(feed_id), false, None, 10).unwrap();
+        assert_eq!(log.len(), 1);
+        assert!(!log[0].ok, "the failure is in the refresh log");
+        assert_eq!(log[0].error.as_deref(), Some(error.message.as_str()));
         assert_eq!(
             db::count_feed_entries(&conn, feed_id).unwrap(),
             0,

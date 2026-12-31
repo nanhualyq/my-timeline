@@ -23,7 +23,6 @@ export interface Feed {
   title: string;
   site_url: string | null;
   last_fetched_at: string | null;
-  last_error: string | null;
   /** null means uncategorized */
   folder_id: number | null;
   /** The shortest gap allowed between two fetches of this feed, in minutes.
@@ -282,6 +281,42 @@ export function listSourceUrls(): Promise<string[]> {
 
 export function refreshFeed(feedId: number): Promise<FeedRefresh> {
   return invoke<FeedRefresh>("refresh_feed", { feedId });
+}
+
+/** One recorded refresh attempt, as the refresh log reads it. */
+export interface RefreshLogEntry {
+  id: number;
+  feed_id: number;
+  /** The subscription's current display title. */
+  feed_title: string;
+  attempted_at: string;
+  ok: boolean;
+  /** Entries this attempt added; 0 on a failed attempt. */
+  new_entries: number;
+  /** The status the server answered with, when it answered at all. */
+  http_status: number | null;
+  error: string | null;
+}
+
+/** How many attempts one page of the refresh log asks for by default. */
+export const REFRESH_LOG_PAGE_SIZE = 50;
+
+/** One page of the refresh log, newest first. `beforeId` is the id of the
+ *  last row the caller already holds: the page continues strictly after it. */
+export function listRefreshLog(
+  options: {
+    feedId?: number;
+    failuresOnly?: boolean;
+    beforeId?: number;
+    limit?: number;
+  } = {},
+): Promise<RefreshLogEntry[]> {
+  return invoke<RefreshLogEntry[]>("list_refresh_log", {
+    feedId: options.feedId ?? null,
+    failuresOnly: options.failuresOnly ?? false,
+    beforeId: options.beforeId ?? null,
+    limit: options.limit ?? REFRESH_LOG_PAGE_SIZE,
+  });
 }
 
 /** Every feed holding a starred entry: the Starred view's refresh scope. */

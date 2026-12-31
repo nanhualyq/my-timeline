@@ -412,7 +412,31 @@ async fn prune_now(app: tauri::AppHandle) -> Result<u64, String> {
         // through before the next one.
         tokio::task::yield_now().await;
     }
+    // The refresh log's own limits are independent of the entry window, so
+    // they apply on every tick whether or not anything was due.
+    {
+        let guard = conn.lock().map_err(|e| e.to_string())?;
+        db::prune_refresh_log(&guard)?;
+    }
     Ok(total)
+}
+
+/// One page of recorded refresh attempts, newest first.
+///
+/// `before_id` is the id of the last row the caller holds; `limit` is clamped
+/// on the Rust side so a bad caller cannot pull the whole log.
+#[tauri::command]
+fn list_refresh_log(
+    app: tauri::AppHandle,
+    feed_id: Option<i64>,
+    failures_only: bool,
+    before_id: Option<i64>,
+    limit: u32,
+) -> Result<Vec<db::RefreshLogDto>, String> {
+    let conn = shared_conn(&app)?;
+    let guard = conn.lock().map_err(|e| e.to_string())?;
+    db::list_refresh_log(&guard, feed_id, failures_only, before_id, limit)
+        .map_err(|e| e.to_string())
 }
 
 /// Set or clear a feed's custom display title (`title: null` reverts to the
@@ -690,6 +714,7 @@ pub fn run() {
             save_x_cookie,
             load_natfrp_token,
             save_natfrp_token,
+            list_refresh_log,
             prune_now
         ])
         .run(context)
@@ -743,9 +768,43 @@ mod tests {
         assert!(error.contains("version 99"), "{error}");
     }
 
-    /// Registration is the one thing `cargo check` cannot catch: a command that
-    /// exists but is missing from the handler simply never runs from the UI.
+    /// A log row has to survive the IPC boundary with every field the dialog
+    /// prints: what it added on success, and what went wrong on failure.
     #[test]
+    fn a_refresh_log_row_reaches_the_ui_with_its_outcome() {
+        let conn = db::open_memory().unwrap();
+        let feed = db::insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None)
+            .unwrap();
+        db::record_refresh_attempt(
+            &conn,
+            feed,
+            "2026-01-01T00:00:00+00:00",
+            0,
+            Some(429),
+            Some("slow down"),
+        )
+        .unwrap();
+        db::record_refresh_attempt(&conn, feed, "2026-01-02T00:00:00+00:00", 12, None, None)
+            .unwrap();
+
+        let rows = db::list_refresh_log(&conn, None, false, None, 10).unwrap();
+        let failed = serde_json::to_value(&rows[1]).unwrap();
+        assert_eq!(failed["feed_title"], "A");
+        assert_eq!(failed["attempted_at"], "2026-01-01T00:00:00+00:00");
+        assert_eq!(failed["ok"], false);
+        assert_eq!(failed["new_entries"], 0);
+        assert_eq!(failed["http_status"], 429);
+        assert_eq!(failed["error"], "slow down");
+
+        let ok = serde_json::to_value(&rows[0]).unwrap();
+        assert_eq!(ok["ok"], true);
+        assert_eq!(ok["new_entries"], 12);
+        assert_eq!(ok["http_status"], serde_json::Value::Null);
+        assert_eq!(ok["error"], serde_json::Value::Null);
+    }
+
+    /// Registration is the one thing `cargo check` cannot catch: a command that
+    /// exists but is missing from the handler simply never runs from the UI.    #[test]
     fn every_sync_command_is_registered_with_the_handler() {
         let source = include_str!("lib.rs");
         let handler = source
@@ -765,6 +824,7 @@ mod tests {
             "save_retention",
             "load_refresh_notification",
             "save_refresh_notification",
+            "list_refresh_log",
             "load_translation_settings",
             "save_translation_settings",
             "translate_batch",
