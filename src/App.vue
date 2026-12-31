@@ -12,6 +12,7 @@ import KeyboardHelp from "./components/KeyboardHelp.vue";
 import UndoBar from "./components/UndoBar.vue";
 import TouchMenu from "./components/TouchMenu.vue";
 import NoticeStack from "./components/NoticeStack.vue";
+import RefreshNotice from "./components/RefreshNotice.vue";
 import SyncNotice from "./components/SyncNotice.vue";
 import TranslationNotice from "./components/TranslationNotice.vue";
 import {
@@ -1597,16 +1598,66 @@ const refreshSettings = ref<RefreshSettings>({
  *  when it saves. */
 const refreshNotification = ref(false);
 
-/** True from a pull gesture's release until the gesture's own bounded
- *  acknowledgement ends. The run it may have started carries on regardless. */
-const pullRefreshing = ref(false);
+/** How long a manual run must last before its in-flight indication shows, so
+ *  a refresh that settles almost immediately does not flash a spinner. */
+const REFRESH_INDICATOR_DELAY_MS = 400;
+
+/** The pull gesture's own acknowledgement: true from release until the run it
+ *  asked for settles, or (when it started none) until its short bounded answer
+ *  ends. */
+const pullAck = ref(false);
 let pullAckTimer: ReturnType<typeof setTimeout> | null = null;
 
-function clearPullAck() {
+function clearPullAckTimer() {
   if (pullAckTimer !== null) {
     clearTimeout(pullAckTimer);
     pullAckTimer = null;
   }
+}
+
+/** True between a fresh run's start and its settle. */
+const runInFlight = ref(false);
+/** True when the run in flight was started or joined by a manual trigger. */
+const runManual = ref(false);
+
+/** A manual run in flight: what the controls' in-flight indication follows. */
+const manualRunning = computed(() => runInFlight.value && runManual.value);
+
+/** The delayed in-flight indication: true only once a manual run has been
+ *  running long enough for the reader to notice it. */
+const indicatorOn = ref(false);
+let indicatorTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearIndicatorTimer() {
+  if (indicatorTimer !== null) {
+    clearTimeout(indicatorTimer);
+    indicatorTimer = null;
+  }
+}
+
+/** Arm the delayed in-flight indication for a manual run, and take it down at
+ *  once when the run settles first. */
+function syncIndicator(running: boolean) {
+  if (!running) {
+    clearIndicatorTimer();
+    indicatorOn.value = false;
+    return;
+  }
+  if (indicatorOn.value || indicatorTimer !== null) return;
+  indicatorTimer = setTimeout(() => {
+    indicatorTimer = null;
+    if (manualRunning.value) indicatorOn.value = true;
+  }, REFRESH_INDICATOR_DELAY_MS);
+}
+
+watch(manualRunning, (running) => syncIndicator(running));
+
+/** The transient completion notice of the last manual run, or null. A fresh
+ *  object per notice, so an identical count still restarts the window. */
+const refreshNotice = ref<{ added: number } | null>(null);
+
+function showRefreshNotice(added: number) {
+  refreshNotice.value = { added };
 }
 
 /** A due-eligible check is resolving or running: the schedule and the
@@ -1635,7 +1686,8 @@ function clearRefreshTimers() {
     clearTimeout(countTimer);
     countTimer = null;
   }
-  clearPullAck();
+  clearPullAckTimer();
+  clearIndicatorTimer();
 }
 
 function scheduleCountRefresh() {
@@ -1733,6 +1785,8 @@ const refreshRunner = createRefreshRunner({
   onRunStart: () => {
     listMerged = false;
     runAdded = 0;
+    runInFlight.value = true;
+    runManual.value = false;
   },
   onFeedResult: (result) => handleFeedResult(result),
   onSettled: () => {
@@ -1740,6 +1794,12 @@ const refreshRunner = createRefreshRunner({
     // The last arrival's counts may still be waiting behind the coalescing
     // timer; make sure they land.
     scheduleCountRefresh();
+    runInFlight.value = false;
+    pullAck.value = false;
+    clearPullAckTimer();
+    // A manual run answers with its completion notice before anything resets
+    // the per-run state: the count is the whole run's added entries.
+    if (runManual.value) showRefreshNotice(runAdded);
     // The panel is gone, so the notification is the only out-of-window report.
     // "Looking" is measured differently per platform — both readings were taken
     // from the running apps, not assumed:
@@ -1802,13 +1862,19 @@ async function targetsFor(sel: Selection): Promise<RefreshTarget[]> {
  * reader asked for it by name — a force item on a row's menu says "this scope,
  * now", while an ordinary refresh says "catch up".
  *
- * Returns whether a run started. A trigger that finds nothing due returns false
- * silently: the interface shows no refresh status at all.
+ * `origin` says what asked: a manual trigger (the default) marks the run
+ * manual so it shows the in-flight indication and ends with the completion
+ * notice; the schedule's automatic check passes `"auto"` and stays silent.
+ *
+ * Returns whether a run started. A manual trigger that finds nothing due still
+ * ends visibly — with the `No new entries` notice — unless a manual run is
+ * already in flight, whose own completion notice answers instead.
  */
 async function refreshScope(
   sel: Selection,
-  options: { gate?: boolean } = {},
+  options: { gate?: boolean; origin?: "manual" | "auto" } = {},
 ): Promise<boolean> {
+  const origin = options.origin ?? "manual";
   let targets: RefreshTarget[];
   try {
     targets = await targetsFor(sel);
@@ -1819,8 +1885,15 @@ async function refreshScope(
   if (options.gate !== false) {
     targets = dueTargets(targets, Date.now());
   }
-  if (targets.length === 0) return false;
+  if (targets.length === 0) {
+    if (origin === "manual" && !manualRunning.value) showRefreshNotice(0);
+    return false;
+  }
   refreshRunner.start(targets);
+  // Set after `start`: a fresh run's `onRunStart` resets the flag inside
+  // `start`, and it is this trigger that makes the run manual. Extending an
+  // automatic run flips it here, turning that run manual from now on.
+  if (origin === "manual") runManual.value = true;
   return true;
 }
 
@@ -1854,21 +1927,26 @@ function doRefreshFolder(folderId: number, force: boolean) {
   );
 }
 
-/** How long a pull gesture's own acknowledgement stays up after release. */
+/** How long a pull that starts no run still shows its own answer. */
 const PULL_ACK_MS = 600;
 
-/** The pull gesture: refresh what the list is showing. The list's indicator is
- *  acknowledged on its own short timer — the run, if one starts, carries on in
- *  the background and its entries arrive as they land. */
+/** The pull gesture: refresh what the list is showing. Its gap stays open
+ *  while the run it asked for is in flight; a pull that starts no run is
+ *  answered briefly, beside the `No new entries` notice. */
 async function refreshCurrentList() {
-  clearPullAck();
-  pullRefreshing.value = true;
+  clearPullAckTimer();
+  pullAck.value = true;
   flushPendingAtTop();
   await refreshScope(selection.value);
-  pullAckTimer = setTimeout(() => {
-    pullAckTimer = null;
-    pullRefreshing.value = false;
-  }, PULL_ACK_MS);
+  // A pull that started or joined a manual run keeps `pullAck` until that run
+  // settles (`onSettled` clears it). When it started none, the gesture's own
+  // brief answer ends it.
+  if (!manualRunning.value) {
+    pullAckTimer = setTimeout(() => {
+      pullAckTimer = null;
+      pullAck.value = false;
+    }, PULL_ACK_MS);
+  }
 }
 
 function onFeedSaved() {
@@ -2234,8 +2312,9 @@ async function dueRefresh(sel: Selection) {
   if (dueCheckRunning) return;
   dueCheckRunning = true;
   // A check that finds everything inside its interval says nothing: the reader
-  // did not ask for it, and no refresh status is shown anywhere.
-  const started = await refreshScope(sel);
+  // did not ask for it, and no refresh status is shown anywhere. An automatic
+  // run also stays silent while it runs and when it settles.
+  const started = await refreshScope(sel, { origin: "auto" });
   if (!started) dueCheckRunning = false;
 }
 
@@ -2404,7 +2483,8 @@ onBeforeUnmount(() => {
       :touch="touch"
       :has-feeds="feeds.length > 0"
       :library-size="counts.all_entries"
-      :pull-refreshing="pullRefreshing"
+      :refreshing="indicatorOn"
+      :pull-refreshing="narrow && (pullAck || indicatorOn)"
       :search-open="searchOpen"
       :search-query="searchQuery"
       :active-query="activeQuery"
@@ -2498,6 +2578,11 @@ onBeforeUnmount(() => {
     <!-- One stacked region for the transient notices, so a batch mark's undo
          offer and a sync report can never cover each other. -->
     <NoticeStack>
+      <RefreshNotice
+        v-if="refreshNotice"
+        :notice="refreshNotice"
+        @dismiss="refreshNotice = null"
+      />
       <UndoBar
         v-if="pendingUndo"
         :count="pendingUndo.ids.length"

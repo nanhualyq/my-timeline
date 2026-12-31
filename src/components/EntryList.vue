@@ -17,6 +17,10 @@ const props = defineProps<{
   entries: EntryListItem[];
   selectedEntryId: number | null;
   view: "all" | "unread";
+  /** True while a manual refresh run has been in flight long enough to notice:
+   *  the wide header's refresh control spins and names itself as refreshing,
+   *  but stays enabled and activatable. */
+  refreshing: boolean;
   /** False while the Starred view is selected: that view has no unread filter. */
   unreadFilterAvailable: boolean;
   /** The current scope's total unread count, for the narrow filter control's
@@ -637,17 +641,19 @@ function plural(count: number, one: string, many: string): string {
         </button>
         <!-- The one-pane layout refreshes by pulling the list instead, so the
              control is not offered there. -->
-        <!-- Icon only: a label that changes text is what made this row wrap.
-             No busy state — a refresh runs in the background and shows no
-             progress, so the control never spins or disables itself. -->
+        <!-- Icon only: a label that changes text is what made this row wrap,
+             so the in-flight state lives in the glyph, aria-busy, and the
+             title. The control stays enabled while it spins: a refresh never
+             blocks the reader, and another trigger only extends the run. -->
         <button
           v-if="!narrow"
           class="refresh-all"
-          title="Refresh all feeds"
-          aria-label="Refresh all feeds"
+          :aria-busy="refreshing"
+          :title="refreshing ? 'Refreshing…' : 'Refresh all feeds'"
+          :aria-label="refreshing ? 'Refreshing…' : 'Refresh all feeds'"
           @click="emit('refreshAll')"
         >
-          <span class="glyph" aria-hidden="true">⟳</span>
+          <span class="glyph" :class="{ spinning: refreshing }" aria-hidden="true">⟳</span>
         </button>
         <button
           v-if="batchActionsAvailable"

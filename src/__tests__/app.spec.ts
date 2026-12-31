@@ -440,6 +440,270 @@ describe("the completion notification", () => {
   });
 });
 
+describe("manual refresh feedback", () => {
+  it("shows the in-flight indication only after a run has lasted long enough", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const wrapper = await mountApp({ entries: 12, feeds: 1, view: "all" });
+    const gate = backend.holdNext("refresh_feed");
+
+    await wrapper.get(".refresh-all").trigger("click");
+    await flush();
+
+    // Under the threshold the control has not started spinning.
+    await vi.advanceTimersByTimeAsync(200);
+    expect(list(wrapper).props("refreshing")).toBe(false);
+    expect(wrapper.get(".refresh-all").get(".glyph").classes()).not.toContain(
+      "spinning",
+    );
+
+    await vi.advanceTimersByTimeAsync(250);
+    expect(list(wrapper).props("refreshing")).toBe(true);
+    expect(wrapper.get(".refresh-all").get(".glyph").classes()).toContain(
+      "spinning",
+    );
+    expect(wrapper.get(".refresh-all").attributes("aria-busy")).toBe("true");
+    expect(wrapper.get(".refresh-all").attributes("aria-label")).toBe("Refreshing…");
+    // Still enabled while running.
+    expect(wrapper.get(".refresh-all").attributes("disabled")).toBeUndefined();
+    expect(wrapper.find(".refresh-notice").exists()).toBe(false);
+
+    gate.release();
+    await flush();
+
+    expect(list(wrapper).props("refreshing")).toBe(false);
+    expect(wrapper.get(".refresh-notice").text()).toBe("No new entries");
+  });
+
+  it("never flashes the in-flight indication for a run that settles at once", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const wrapper = await mountApp({ entries: 12, feeds: 1, view: "all" });
+    backend.defaultRefresh = { new_entries: 2 };
+
+    await wrapper.get(".refresh-all").trigger("click");
+    await flush();
+
+    expect(backend.countCalls("refresh_feed")).toBe(1);
+    expect(list(wrapper).props("refreshing")).toBe(false);
+    expect(wrapper.get(".refresh-all").get(".glyph").classes()).not.toContain(
+      "spinning",
+    );
+    expect(wrapper.get(".refresh-notice").text()).toBe("2 new entries");
+    // No indicator timer is left armed to fire later.
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(list(wrapper).props("refreshing")).toBe(false);
+  });
+
+  it("ends a manual run with its added count and withdraws on its own", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const wrapper = await mountApp({ entries: 12, feeds: 2, view: "all" });
+    backend.defaultRefresh = { new_entries: 3 };
+
+    await wrapper.get(".refresh-all").trigger("click");
+    await flush();
+
+    expect(wrapper.get(".refresh-notice").text()).toBe("6 new entries");
+    // The linger window is the notice's own; exact boundaries are covered in
+    // refreshNotice.spec.ts under pure fake timers.
+    await vi.advanceTimersByTimeAsync(NOTICE_LINGER_MS / 2);
+    expect(wrapper.find(".refresh-notice").exists()).toBe(true);
+    await vi.advanceTimersByTimeAsync(NOTICE_LINGER_MS);
+    expect(wrapper.find(".refresh-notice").exists()).toBe(false);
+  });
+
+  it("answers a nothing-due manual refresh with the notice and no spinner", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const wrapper = await mountApp({ entries: 12, feeds: 2, view: "all" });
+    const now = new Date().toISOString();
+    backend.feeds.forEach((f) => {
+      f.last_fetched_at = now;
+      f.min_interval_minutes = 60;
+    });
+    wrapper.findComponent(Sidebar).vm.$emit("changed");
+    await flush();
+
+    await wrapper.get(".refresh-all").trigger("click");
+    await vi.advanceTimersByTimeAsync(500);
+    await flush();
+
+    expect(backend.countCalls("refresh_feed")).toBe(0);
+    expect(list(wrapper).props("refreshing")).toBe(false);
+    expect(wrapper.get(".refresh-notice").text()).toBe("No new entries");
+    await vi.advanceTimersByTimeAsync(NOTICE_LINGER_MS);
+    expect(wrapper.find(".refresh-notice").exists()).toBe(false);
+  });
+
+  it("keeps the background check silent while it runs and when it settles", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const wrapper = await mountApp({
+      entries: 12,
+      feeds: 1,
+      view: "all",
+      refreshEnabled: true,
+    });
+    backend.defaultRefresh = { new_entries: 2 };
+    const gate = backend.holdNext("refresh_feed");
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await flush();
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(backend.countCalls("refresh_feed")).toBe(1);
+    expect(list(wrapper).props("refreshing")).toBe(false);
+    expect(wrapper.find(".refresh-notice").exists()).toBe(false);
+
+    gate.release();
+    await flush();
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(list(wrapper).props("refreshing")).toBe(false);
+    expect(wrapper.find(".refresh-notice").exists()).toBe(false);
+  });
+
+  it("keeps a background check with nothing due silent", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const wrapper = await mountApp({
+      entries: 12,
+      feeds: 1,
+      view: "all",
+      refreshEnabled: true,
+    });
+    const now = new Date().toISOString();
+    backend.feeds.forEach((f) => {
+      f.last_fetched_at = now;
+      f.min_interval_minutes = 60;
+    });
+    wrapper.findComponent(Sidebar).vm.$emit("changed");
+    await flush();
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await flush();
+
+    expect(backend.countCalls("refresh_feed")).toBe(0);
+    expect(list(wrapper).props("refreshing")).toBe(false);
+    expect(wrapper.find(".refresh-notice").exists()).toBe(false);
+  });
+
+  it("answers a manual trigger that joins a scheduled run", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const wrapper = await mountApp({
+      entries: 12,
+      feeds: 2,
+      view: "all",
+      refreshEnabled: true,
+    });
+    backend.defaultRefresh = { new_entries: 2 };
+    const gate = backend.holdNext("refresh_feed");
+
+    await vi.advanceTimersByTimeAsync(30_000); // automatic run starts (held)
+    await vi.advanceTimersByTimeAsync(600);
+    expect(list(wrapper).props("refreshing"), "auto run stays silent").toBe(false);
+
+    // The reader asks for a refresh: it joins the in-flight run and makes it
+    // manual from here.
+    await wrapper.get(".refresh-all").trigger("click");
+    await flush();
+    await vi.advanceTimersByTimeAsync(450);
+    expect(list(wrapper).props("refreshing")).toBe(true);
+
+    gate.release();
+    await flush();
+    expect(list(wrapper).props("refreshing")).toBe(false);
+    expect(wrapper.get(".refresh-notice").text()).toBe("4 new entries");
+  });
+
+  it("leaves a manual run manual when a scheduled check joins it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const wrapper = await mountApp({
+      entries: 12,
+      feeds: 1,
+      view: "all",
+      refreshEnabled: true,
+    });
+    backend.defaultRefresh = { new_entries: 1 };
+    const gate = backend.holdNext("refresh_feed");
+
+    await wrapper.get(".refresh-all").trigger("click");
+    await flush();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(list(wrapper).props("refreshing")).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(30_000); // scheduled check joins
+    expect(list(wrapper).props("refreshing")).toBe(true);
+
+    gate.release();
+    await flush();
+    expect(list(wrapper).props("refreshing")).toBe(false);
+    expect(wrapper.get(".refresh-notice").text()).toBe("1 new entry");
+  });
+
+  it("does not raise a second notice for a nothing-due trigger during a manual run", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const wrapper = await mountApp({ entries: 12, feeds: 2, view: "all" });
+    const now = new Date().toISOString();
+    backend.feeds[1].last_fetched_at = now;
+    backend.feeds[1].min_interval_minutes = 60;
+    wrapper.findComponent(Sidebar).vm.$emit("changed");
+    await flush();
+    const gate = backend.holdNext("refresh_feed");
+
+    // A manual run for feed 1 (never fetched), held in flight.
+    wrapper.findComponent(Sidebar).vm.$emit("refresh-one", 1, false);
+    await flush();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(list(wrapper).props("refreshing")).toBe(true);
+
+    // A trigger for feed 2 finds it inside its interval: no second notice.
+    wrapper.findComponent(Sidebar).vm.$emit("refresh-one", 2, false);
+    await flush();
+    expect(wrapper.find(".refresh-notice").exists()).toBe(false);
+
+    gate.release();
+    await flush();
+    expect(wrapper.get(".refresh-notice").text()).toBe("No new entries");
+  });
+
+  it("keeps failures out of the completion notice", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const wrapper = await mountApp({ entries: 12, feeds: 2, view: "all" });
+    backend.refreshAnswers.set(1, {
+      error: "HTTP 500 Internal Server Error",
+      http_status: 500,
+    });
+    backend.refreshAnswers.set(2, { new_entries: 3 });
+
+    await wrapper.get(".refresh-all").trigger("click");
+    await flush();
+
+    const notice = wrapper.get(".refresh-notice").text();
+    expect(notice).toBe("3 new entries");
+    expect(notice).not.toContain("500");
+    expect(notice).not.toContain("failed");
+  });
+
+  it("replaces a completion notice with a fresh window on the next run", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const wrapper = await mountApp({ entries: 12, feeds: 1, view: "all" });
+    backend.defaultRefresh = { new_entries: 1 };
+
+    await wrapper.get(".refresh-all").trigger("click");
+    await flush();
+    expect(wrapper.get(".refresh-notice").text()).toBe("1 new entry");
+
+    await vi.advanceTimersByTimeAsync(3000);
+    backend.defaultRefresh = { new_entries: 2 };
+    wrapper.findComponent(Sidebar).vm.$emit("force-refresh-all");
+    await flush();
+    expect(wrapper.get(".refresh-notice").text()).toBe("2 new entries");
+
+    // The first notice would have retired 1s from now; the second gets its
+    // own full window.
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(wrapper.find(".refresh-notice").exists()).toBe(true);
+    await vi.advanceTimersByTimeAsync(NOTICE_LINGER_MS);
+    expect(wrapper.find(".refresh-notice").exists()).toBe(false);
+  });
+});
+
 describe("the icon badge", () => {
   it("shows the sidebar's unread figure at startup", async () => {
     const wrapper = await mountApp({ entries: 6, feeds: 1 });

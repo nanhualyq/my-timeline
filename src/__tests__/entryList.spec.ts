@@ -40,6 +40,7 @@ function render(overrides: Partial<Record<string, unknown>> = {}): VueWrapper {
       entries: [makeRow(2), makeRow(1)],
       selectedEntryId: null,
       view: "all",
+      refreshing: false,
       unreadFilterAvailable: true,
       unreadTotal: null,
       starredActive: false,
@@ -279,14 +280,29 @@ describe("control row toggles", () => {
     expect(wide.get(".filter-toggle").attributes("aria-label")).toContain("45 unread");
   });
 
-  it("keeps the refresh control enabled with a fixed label", () => {
+  it("keeps the refresh control enabled and static when nothing runs", () => {
     const wrapper = render();
     const button = wrapper.get(".refresh-all");
 
     expect(button.attributes("disabled")).toBeUndefined();
-    expect(button.attributes("aria-busy")).toBeUndefined();
+    expect(button.attributes("aria-busy")).toBe("false");
     expect(button.attributes("aria-label")).toBe("Refresh all feeds");
     expect(button.get(".glyph").classes()).not.toContain("spinning");
+  });
+
+  it("spins and names itself refreshing while a manual run is in flight", async () => {
+    const wrapper = render({ refreshing: true });
+    const button = wrapper.get(".refresh-all");
+
+    expect(button.attributes("aria-busy")).toBe("true");
+    expect(button.attributes("title")).toBe("Refreshing…");
+    expect(button.attributes("aria-label")).toBe("Refreshing…");
+    expect(button.get(".glyph").classes()).toContain("spinning");
+    // The control never disables itself: another trigger only extends the run.
+    expect(button.attributes("disabled")).toBeUndefined();
+
+    await button.trigger("click");
+    expect(wrapper.emitted("refreshAll")).toHaveLength(1);
   });
 
   it("offers no filter control where the list has no unread filter", () => {

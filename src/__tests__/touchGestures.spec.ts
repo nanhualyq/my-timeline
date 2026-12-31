@@ -1291,7 +1291,7 @@ describe("pulling the list to refresh", () => {
  * not a progress indicator: the run it asked for carries on in the background.
  */
 describe("the pull's feedback", () => {
-  it("acknowledges the pull briefly without waiting for the run", async () => {
+  it("keeps the pull indicator until the run settles", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const wrapper = await mountApp();
     const gate = backend.holdNext("refresh_feed");
@@ -1303,15 +1303,24 @@ describe("the pull's feedback", () => {
       "translateY(56px)",
     );
 
-    // The run is still in flight, yet the gesture's acknowledgement ends.
-    await vi.advanceTimersByTimeAsync(600);
+    // The run is still in flight well past the old bounded acknowledgement:
+    // the gap stays open showing the refresh is running.
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(wrapper.get(".pull-hint").text()).toContain("Refreshing…");
+    expect(wrapper.get(".entries").attributes("style")).toContain(
+      "translateY(56px)",
+    );
+    expect(wrapper.find(".refresh-notice").exists()).toBe(false);
+
+    gate.release();
+    await flush();
+
     expect(wrapper.get(".pull-hint").text()).not.toContain("Refreshing…");
     expect(wrapper.get(".entries").attributes("style")).toContain(
       "translateY(0px)",
     );
-
-    gate.release();
-    await flush();
+    // The completion notice is the answer once the run ends.
+    expect(wrapper.get(".refresh-notice").text()).toBe("No new entries");
   });
 
   it("answers a pull that found nothing to fetch, then gets out of the way", async () => {
@@ -1330,6 +1339,8 @@ describe("the pull's feedback", () => {
 
     await vi.advanceTimersByTimeAsync(600);
     expect(wrapper.get(".pull-hint").text()).not.toContain("Refreshing…");
+    expect(wrapper.find(".refresh-notice").exists()).toBe(true);
+    expect(wrapper.get(".refresh-notice").text()).toBe("No new entries");
     vi.useRealTimers();
   });
 });

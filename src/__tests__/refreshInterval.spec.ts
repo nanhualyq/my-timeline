@@ -301,7 +301,7 @@ describe("the timer", () => {
 });
 
 describe("a bulk refresh and the minimum interval", () => {
-  it("skips a feed inside its interval and shows nothing about it", async () => {
+  it("skips a feed inside its interval and answers with the completion notice", async () => {
     const justNow = new Date().toISOString();
     const wrapper = await mountApp({ lastFetchedAt: justNow, interval: 60 });
     const before = calls("refresh_feed").length;
@@ -311,7 +311,8 @@ describe("a bulk refresh and the minimum interval", () => {
 
     expect(calls("refresh_feed").length).toBe(before);
     expect(wrapper.find(".refresh-panel").exists()).toBe(false);
-    expect(wrapper.find(".notice-stack").text()).toBe("");
+    // The trigger found nothing to fetch, yet it still visibly ends.
+    expect(wrapper.get(".notice-stack").text()).toContain("No new entries");
   });
 
   it("fetches only the feeds that are due", async () => {
@@ -390,7 +391,7 @@ describe("a bulk refresh and the minimum interval", () => {
     expect(fetched).toHaveLength(2);
   });
 
-  it("keeps a failed run silent and advances the feed's clock", async () => {
+  it("keeps a failed run silent about the failure and advances the feed's clock", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const wrapper = await mountApp({ feeds: 1, lastFetchedAt: null, interval: 60 });
     backend.defaultRefresh = { error: "HTTP 500 Internal Server Error", http_status: 500 };
@@ -400,10 +401,14 @@ describe("a bulk refresh and the minimum interval", () => {
     await flush();
 
     // The failed attempt advanced the feed's clock, a second bulk refresh is
-    // gated on it, and nothing in the application mentions the failure.
+    // gated on it, and the completion notice counts added entries only — the
+    // failure itself belongs to the refresh log.
     expect(backend.feeds[0].last_fetched_at).not.toBeNull();
     expect(wrapper.find(".refresh-panel").exists()).toBe(false);
-    expect(wrapper.find(".notice-stack").text()).toBe("");
+    const notice = wrapper.get(".notice-stack").text();
+    expect(notice).toContain("No new entries");
+    expect(notice).not.toContain("500");
+    expect(notice).not.toContain("failed");
     const before = calls("refresh_feed").length;
     await wrapper.find(".refresh-all").trigger("click");
     await flush();
