@@ -1156,6 +1156,11 @@ function plural(count: number, one: string, many: string): string {
   flex-direction: column;
   flex: 1;
   min-height: 0;
+  /* The list translates down by the pull's slot while a refresh runs, and it
+     is a positioned element with its own background; without clipping here it
+     paints over the control bar (the bottom bar on the narrow layout) and
+     hides its buttons and counts for the whole run. */
+  overflow: hidden;
 }
 /* What the finger is doing, and then the refresh it asked for. Its height is
    the distance the list has moved, so it is exactly the gap that is showing —
