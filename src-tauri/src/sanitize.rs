@@ -22,6 +22,8 @@ use std::borrow::Cow;
 
 use url::{Host, Url};
 
+use crate::rowdetail;
+
 /// Elements whose `src`, `srcset` or `poster` names a resource to fetch.
 const MEDIA_ELEMENTS: &[&str] = &["img", "source", "video", "audio", "track"];
 
@@ -33,11 +35,26 @@ const MEDIA_TAGS: &[&str] = &["video", "audio", "source", "track", "picture"];
 ///
 /// Idempotent: sanitizing an already-sanitized fragment returns it unchanged.
 pub fn entry_html(raw: &str) -> String {
-    builder().clean(raw).to_string()
+    builder(None).clean(raw).to_string()
+}
+
+/// Sanitize HTML extracted from an article page whose address (or declared
+/// base) is `base`.
+///
+/// Relative and protocol-relative references — link targets, media
+/// `src`/`poster`, and every `srcset` candidate — are resolved against `base`
+/// before the shared entry policy runs, so stored full text works without the
+/// page around it. Only absolute `http(s)` targets survive: any other scheme
+/// (including `javascript:` and `data:`) loses its attribute. Link targets keep
+/// their scheme as written once absolute, the same way `entry_html` leaves
+/// them alone; media resources go through [`rowdetail::resolve_url`], which
+/// applies the policy's `http`→`https` upgrade.
+pub fn entry_html_resolved(raw: &str, base: &str) -> String {
+    builder(Some(base.to_string())).clean(raw).to_string()
 }
 
 /// What the reading pane is allowed to render, and what is upgraded on the way.
-fn builder() -> ammonia::Builder<'static> {
+fn builder(base: Option<String>) -> ammonia::Builder<'static> {
     let mut builder = ammonia::Builder::default();
     builder
         .add_tags(MEDIA_TAGS)
@@ -60,12 +77,85 @@ fn builder() -> ammonia::Builder<'static> {
         .add_tag_attributes("img", ["srcset", "sizes", "loading", "decoding"])
         // Anything else is passed through untouched: `None` here would mean
         // "remove this attribute".
-        .attribute_filter(|element, attribute, value| match attribute {
-            "src" | "poster" if MEDIA_ELEMENTS.contains(&element) => Some(upgrade_url(value)),
-            "srcset" if MEDIA_ELEMENTS.contains(&element) => Some(upgrade_srcset(value)),
+        .attribute_filter(move |element, attribute, value| match attribute {
+            "href" if element == "a" => match base.as_deref() {
+                Some(base) => resolve_href(value, base),
+                None => Some(Cow::Borrowed(value)),
+            },
+            "src" | "poster" if MEDIA_ELEMENTS.contains(&element) => match base.as_deref() {
+                Some(base) => rowdetail::resolve_url(value.trim(), &[base]).map(Cow::Owned),
+                None => Some(upgrade_url(value)),
+            },
+            "srcset" if MEDIA_ELEMENTS.contains(&element) => match base.as_deref() {
+                Some(base) => resolve_srcset(value, base),
+                None => Some(upgrade_srcset(value)),
+            },
             _ => Some(Cow::Borrowed(value)),
         });
     builder
+}
+
+/// Resolve a link target against `base`, keeping only absolute `http(s)` URLs.
+///
+/// An already-absolute target is left as written (minus surrounding whitespace),
+/// so the policy that links are the reader's business stays intact; only a
+/// relative or protocol-relative one is joined to the page's base.
+fn resolve_href<'u>(value: &'u str, base: &str) -> Option<Cow<'u, str>> {
+    let candidate = value.trim();
+    if candidate.is_empty() {
+        return None;
+    }
+    if let Ok(url) = Url::parse(candidate) {
+        if !matches!(url.scheme(), "http" | "https") {
+            return None;
+        }
+        return Some(if candidate.len() == value.len() {
+            Cow::Borrowed(value)
+        } else {
+            Cow::Owned(candidate.to_string())
+        });
+    }
+    let joined = Url::parse(base).ok()?.join(candidate).ok()?;
+    matches!(joined.scheme(), "http" | "https").then(|| Cow::Owned(joined.to_string()))
+}
+
+/// Resolve a `srcset` list against `base`, dropping candidates that do not
+/// resolve to an `http(s)` URL. An empty result removes the attribute.
+///
+/// Candidates are comma-separated, but a `data:` URL's own comma is part of
+/// the URL, so a candidate starting with `data:` is rejoined with the chunk
+/// after its comma before it is rejected as a non-`http(s)` target.
+fn resolve_srcset<'u>(value: &'u str, base: &str) -> Option<Cow<'u, str>> {
+    let parts: Vec<&str> = value.split(',').collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < parts.len() {
+        let mut candidate = parts[i].trim().to_string();
+        if candidate.to_ascii_lowercase().starts_with("data:") && i + 1 < parts.len() {
+            i += 1;
+            candidate = format!("{},{}", candidate, parts[i].trim());
+        }
+        i += 1;
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let end = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
+        let (url, descriptor) = trimmed.split_at(end);
+        let Some(resolved) = rowdetail::resolve_url(url, &[base]) else {
+            continue;
+        };
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        out.push_str(&resolved);
+        out.push_str(descriptor);
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(Cow::Owned(out))
+    }
 }
 
 /// `http` → `https` for a URL the webview has to fetch, or the value unchanged.
@@ -212,5 +302,55 @@ mod tests {
         let raw = r#"<p>Body<img src="http://img.example/a.jpg"><video autoplay><source src="http://cdn.example/t.webm"></video></p>"#;
         let once = entry_html(raw);
         assert_eq!(entry_html(&once), once);
+    }
+
+    #[test]
+    fn resolved_sanitizer_resolves_relative_and_protocol_relative_references() {
+        let base = "https://site.example/articles/a.html";
+        let html = entry_html_resolved(
+            r#"<p>
+                 <a href="../other">other</a>
+                 <a href="/root">root</a>
+                 <a href="http://plain.example/p">plain</a>
+                 <img src="/images/a.jpg" srcset="/images/a.jpg 1x, //cdn.example/b.jpg 2x" alt="a">
+                 <video poster="/p.jpg"><source src="//cdn.example/t.webm" type="video/webm"></video>
+               </p>"#,
+            base,
+        );
+        assert!(html.contains(r#"href="https://site.example/other""#), "{html}");
+        assert!(html.contains(r#"href="https://site.example/root""#), "{html}");
+        assert!(
+            html.contains(r#"href="http://plain.example/p""#),
+            "an already-absolute link keeps its scheme as written: {html}"
+        );
+        assert!(html.contains(r#"src="https://site.example/images/a.jpg""#), "{html}");
+        assert!(
+            html.contains(r#"srcset="https://site.example/images/a.jpg 1x, https://cdn.example/b.jpg 2x""#),
+            "{html}"
+        );
+        assert!(html.contains(r#"poster="https://site.example/p.jpg""#), "{html}");
+        assert!(html.contains(r#"src="https://cdn.example/t.webm""#), "{html}");
+    }
+
+    #[test]
+    fn resolved_sanitizer_drops_non_http_targets() {
+        let base = "https://site.example/articles/a.html";
+        let html = entry_html_resolved(
+            r#"<p>
+                 <a href="javascript:alert(1)">js</a>
+                 <a href="mailto:a@b.example">mail</a>
+                 <img src="data:image/png;base64,AAAA" alt="data">
+                 <img srcset="data:image/png;base64,AAAA 1x" alt="srcset">
+                 <video src="javascript:alert(2)"></video>
+               </p>"#,
+            base,
+        );
+        assert!(!html.contains("javascript:"), "{html}");
+        assert!(!html.contains("mailto:"), "{html}");
+        assert!(!html.contains("data:"), "{html}");
+        assert!(!html.contains("href="), "{html}");
+        assert!(!html.contains("src="), "{html}");
+        assert!(!html.contains("srcset="), "{html}");
+        assert!(html.contains("js") && html.contains("data") && html.contains("srcset"));
     }
 }

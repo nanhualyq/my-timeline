@@ -13,6 +13,7 @@ import UndoBar from "./components/UndoBar.vue";
 import TouchMenu from "./components/TouchMenu.vue";
 import NoticeStack from "./components/NoticeStack.vue";
 import RefreshNotice from "./components/RefreshNotice.vue";
+import FullTextNotice from "./components/FullTextNotice.vue";
 import SyncNotice from "./components/SyncNotice.vue";
 import TranslationNotice from "./components/TranslationNotice.vue";
 import {
@@ -33,6 +34,7 @@ import {
   listWindowFrom,
   countEntries,
   getEntry,
+  fetchFullText,
   refreshFeed,
   searchFeeds,
   starredFeedIds,
@@ -341,10 +343,37 @@ function feedForRow(entry: EntryListItem): Feed | null {
  * Built here rather than in either presentation, so the two cannot drift;
  * `MenuItem` is the whole contract between them.
  */
+/** The fetch item shared by both menus: offered only when the entry has an
+ *  `http(s)` article link, and present-but-unavailable while the one in-flight
+ *  fetch runs. Reading `fullTextPending` here gives both menus the same
+ *  disabled state and label, so neither can drift from the other. */
+function fullTextMenuItem(link: string | null | undefined): MenuItem | null {
+  if (!isFetchableLink(link)) return null;
+  return {
+    key: "fetch-full-text",
+    label: fullTextPending.value
+      ? "Fetching full text…"
+      : "Fetch full text",
+    disabled: fullTextPending.value,
+  };
+}
+
+function isFetchableLink(link: string | null | undefined): boolean {
+  if (!link) return false;
+  try {
+    const url = new URL(link);
+    return url.protocol === "http:" || url.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 function rowItemsFor(entry: EntryListItem, index: number): MenuItem[] {
   const items: MenuItem[] = [
     { key: "star", label: entry.is_starred ? "Unstar entry" : "Star entry" },
   ];
+  const fullText = fullTextMenuItem(entry.link);
+  if (fullText) items.push(fullText);
   // Absent rather than disabled: a row with nothing unread above it has no
   // such action, and every item of this kind states its count.
   const count = unreadAbove(index);
@@ -370,6 +399,7 @@ const menuItems = computed<MenuItem[]>(() => {
 /** One row's action set, whatever opened it. */
 function runRowAction(entry: EntryListItem, index: number, key: string) {
   if (key === "star") void toggleStar(entry);
+  else if (key === "fetch-full-text") void runFullTextFetch(entry.id);
   else if (key === "mark-above") markAboveRead(index);
   else {
     const feed = feedForRow(entry);
@@ -416,6 +446,8 @@ const paneMenuItems = computed<MenuItem[]>(() => {
     if (entry.link) items.push({ key: "share-link", label: "Share link" });
     items.push({ key: "share-article", label: "Share article text" });
   }
+  const fullText = fullTextMenuItem(entry.link);
+  if (fullText) items.push(fullText);
   items.push({
     key: "read",
     label: entry.is_read ? "Mark entry unread" : "Mark entry read",
@@ -479,6 +511,7 @@ function choosePaneMenu(key: string) {
   if (!entry) return;
   if (key === "share-link") void shareFromPane("link");
   else if (key === "share-article") void shareFromPane("article");
+  else if (key === "fetch-full-text") void runFullTextFetch(entry.id);
   else if (key === "read") toggleRead();
   else if (key === "previous") stepEntry(-1);
   else if (key === "next") stepEntry(1);
@@ -951,6 +984,39 @@ async function reloadRows() {
  *  dismissed. The same message is not re-shown on every reload — dismissing
  *  it sticks until the message changes — so a broken provider surfaces once
  *  instead of chasing the reader around. */
+/** The one in-flight full-text fetch, if any: only one runs at a time, so
+ *  both menus can show the same unavailable "Fetching full text…" item and
+ *  the notice speaks for the single request. */
+const fullTextPending = ref(false);
+
+/** The full-text fetch notice, or null. A fresh object per state change, so a
+ *  later success gets the full linger window instead of the previous one's
+ *  remainder. */
+const fullTextNotice = ref<{
+  kind: "running" | "success" | "failure";
+  message: string;
+} | null>(null);
+
+/** Fetch one entry's full text from its article page. The command updates the
+ *  stored override and returns the effective entry; when that entry is the one
+ *  open in the reading pane, the pane switches to the fetched body without a
+ *  second query. Failures leave the entry and list untouched and keep their
+ *  reason on screen until dismissed. */
+async function runFullTextFetch(entryId: number) {
+  if (fullTextPending.value) return;
+  fullTextPending.value = true;
+  fullTextNotice.value = { kind: "running", message: "Fetching full text…" };
+  try {
+    const updated = await fetchFullText(entryId);
+    if (selectedEntryId.value === entryId) selectedEntry.value = updated;
+    fullTextNotice.value = { kind: "success", message: "Full text fetched" };
+  } catch (e) {
+    fullTextNotice.value = { kind: "failure", message: String(e) };
+  } finally {
+    fullTextPending.value = false;
+  }
+}
+
 const translationNotice = ref<string | null>(null);
 let lastTranslationError: string | null = null;
 
@@ -2597,6 +2663,11 @@ onBeforeUnmount(() => {
         v-if="translationNotice"
         :message="translationNotice"
         @dismiss="translationNotice = null"
+      />
+      <FullTextNotice
+        v-if="fullTextNotice"
+        :notice="fullTextNotice"
+        @dismiss="fullTextNotice = null"
       />
     </NoticeStack>
   </main>

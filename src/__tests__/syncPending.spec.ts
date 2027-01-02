@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { markReadMany, refreshFeed, setRead, setStarred } from "../api";
+import { fetchFullText, markReadMany, refreshFeed, setRead, setStarred } from "../api";
 import { syncState } from "../lib/sync-state";
 
 /**
@@ -55,6 +55,12 @@ describe("work that the document never carries", () => {
   it("refreshing a feed is not an edit", async () => {
     await refreshFeed(1);
     expect(calls).toEqual(["refresh_feed"]);
+    expect(syncState.value.pending).toBe(false);
+  });
+
+  it("fetching an entry's full text is not an edit", async () => {
+    await fetchFullText(1);
+    expect(calls).toEqual(["fetch_entry_full_text"]);
     expect(syncState.value.pending).toBe(false);
   });
 });

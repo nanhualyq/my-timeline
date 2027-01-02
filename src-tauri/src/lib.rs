@@ -2,6 +2,7 @@ mod db;
 #[cfg(desktop)]
 mod devicon;
 mod fetch;
+mod fulltext;
 mod reader;
 mod rowdetail;
 mod sanitize;
@@ -87,6 +88,19 @@ fn get_entry(app: tauri::AppHandle, entry_id: i64) -> Result<Option<db::EntryDto
     let conn = shared_conn(&app)?;
     let guard = conn.lock().map_err(|e| e.to_string())?;
     db::get_entry(&guard, entry_id).map_err(|e| e.to_string())
+}
+
+/// Fetch the full text of one entry from its linked article page, extract and
+/// store it as the entry's displayed body, and return the updated entry. Only
+/// an explicit reader action reaches this command; nothing fetches article
+/// pages in the background.
+#[tauri::command]
+async fn fetch_entry_full_text(
+    app: tauri::AppHandle,
+    entry_id: i64,
+) -> Result<db::EntryDto, String> {
+    let conn = shared_conn(&app)?;
+    fulltext::fetch_and_store(conn, entry_id).await
 }
 
 #[tauri::command]
@@ -674,6 +688,7 @@ pub fn run() {
             list_window,
             count_entries,
             get_entry,
+            fetch_entry_full_text,
             list_folders,
             entry_counts,
             create_folder,
@@ -828,6 +843,7 @@ mod tests {
             "load_translation_settings",
             "save_translation_settings",
             "translate_batch",
+            "fetch_entry_full_text",
             "load_x_cookie",
             "save_x_cookie",
             "load_natfrp_token",

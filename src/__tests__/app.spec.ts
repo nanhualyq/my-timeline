@@ -10,7 +10,12 @@ import TouchMenu from "../components/TouchMenu.vue";
 import FeedEditDialog from "../components/FeedEditDialog.vue";
 import RefreshLogDialog from "../components/RefreshLogDialog.vue";
 import { nextTick } from "vue";
-import { saveRetention, type EntryListItem, type EntryScope } from "../api";
+import {
+  saveRetention,
+  type Entry,
+  type EntryListItem,
+  type EntryScope,
+} from "../api";
 import { NOTICE_LINGER_MS } from "../lib/notice";
 import { syncState } from "../lib/sync-state";
 import { clickMenuItem, clickMenuItemStartingWith, menuItemLabels } from "./menuPanel";
@@ -1559,6 +1564,7 @@ describe("the row's action menu", () => {
 
     expect(labels(menu)).toEqual([
       "Star entry",
+      "Fetch full text",
       "Mark 2 entries above read",
       "Edit feed\u2026",
       "Delete feed",
@@ -1572,6 +1578,7 @@ describe("the row's action menu", () => {
 
     expect(labels(menu)).toEqual([
       "Star entry",
+      "Fetch full text",
       "Edit feed\u2026",
       "Delete feed",
     ]);
@@ -1708,6 +1715,7 @@ describe("the row's action menu", () => {
 
     expect(labels(wrapper.findComponent(TouchMenu))).toEqual([
       "Star entry",
+      "Fetch full text",
       "Mark 2 entries above read",
     ]);
   });
@@ -2431,5 +2439,224 @@ describe("the refresh log", () => {
     expect(backend.refreshLog).toHaveLength(1);
     expect(backend.refreshLog[0].ok).toBe(false);
     expect(backend.refreshLog[0].error).toBe("HTTP 429: slow down");
+  });
+});
+
+describe("manual full-text fetch", () => {
+  async function openPaneMenu(wrapper: VueWrapper): Promise<VueWrapper> {
+    await pane(wrapper).get(".menu-toggle").trigger("click");
+    await flush();
+    return wrapper.findComponent(TouchMenu);
+  }
+
+  async function openRowMenu(
+    wrapper: VueWrapper,
+    index: number,
+  ): Promise<VueWrapper> {
+    list(wrapper).vm.$emit("contextMenu", rows(wrapper)[index], index);
+    await flush();
+    return wrapper.findComponent(TouchMenu);
+  }
+
+  function labels(menu: VueWrapper): string[] {
+    return menu.findAll(".touch-menu-item").map((item) => item.text());
+  }
+
+  function itemLabelled(menu: VueWrapper, label: string) {
+    const item = menu
+      .findAll(".touch-menu-item")
+      .find((candidate) => candidate.text() === label);
+    if (!item) {
+      throw new Error(`no menu item ${label}; menu offers ${labels(menu)}`);
+    }
+    return item;
+  }
+
+  it("offers the action in both menus in order, only for http(s) links", async () => {
+    const wrapper = await mountApp({ entries: 6, feeds: 1, view: "all" });
+
+    let menu = await openRowMenu(wrapper, 2);
+    expect(labels(menu)).toEqual([
+      "Star entry",
+      "Fetch full text",
+      "Edit feed\u2026",
+      "Delete feed",
+    ]);
+    menu.vm.$emit("close");
+    await flush();
+
+    // A row whose entry has no http(s) link offers no fetch item.
+    rows(wrapper)[2].link = "mailto:reader@example.test";
+    menu = await openRowMenu(wrapper, 2);
+    expect(labels(menu)).toEqual([
+      "Star entry",
+      "Edit feed\u2026",
+      "Delete feed",
+    ]);
+    menu.vm.$emit("close");
+    await flush();
+
+    await wrapper.findAll(".entry")[0].trigger("click");
+    await flush();
+    menu = await openPaneMenu(wrapper);
+    expect(labels(menu)).toEqual([
+      "Fetch full text",
+      "Mark entry unread",
+      "Previous entry",
+      "Next entry",
+      "Back to top",
+    ]);
+    menu.vm.$emit("close");
+    await flush();
+
+    // The same absence on the reading pane menu for an entry with no link.
+    backend.entries.find((e) => e.id === rows(wrapper)[3].id)!.link = null;
+    await wrapper.findAll(".entry")[3].trigger("click");
+    await flush();
+    menu = await openPaneMenu(wrapper);
+    expect(labels(menu)).toEqual([
+      "Mark entry unread",
+      "Previous entry",
+      "Next entry",
+      "Back to top",
+    ]);
+  });
+
+  it("fetches from the reading pane with progress, updates it, and reports success", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const wrapper = await mountApp({ entries: 6, feeds: 1, view: "all" });
+    await wrapper.findAll(".entry")[1].trigger("click");
+    await flush();
+    const before = pane(wrapper).props("entry") as Entry;
+    backend.fullTextBodies.set(before.id, "<p>Fetched article body</p>");
+    const gate = backend.holdNext("fetch_entry_full_text");
+
+    let menu = await openPaneMenu(wrapper);
+    await itemLabelled(menu, "Fetch full text").trigger("click");
+    await flush();
+
+    expect(backend.countCalls("fetch_entry_full_text")).toBe(1);
+    expect(wrapper.get(".full-text-notice").text()).toBe("Fetching full text\u2026");
+    expect(
+      (pane(wrapper).props("entry") as Entry).content_html,
+      "the old body stays while the fetch runs",
+    ).toBe(before.content_html);
+
+    // While the fetch is in flight both menus show the item disabled and
+    // labelled as fetching, and activating it again starts no second request.
+    menu = await openPaneMenu(wrapper);
+    const pending = itemLabelled(menu, "Fetching full text\u2026");
+    expect(pending.attributes("disabled")).toBeDefined();
+    menu.vm.$emit("select", "fetch-full-text");
+    await flush();
+    expect(backend.countCalls("fetch_entry_full_text")).toBe(1);
+
+    gate.release();
+    await flush();
+
+    expect(wrapper.get(".full-text-notice").text()).toBe("Full text fetched");
+    const after = pane(wrapper).props("entry") as Entry;
+    expect(after.id).toBe(before.id);
+    expect(after.content_html).toBe("<p>Fetched article body</p>");
+    expect(wrapper.get(".content-html").text()).toBe("Fetched article body");
+    expect(after.title).toBe(before.title);
+    expect(after.excerpt).toBe(before.excerpt);
+    expect(after.is_starred).toBe(before.is_starred);
+    expect(after.is_read).toBe(before.is_read);
+
+    // The success notice withdraws on its own after the standard window.
+    // Exact expiry boundaries are covered in fullTextNotice.spec.ts under pure
+    // fake timers.
+    await vi.advanceTimersByTimeAsync(NOTICE_LINGER_MS / 4);
+    expect(wrapper.find(".full-text-notice").exists()).toBe(true);
+    await vi.advanceTimersByTimeAsync(NOTICE_LINGER_MS);
+    expect(wrapper.find(".full-text-notice").exists()).toBe(false);
+  });
+
+  it("fetches from a row menu without opening or selecting that entry", async () => {
+    const wrapper = await mountApp({ entries: 6, feeds: 1, view: "all" });
+    await wrapper.findAll(".entry")[0].trigger("click");
+    await flush();
+    const selectedBefore = (pane(wrapper).props("entry") as Entry).id;
+    const target = rows(wrapper)[2];
+    const listBefore = rows(wrapper).map((r) => ({
+      id: r.id,
+      title: r.title,
+      excerpt: r.excerpt,
+      is_read: r.is_read,
+      is_starred: r.is_starred,
+    }));
+    backend.fullTextBodies.set(target.id, "<p>Row menu full text</p>");
+
+    const menu = await openRowMenu(wrapper, 2);
+    await itemLabelled(menu, "Fetch full text").trigger("click");
+    await flush();
+
+    expect(
+      backend.countCalls(
+        "fetch_entry_full_text",
+        (args) => args.entryId === target.id,
+      ),
+    ).toBe(1);
+    expect(wrapper.get(".full-text-notice").text()).toBe("Full text fetched");
+    expect((pane(wrapper).props("entry") as Entry).id).toBe(selectedBefore);
+    expect(list(wrapper).props("selectedEntryId")).toBe(selectedBefore);
+    expect(
+      rows(wrapper).map((r) => ({
+        id: r.id,
+        title: r.title,
+        excerpt: r.excerpt,
+        is_read: r.is_read,
+        is_starred: r.is_starred,
+      })),
+    ).toEqual(listBefore);
+
+    // Opening the entry later shows the fetched body.
+    await wrapper.findAll(".entry")[2].trigger("click");
+    await flush();
+    const opened = pane(wrapper).props("entry") as Entry;
+    expect(opened.id).toBe(target.id);
+    expect(opened.content_html).toBe("<p>Row menu full text</p>");
+  });
+
+  it("keeps the body and other state on failure, names the reason, and waits to be dismissed", async () => {
+    const wrapper = await mountApp({ entries: 6, feeds: 1, view: "all" });
+    await wrapper.findAll(".entry")[1].trigger("click");
+    await flush();
+    const before = pane(wrapper).props("entry") as Entry;
+    const listBefore = rows(wrapper).map((r) => ({
+      id: r.id,
+      is_read: r.is_read,
+      is_starred: r.is_starred,
+    }));
+    backend.fullTextError = "HTTP 404 Not Found: missing";
+
+    let menu = await openPaneMenu(wrapper);
+    await itemLabelled(menu, "Fetch full text").trigger("click");
+    await flush();
+
+    const notice = wrapper.get(".full-text-notice");
+    expect(notice.text()).toContain("HTTP 404 Not Found: missing");
+    const after = pane(wrapper).props("entry") as Entry;
+    expect(after.content_html).toBe(before.content_html);
+    expect(after.excerpt).toBe(before.excerpt);
+    expect(after.is_read).toBe(before.is_read);
+    expect(after.is_starred).toBe(before.is_starred);
+    expect(
+      rows(wrapper).map((r) => ({
+        id: r.id,
+        is_read: r.is_read,
+        is_starred: r.is_starred,
+      })),
+    ).toEqual(listBefore);
+    expect(backend.refreshLog, "not a refresh attempt").toEqual([]);
+
+    await wrapper.get(".full-text-dismiss").trigger("click");
+    expect(wrapper.find(".full-text-notice").exists()).toBe(false);
+
+    // The in-flight state is gone: the item is offered and enabled again.
+    menu = await openPaneMenu(wrapper);
+    const available = itemLabelled(menu, "Fetch full text");
+    expect(available.attributes("disabled")).toBeUndefined();
   });
 });

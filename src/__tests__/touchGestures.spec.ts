@@ -337,6 +337,7 @@ describe("long-press menu", () => {
     // The same list the pointer layout's dropdown shows, in the same order.
     expect(labels).toEqual([
       "Star entry",
+      "Fetch full text",
       "Mark 2 entries above read",
       "Edit feed…",
       "Delete feed",
@@ -360,7 +361,10 @@ describe("long-press menu", () => {
     const wrapper = await mountApp();
     await openMenu(wrapper);
 
-    await wrapper.findAll(".touch-menu-item")[1].trigger("click");
+    await wrapper
+      .findAll(".touch-menu-item")
+      .find((item) => item.text().startsWith("Mark"))!
+      .trigger("click");
     await flush();
 
     expect(backend.countCalls("mark_read_many")).toBe(1);
@@ -1016,6 +1020,7 @@ describe("reading pane", () => {
       ).toEqual([
         "Share link",
         "Share article text",
+        "Fetch full text",
         "Mark entry unread",
         "Previous entry",
         "Next entry",
@@ -1109,6 +1114,7 @@ describe("reading pane", () => {
 
       const labels = wrapper.findAll(".touch-menu-item").map((item) => item.text());
       expect(labels).toEqual([
+        "Fetch full text",
         "Mark entry unread",
         "Previous entry",
         "Next entry",

@@ -43,6 +43,10 @@ base64 = "0.22"
 futures = { version = "0.3", features = [] }
 percent-encoding = "2"
 feed-rs = "2"
+# Article-page decoding: a page may declare GBK/Big5/Shift_JIS in its
+# Content-Type or a <meta> tag. Already in the tree through reqwest, named here
+# because fulltext.rs uses it directly.
+encoding_rs = "0.8"
 rusqlite = { version = "0.32", features = ["bundled"] }
 ammonia = "4"
 url = "2"

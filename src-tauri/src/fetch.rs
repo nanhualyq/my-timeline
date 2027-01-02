@@ -9,6 +9,10 @@ use std::time::Duration;
 
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// Largest article page `fetch_page` will read, in bytes. One manual full-text
+/// fetch must not be able to pull an arbitrarily large response into memory.
+pub const MAX_PAGE_BYTES: usize = 5 * 1024 * 1024;
+
 /// A fetch failure, carrying the response status whenever the server answered.
 ///
 /// The message is the prose stored on the feed and shown to the reader; the
@@ -210,6 +214,72 @@ pub async fn fetch_bytes_with(
         .map_err(|e| FetchError::plain(format!("read body failed: {}", describe(&e))))?
         .to_vec();
     Ok((bytes, final_url))
+}
+
+/// One article page fetched for full-text extraction.
+#[derive(Debug)]
+pub struct FetchedPage {
+    pub bytes: Vec<u8>,
+    /// The address after redirects, which is what relative references resolve
+    /// against.
+    pub final_url: String,
+    pub content_type: Option<String>,
+}
+
+/// Fetch an article page with the same client rules as [`fetch_bytes`] — the
+/// timeout, user agent, redirect following, and non-2xx refusal — but keep the
+/// response's content type and stop reading once [`MAX_PAGE_BYTES`] is
+/// exceeded. Used only by the manual full-text fetch.
+pub async fn fetch_page(url: &str) -> Result<FetchedPage, FetchError> {
+    let client = reqwest::Client::builder()
+        .timeout(FETCH_TIMEOUT)
+        .user_agent("my-timeline-rss/0.1")
+        .build()
+        .map_err(|e| FetchError::plain(e.to_string()))?;
+    let mut resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| FetchError::plain(format!("request failed: {}", describe(&e))))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let detail = resp.text().await.unwrap_or_default();
+        let detail = detail.split_whitespace().collect::<Vec<_>>().join(" ");
+        let detail: String = detail.chars().take(200).collect();
+        return Err(FetchError {
+            message: if detail.is_empty() {
+                format!("HTTP {status}")
+            } else {
+                format!("HTTP {status}: {detail}")
+            },
+            status: Some(status.as_u16()),
+        });
+    }
+    let final_url = resp.url().to_string();
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| FetchError::plain(format!("read body failed: {}", describe(&e))))?
+    {
+        if bytes.len() + chunk.len() > MAX_PAGE_BYTES {
+            return Err(FetchError::plain(format!(
+                "page is larger than {} MB",
+                MAX_PAGE_BYTES / (1024 * 1024)
+            )));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(FetchedPage {
+        bytes,
+        final_url,
+        content_type,
+    })
 }
 
 /// What either ingestion path knows about one entry before the shared rules run.
@@ -1034,6 +1104,83 @@ mod tests {
         assert_eq!(error.message, "HTTP 403 Forbidden");
     }
 
+    /// A page server for `fetch_page`: redirects `/old` to `/new`, serves an
+    /// HTML page there, and answers `/big` with a body over the cap.
+    fn page_server() -> String {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/")
+                    .to_string();
+                match path.as_str() {
+                    "/old" => {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 302 Found\r\nLocation: /new\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                    "/big" => {
+                        let body = vec![b'a'; MAX_PAGE_BYTES + 1];
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(head.as_bytes());
+                        let _ = stream.write_all(&body);
+                    }
+                    _ => {
+                        let body = "<html><body>new page</body></html>";
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                }
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn fetch_page_reports_the_final_url_and_content_type() {
+        let base = page_server();
+        let page = fetch_page(&format!("{base}/old")).await.unwrap();
+
+        assert!(page.final_url.ends_with("/new"), "{}", page.final_url);
+        assert_eq!(page.content_type.as_deref(), Some("text/html; charset=utf-8"));
+        assert!(String::from_utf8_lossy(&page.bytes).contains("new page"));
+    }
+
+    #[tokio::test]
+    async fn fetch_page_refusal_carries_its_status() {
+        let base = status_server(404, "missing");
+        let error = fetch_page(&base).await.unwrap_err();
+
+        assert_eq!(error.status, Some(404));
+        assert!(error.message.starts_with("HTTP 404"), "{}", error.message);
+    }
+
+    #[tokio::test]
+    async fn fetch_page_rejects_a_body_over_the_cap() {
+        let base = page_server();
+        let error = fetch_page(&format!("{base}/big")).await.unwrap_err();
+
+        assert!(error.message.contains("larger than"), "{}", error.message);
+        assert_eq!(error.status, None, "nothing about the server's answer failed");
+    }
+
     /// The refresh path does not know what a source is: a subscription whose URL
     /// names one is collected and stored through exactly the same door as a feed.
     #[tokio::test]
@@ -1086,6 +1233,9 @@ mod tests {
     #[test]
     fn store_then_refetch_updates_without_duplicates() {
         let conn = open_memory().unwrap();
+        // The fixture's fixed 2026 date ages out under the default one-year
+        // retention window; this case is about de-duplication, not retention.
+        db::save_retention(&conn, db::RetentionSetting::Never).unwrap();
         let parsed = parse_feed(FIXTURE.as_bytes()).unwrap();
 
         let first = store_feed(&conn, "https://fixture.example/rss", &parsed).unwrap();
@@ -1164,6 +1314,9 @@ mod tests {
     #[test]
     fn store_reports_only_the_entries_it_added() {
         let conn = open_memory().unwrap();
+        // The fixture's fixed 2026 date ages out under the default one-year
+        // retention window; this case is about counting arrivals.
+        db::save_retention(&conn, db::RetentionSetting::Never).unwrap();
         let first = parse_feed(FIXTURE.as_bytes()).unwrap();
         store_feed(&conn, "https://fixture.example/rss", &first).unwrap();
 

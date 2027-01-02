@@ -103,6 +103,11 @@ const COLUMN_MIGRATIONS: &[&str] = &[
     // starts with.
     "ALTER TABLE feeds ADD COLUMN max_entries_per_fetch INTEGER",
     "ALTER TABLE feeds ADD COLUMN max_entries_per_fetch_ctr INTEGER NOT NULL DEFAULT 0",
+    // Full text fetched from the entry's own article page, as an override over
+    // the feed-provided `content_html`. NULL means none was fetched. Refreshes
+    // keep updating `content_html` and never touch this column, so a fetched
+    // body survives later refreshes.
+    "ALTER TABLE entries ADD COLUMN full_text_html TEXT",
 ];
 
 /// The interval a subscription is given when nobody has chosen one.
@@ -1707,29 +1712,41 @@ fn upgrade_stored_media_urls(conn: &Connection) -> Result<usize, rusqlite::Error
     if meta_get(conn, MEDIA_URLS_UPGRADED)?.is_some() {
         return Ok(0);
     }
-    let rows: Vec<(i64, String, Option<String>)> = {
+    let rows: Vec<(i64, String, Option<String>, Option<String>)> = {
         let mut stmt = conn.prepare(
-            "SELECT id, content_html, image_url FROM entries
-             WHERE content_html LIKE '%http://%' OR image_url LIKE 'http://%'",
+            "SELECT id, content_html, full_text_html, image_url FROM entries
+             WHERE content_html LIKE '%http://%' OR full_text_html LIKE '%http://%'
+                OR image_url LIKE 'http://%'",
         )?;
         let mapped = stmt.query_map([], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
         })?;
         mapped.collect::<Result<Vec<_>, _>>()?
     };
     let mut changed = 0usize;
     let tx = conn.unchecked_transaction()?;
-    for (id, content_html, image_url) in &rows {
+    for (id, content_html, full_text_html, image_url) in &rows {
         let upgraded_html = crate::sanitize::entry_html(content_html);
+        let upgraded_full = full_text_html
+            .as_deref()
+            .map(crate::sanitize::entry_html);
         let upgraded_image = image_url
             .as_deref()
             .map(|url| crate::sanitize::upgrade_url(url).into_owned());
-        if &upgraded_html == content_html && upgraded_image.as_deref() == image_url.as_deref() {
+        if &upgraded_html == content_html
+            && upgraded_full.as_deref() == full_text_html.as_deref()
+            && upgraded_image.as_deref() == image_url.as_deref()
+        {
             continue;
         }
         tx.execute(
-            "UPDATE entries SET content_html = ?1, image_url = ?2 WHERE id = ?3",
-            params![upgraded_html, upgraded_image, id],
+            "UPDATE entries SET content_html = ?1, full_text_html = ?2, image_url = ?3 WHERE id = ?4",
+            params![upgraded_html, upgraded_full, upgraded_image, id],
         )?;
         changed += 1;
     }
@@ -2262,9 +2279,9 @@ pub fn get_entry(
 ) -> Result<Option<EntryDto>, rusqlite::Error> {
     let show_zh = translation_enabled(conn)?;
     conn.query_row(
-        "SELECT id, feed_id, title, link, content_html, image_url, published_at,
-                is_read, is_starred, title_zh, excerpt_zh, COALESCE(excerpt, ''),
-                author, author_avatar_url
+        "SELECT id, feed_id, title, link, COALESCE(full_text_html, content_html),
+                image_url, published_at, is_read, is_starred, title_zh, excerpt_zh,
+                COALESCE(excerpt, ''), author, author_avatar_url
          FROM entries WHERE id = ?1",
         params![entry_id],
         map_entry,
@@ -2279,6 +2296,40 @@ pub fn get_entry(
             entry
         })
     })
+}
+
+/// The entry's article link for a full-text fetch: outer `None` when the entry
+/// does not exist, `Some(None)` when it exists with no link.
+pub fn entry_link(
+    conn: &Connection,
+    entry_id: i64,
+) -> Result<Option<Option<String>>, rusqlite::Error> {
+    conn.query_row(
+        "SELECT link FROM entries WHERE id = ?1",
+        params![entry_id],
+        |r| r.get::<_, Option<String>>(0),
+    )
+    .optional()
+}
+
+/// Store the full text fetched from the entry's article page as its displayed
+/// body. The feed-provided `content_html` is left untouched and keeps being
+/// updated by refreshes.
+pub fn set_entry_full_text(
+    conn: &Connection,
+    entry_id: i64,
+    html: &str,
+) -> Result<(), String> {
+    let n = conn
+        .execute(
+            "UPDATE entries SET full_text_html = ?1 WHERE id = ?2",
+            params![html, entry_id],
+        )
+        .map_err(|e| e.to_string())?;
+    if n == 0 {
+        return Err(format!("entry {entry_id} not found"));
+    }
+    Ok(())
 }
 
 fn map_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<EntryDto> {
@@ -6474,6 +6525,154 @@ mod tests {
         assert!(ids("nomatchxyz").is_empty());
         assert_eq!(ids("f.example site.example").len(), 1, "terms are ANDed");
         assert!(ids("f.example nomatchxyz").is_empty());
+    }
+
+    #[test]
+    fn full_text_override_is_returned_and_survives_refresh() {
+        let conn = open_memory().unwrap();
+        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
+        insert_entry(
+            &conn,
+            f,
+            "g1",
+            "T",
+            Some("https://a.example/1"),
+            "<p>feed body</p>",
+            Some("2026-01-01T00:00:00+00:00"),
+        )
+        .unwrap();
+
+        assert_eq!(
+            get_entry(&conn, 1).unwrap().unwrap().content_html,
+            "<p>feed body</p>",
+            "without a fetched full text the feed body is what the pane gets"
+        );
+        assert_eq!(
+            entry_link(&conn, 1).unwrap(),
+            Some(Some("https://a.example/1".into()))
+        );
+        assert_eq!(
+            entry_link(&conn, 2).unwrap(),
+            None,
+            "an unknown entry is distinguished from one without a link"
+        );
+
+        set_entry_full_text(&conn, 1, "<p>full text one</p>").unwrap();
+        assert_eq!(
+            get_entry(&conn, 1).unwrap().unwrap().content_html,
+            "<p>full text one</p>"
+        );
+
+        // A later refresh writes the feed's own body again; the override stays
+        // what the reading pane displays.
+        upsert_entry(
+            &conn,
+            f,
+            "g1",
+            "T",
+            Some("https://a.example/1"),
+            "<p>feed body two</p>",
+            "feed excerpt",
+            None,
+            Some("2026-01-01T00:00:00+00:00"),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            conn.query_row("SELECT content_html FROM entries WHERE id = 1", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap(),
+            "<p>feed body two</p>",
+            "the refresh still updates the feed body"
+        );
+        assert_eq!(
+            get_entry(&conn, 1).unwrap().unwrap().content_html,
+            "<p>full text one</p>",
+            "the fetched full text wins over the refreshed feed body"
+        );
+
+        // A second fetch replaces the previous full text.
+        set_entry_full_text(&conn, 1, "<p>full text two</p>").unwrap();
+        assert_eq!(
+            get_entry(&conn, 1).unwrap().unwrap().content_html,
+            "<p>full text two</p>"
+        );
+
+        // A placeholder upgraded by a later fetch keeps an override too: the
+        // feed body fills content_html while full_text_html stays displayed.
+        insert_entry(&conn, f, "g2", "Headline", Some("https://a.example/2"), "", None).unwrap();
+        let placeholder = conn.query_row(
+            "SELECT id FROM entries WHERE guid = 'g2'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap();
+        set_entry_full_text(&conn, placeholder, "<p>placeholder full</p>").unwrap();
+        upsert_entry(
+            &conn,
+            f,
+            "g2",
+            "Headline",
+            Some("https://a.example/2"),
+            "<p>arrived body</p>",
+            "arrived excerpt",
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            get_entry(&conn, placeholder).unwrap().unwrap().content_html,
+            "<p>placeholder full</p>",
+            "a star placeholder keeps its fetched full text when the entry arrives"
+        );
+
+        assert!(
+            set_entry_full_text(&conn, 999, "<p>x</p>").is_err(),
+            "an unknown entry cannot be written"
+        );
+    }
+
+    #[test]
+    fn media_url_upgrade_repairs_full_text_and_leaves_null_alone() {
+        let conn = open_memory().unwrap();
+        let f = insert_or_update_feed(&conn, "https://a.example/feed", "A", None, None).unwrap();
+        insert_entry(
+            &conn,
+            f,
+            "g1",
+            "T",
+            None,
+            "<p><img src=\"http://img.example/feed.jpg\"></p>",
+            None,
+        )
+        .unwrap();
+        insert_entry(&conn, f, "g2", "T2", None, "<p>plain</p>", None).unwrap();
+        set_entry_full_text(
+            &conn,
+            2,
+            "<p><img src=\"http://img.example/full.jpg\"></p>",
+        )
+        .unwrap();
+        conn.execute(
+            "DELETE FROM app_meta WHERE key = ?1",
+            params![MEDIA_URLS_UPGRADED],
+        )
+        .unwrap();
+
+        assert_eq!(upgrade_stored_media_urls(&conn).unwrap(), 2);
+
+        let full: String = conn
+            .query_row("SELECT full_text_html FROM entries WHERE id = 2", [], |r| r.get(0))
+            .unwrap();
+        assert!(full.contains("src=\"https://img.example/full.jpg\""), "{full}");
+        let still_null: Option<String> = conn
+            .query_row("SELECT full_text_html FROM entries WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(still_null, None, "a row without full text stays NULL, not empty");
     }
 
 }

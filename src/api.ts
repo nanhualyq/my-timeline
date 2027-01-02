@@ -239,6 +239,14 @@ export function getEntry(entryId: number): Promise<Entry | null> {
   return invoke<Entry | null>("get_entry", { entryId });
 }
 
+/** Fetch the entry's full text from its linked article page and return the
+ *  updated entry. Deliberately a plain invoke rather than `shared()`: entry
+ *  bodies are device-local and never enter the sync document, so this is not an
+ *  edit the server needs. */
+export function fetchFullText(entryId: number): Promise<Entry> {
+  return invoke<Entry>("fetch_entry_full_text", { entryId });
+}
+
 export function setRead(entryId: number, isRead: boolean): Promise<void> {
   return shared(invoke("set_read", { entryId, isRead }));
 }

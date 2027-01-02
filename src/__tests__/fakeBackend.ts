@@ -111,6 +111,14 @@ export class FakeBackend {
    *  command does for a configuration-class refusal. */
   translationError: string | null = null;
 
+  /** Full text written by `fetch_entry_full_text`, by entry id. An entry not
+   *  in the map gets a default body derived from its id. */
+  fullTextBodies = new Map<number, string>();
+
+  /** When set, `fetch_entry_full_text` rejects with this message, as the real
+   *  command does for a fetch or extraction failure. */
+  fullTextError: string | null = null;
+
   /** What the next sync reports. */
   syncOutcome: SyncStatus = {
     ran_at: new Date(0).toISOString(),
@@ -234,6 +242,17 @@ export class FakeBackend {
       case "get_entry": {
         const found = this.entries.find((e) => e.id === args.entryId);
         return found ? { ...found } : null;
+      }
+      case "fetch_entry_full_text": {
+        if (this.fullTextError !== null) {
+          throw new Error(this.fullTextError);
+        }
+        const found = this.entries.find((e) => e.id === args.entryId);
+        if (!found) throw new Error(`entry ${String(args.entryId)} not found`);
+        found.content_html =
+          this.fullTextBodies.get(found.id) ??
+          `<p>Full text of entry ${found.id}</p>`;
+        return { ...found };
       }
       case "set_read": {
         const entry = this.entries.find((e) => e.id === args.entryId);

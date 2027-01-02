@@ -2621,6 +2621,7 @@ dependencies = [
  "ammonia",
  "base64 0.22.1",
  "chrono",
+ "encoding_rs",
  "feed-rs",
  "futures",
  "percent-encoding",
