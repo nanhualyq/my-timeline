@@ -1100,7 +1100,16 @@ defineExpose({ scrollByScreens, scrollToTop, articleText, focusGalleryImage });
   color: #fff;
 }
 .content :deep(img),
-.content :deep(video),
+.content :deep(video) {
+  max-width: 100%;
+  /* Publishers commonly ship width/height attributes with the image's
+     intrinsic size (BBC full-text pages carry width="6000" height="3375"),
+     which the sanitizer keeps. Capping only max-width leaves that height
+     fixed, so a wide image is squeezed horizontally and looks stretched
+     vertically; `height: auto` keeps the intrinsic aspect ratio while the
+     width/height pair still reserves the right box before the image loads. */
+  height: auto;
+}
 .content :deep(audio) {
   max-width: 100%;
 }
